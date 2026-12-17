@@ -87,7 +87,7 @@ export function normalizeDraft(data,request,me,people){
     for(const name of list(t.helpers).map(n=>keep(n,60)).filter(Boolean)){
       const id=resolveName(name);
       if(id&&id!==owner)helpers.push(id);
-      if(!id)warnings.push('协作者“'+name+'”未匹配，请在更多设置中选择。');
+      if(!id)warnings.push('协作人“'+name+'”未匹配，请在更多设置中选择。');
     }
     const inputs=unique(list(t.inputs).filter(n=>Number.isSafeInteger(n)&&n>=1&&n<=index));
     if(inputs.length!==list(t.inputs).length)warnings.push('有一处前后依赖无法确认，请核对所需输入。');

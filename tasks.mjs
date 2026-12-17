@@ -7,7 +7,7 @@ const active=t=>t&&['todo','doing'].includes(t.status);
 const goalIds=(s,id)=>s.all('SELECT goal FROM task_goals WHERE task=?',id).map(g=>g.goal);
 const parentsOf=(s,id)=>s.all("SELECT t.* FROM live_links l JOIN live_tasks t ON l.dst=t.id WHERE l.src=? AND l.kind='part'",id);
 const labels={title:'标题',brief:'任务目标',deliverable:'交付物',criteria:'验收标准',context:'背景',scope:'范围',materials:'输入',limits:'约束',
-  priority:'优先级',reviewer:'验收人',mode:'确认方式',risk:'影响',fileRequired:'必须交附件',reviewDue:'验收期限',goals:'关联目标',helpers:'协作者'};
+  priority:'优先级',reviewer:'验收人',mode:'确认方式',risk:'影响',fileRequired:'必须交附件',reviewDue:'验收期限',goals:'关联目标',helpers:'协作人'};
 const modes={publisher:'发布人亲审',assigned:'指定确认',self:'获授权自验',unconfirmed:'需重新指定'};
 function changes(old,next,person,keys=Object.keys(labels)){
   const combined=old.deliverable===old.criteria&&next.deliverable===next.criteria;

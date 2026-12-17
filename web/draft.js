@@ -153,7 +153,7 @@ function newTask(parent=null,goal=null,saved=null,prefill=''){
     const more=sel('优先级','priority', ['紧急','常规','较低'].map((n,j)=>option(j+1,n,d.priority)).join(''))+
       sel('影响范围','risk',[['normal','常规'],['high','高风险'],['low','低风险']].map(([v,n])=>option(v,n,d.risk)).join(''))+
       (S.goals.length?'<b>关联目标</b>'+choices('goals',S.goals.map(g=>[g.id,g.name]),d.goals):'')+
-      '<b>协作者</b>'+choices('helpers',S.people.filter(p=>p.active).map(p=>[p.id,fullName(p)]),d.helpers)+
+      '<b>协作人</b>'+choices('helpers',S.people.filter(p=>p.active).map(p=>[p.id,fullName(p)]),d.helpers)+
       area('输入资料','materials',d.materials,false)+area('资源与约束','limits',d.limits,false)+
       choices('fileRequired',[[1,'验收时必须有成果附件']],d.fileRequired?[1]:[]);
     return `<details class="draftCard" data-idx="${i}" ${drafts.length===1?'open':''}>
@@ -167,7 +167,7 @@ function newTask(parent=null,goal=null,saved=null,prefill=''){
       ${requirementsField(d.requirements)}
       ${i?'<div class="inputChoice"><b>交付前需要采用哪些成果？</b>'+
         choices('inputs',drafts.slice(0,i).map((v,k)=>[k+1,(k+1)+'. '+v.title]),d.inputs)+'</div>':''}
-      ${disclosure('更多设置 · 协作者、目标、输入与资源',more)}
+      ${disclosure('更多设置 · 协作人、目标、输入与资源',more)}
       ${drafts.length>1?'<button type="button" class="btn ghost urgent dropDraft">移除这一项</button>':''}
       </div></details>`;
   }
@@ -187,7 +187,7 @@ function newTask(parent=null,goal=null,saved=null,prefill=''){
   }
   function review(){
     const f=frame('review',`<div class="draftHeading">${ic('ListChecks')}<h3>核对 ${drafts.length} 项草稿</h3></div>
-      <p class="draftIntro">${drafts.length>1?'展开可修改或移除。':''}正式任务全员可见。本批各任务的发起人、负责人和指定协作者可查看本批任务的原始描述与补充。</p>
+      <p class="draftIntro">${drafts.length>1?'展开可修改或移除。':''}正式任务全员可见。本批各任务的发起人、负责人和指定协作人可查看本批任务的原始描述与补充。</p>
       ${saved?.assistant?'':`<div class="refine"><input name="refine" aria-label="补充修改" placeholder="还想调整？例如，第二项改到周五" maxlength="2000">
         <button type="submit" class="btn outline" data-refine="yes">按这句话调整</button></div>`}
       <div class="draftList">${drafts.map(buildCard).join('')}</div>

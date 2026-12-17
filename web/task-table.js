@@ -33,7 +33,7 @@ function taskTable(){
     <div class="taskToolbar">
       <div class="boardTabs" id="taskTabs">${tabs}</div>
       <div class="taskFilters">
-        <select id="person" aria-label="筛选负责人或协作者"><option value="0">全部成员</option>${peopleOptions(person)}</select>
+        <select id="person" aria-label="筛选负责人或协作人"><option value="0">全部成员</option>${peopleOptions(person)}</select>
         ${btn('回收站'+(S.trash?.length?' '+S.trash.length:''),'trash','','ghost','Archive')}
       </div>
     </div>

@@ -22,7 +22,7 @@ function renderSources(sources=[]){
   }).join('')+'</div>';
 }
 function changeTable(values){
-  const fields={title:'任务名称',brief:'目标',owner:'负责人',reviewer:'验收人',helpers:'协作者',due:'截止日期',priority:'优先级',
+  const fields={title:'任务名称',brief:'目标',owner:'负责人',reviewer:'验收人',helpers:'协作人',due:'截止日期',priority:'优先级',
     requirements:requirementsLabel,deliverable:'交付物',criteria:'验收清单',materials:'输入',limits:'约束',target:'通知',date:'日期',minutes:'新增用时',
     day:'计划日',needed:'需要时间',proposed:'延期至',checked:'已核对',inputs:'前序任务'};
   return Object.entries(fields).map(([k,label])=>{
@@ -60,7 +60,7 @@ async function conversationHistory(id=0){
   const r=await request('conversations'+(id?'?task='+id:''));
   if(!r)return;
   wideTalk(talkHeader(id?'对话记录':'我的对话')+'<div class="draftBody">'+
-    (id?'<b>'+esc(task(id)?.title)+'</b><p>未确认的对话仅本人可见。写入任务后，原文对发起人、负责人及指定协作者开放。</p>':'')+threadList(r.list)+'</div>');
+    (id?'<b>'+esc(task(id)?.title)+'</b><p>未确认的对话仅本人可见。写入任务后，原文对发起人、负责人及指定协作人开放。</p>':'')+threadList(r.list)+'</div>');
 }
 async function openTalk(id){
   const r=await request('conversations?id='+encodeURIComponent(id));
@@ -82,7 +82,7 @@ function talkHub(){return conversationForm()}
 function checkAction(t,a){
   if(!t)return '';
   if(['progress','extension','edit','output','plan','help'].includes(a)&&!open(t))return '任务目前'+stages[t.status]+'，不能执行这项操作。';
-  if(['progress','plan','help'].includes(a)&&!mine(t))return '仅负责人和协作者可执行。';
+  if(['progress','plan','help'].includes(a)&&!mine(t))return '仅负责人和协作人可执行。';
   if(a==='edit'&&!me.manager&&!(t.owner===me.id&&t.creator===me.id))return '请由主管或自己创建并负责该任务的成员修改。';
   if(['accept','return'].includes(a)&&!canReview(t))return '请由指定验收人在收到成果后确认。';
   if(['extension','output'].includes(a)&&t.owner!==me.id)return '仅当前负责人可执行。';
@@ -121,7 +121,7 @@ function confirmTalk(t,plan,dialogue,resume){
   }
   if(a==='evening'||a==='plan')return;
   const note=document.createElement('p');note.className='draftTopic';
-  note.textContent='即将写入「'+t.title+'」。正式内容全员可见，原始对话限任务发起人、负责人和指定协作者。';
+  note.textContent='即将写入「'+t.title+'」。正式内容全员可见，原始对话限任务发起人、负责人和指定协作人。';
   f.querySelector('.fields').prepend(note);
 }
 

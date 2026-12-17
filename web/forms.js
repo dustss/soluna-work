@@ -88,7 +88,7 @@ function compose(t=null,parent=null,goal=null,wide=false){
     ${sel('任务影响','risk',[['normal','常规'],['low','低风险'],['high','高风险']].map(([id,n])=>option(id,n,t?.risk)).join(''))}</div>
     ${choices('fileRequired',[[1,'完成时必须提交附件']],t?.fileRequired?[1]:[])}
     ${wide?'</div>':''}
-    ${disclosure('关联目标与协作者',`${S.goals.length?'<b>支持的目标</b>'+choices('goals',S.goals.map(g=>[g.id,g.name]),goals):''}
+    ${disclosure('关联目标与协作人',`${S.goals.length?'<b>支持的目标</b>'+choices('goals',S.goals.map(g=>[g.id,g.name]),goals):''}
       <b>共同参与的同事</b>${choices('helpers',S.people.filter(p=>p.active).map(p=>[p.id,fullName(p)]),t?.helpers)}`,!!goal)}
     ${disclosure('背景、范围、输入与资源',area('任务背景','context',t?.context,false)+area('包含和不包含的事项','scope',t?.scope,false)+
       area('输入资料与依赖','materials',t?.materials,false,'已有材料、参考链接、需要谁提供什么')+
