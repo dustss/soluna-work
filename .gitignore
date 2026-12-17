@@ -1,0 +1,13 @@
+.local/
+.env
+.env.*
+*.sqlite*
+*.db*
+*.key
+*.pem
+*.cred
+*.log
+*.pyc
+__pycache__/
+node_modules/
+.DS_Store

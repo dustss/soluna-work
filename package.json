@@ -1,0 +1,14 @@
+{
+  "name": "quest-station",
+  "private": true,
+  "version": "0.2.0",
+  "engines": {"node": ">=22.18"},
+  "scripts": {
+    "dev": "PORT=8732 node --disable-warning=ExperimentalWarning server.mjs --demo --drafts",
+    "trial": "PORT=8734 WORK_DIR=.local/station-trial-1215 node --disable-warning=ExperimentalWarning server.mjs --demo --drafts",
+    "private": "PORT=8733 WORK_DIR=.local/station-private node --disable-warning=ExperimentalWarning server.mjs --drafts",
+    "start": "node --disable-warning=ExperimentalWarning server.mjs",
+    "test": "node --disable-warning=ExperimentalWarning --test test/*.test.mjs",
+    "backup": "node ops/backup.mjs"
+  }
+}

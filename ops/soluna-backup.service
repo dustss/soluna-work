@@ -1,0 +1,15 @@
+[Unit]
+Description=Check and copy the SOLUNA SQLite database
+
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/soluna/app
+Environment=WORK_DIR=/var/lib/soluna
+User=soluna
+Group=soluna
+UMask=0077
+NoNewPrivileges=yes
+ProtectHome=true
+ProtectSystem=strict
+ReadWritePaths=/var/lib/soluna
+ExecStart=/opt/soluna/node /opt/soluna/app/ops/backup.mjs

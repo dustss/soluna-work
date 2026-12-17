@@ -1,0 +1,511 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {mkdtempSync,rmSync,writeFileSync} from 'node:fs';
+import {join} from 'node:path';
+import {tmpdir} from 'node:os';
+import {createHash} from 'node:crypto';
+import {createServer,request} from 'node:http';
+import {spawn} from 'node:child_process';
+import {once} from 'node:events';
+import {openStore,stamp} from '../db.mjs';
+import {act,state} from '../work.mjs';
+import {createSuite,site} from '../wecom/suite.mjs';
+import {directInUse,revertIdentity} from '../wecom/direct.mjs';
+import {directory} from './direct-fixture.mjs';
+
+const config={suiteId:'mock-suite',agentId:42,corpId:'example-org',suiteSecret:'offline',
+  token:'mock',encodingAESKey:Buffer.alloc(32,9).toString('base64').slice(0,43)};
+const hash=s=>createHash('sha256').update(s).digest('hex');
+const scope=config.suiteId+'/'+config.corpId,realm=hash(JSON.stringify([scope,config.corpId,'42']));
+const member=uid=>hash(scope+'/'+uid);
+const at=Math.floor(Date.now()/1000);
+const resolve=(w,flow,code)=>{
+  const back=new URL(site+'/auth/callback');
+  back.searchParams.set('code',code);
+  back.searchParams.set('state',new URL(flow.url).searchParams.get('state'));
+  return w.finish(back,flow.cookie);
+};
+async function setup(t){
+  const dir=mkdtempSync(join(tmpdir(),'soluna-direct-'));
+  const s=openStore(dir);
+  t.after(()=>{s.db.close();rmSync(dir,{recursive:true,force:true})});
+  for(const id of [1,2,3])s.run(`INSERT INTO people(id,name,nickname,login,team,password,manager,intro)
+    VALUES(?,'同一称呼','旧昵称',?,'原职位','',?,'原资料')`,id,'1380000000'+id,+(id!==3));
+  s.run("INSERT INTO temporary_passwords VALUES(2,?)",Date.now()+60000);
+  s.run("INSERT INTO candidates(name,team) VALUES('同一称呼','旧团队')");
+  s.createTask({title:'保留记录',brief:'内容',criteria:'确认',owner:1,reviewer:2,due:'2099-01-10T20:00',priority:2},1);
+  const build=(stage,opts={},primary=1)=>createSuite(s,config,{background:false,fetcher:directory(opts),firstLink:true,stage,primary});
+  const legacy=build();
+  legacy.record({kind:'suite_ticket',payload:'offline',time:at-2});
+  legacy.record({kind:'create_auth',payload:'offline',time:at-1});
+  await legacy.drain();
+  const bind=(id,uid)=>s.run('INSERT INTO wx_binding VALUES(?,?,?,?,?)',realm,member(uid),id,stamp(),'v'+id);
+  bind(1,'owner');
+  const session=(w,id,name,uid)=>{
+    s.run('INSERT INTO sessions VALUES(?,?,?)',name,id,Date.now()+600000);
+    if(uid)w.mark(name,member(uid));
+  };
+  session(legacy,1,'primary','owner');
+  session(legacy,1,'password');
+  const stage=build('prepare');
+  const approve=()=>resolve(stage,stage.attest('wxwork','primary'),'owner');
+  const go=async()=>{await approve();return build('direct')};
+  const person=id=>({...s.get('SELECT id,manager FROM people WHERE id=?',id),direct:true});
+  return {s,build,bind,stage,approve,go,session,person};
+}
+test('No automatic administrator, password, wrong identity, switched view or stale session proof',async t=>{
+  const {s,stage,build,approve}=await setup(t);
+  assert.throws(()=>build('direct'));
+  assert.throws(()=>stage.attest('','password'));
+  assert.throws(()=>build('prepare',{},2).attest('','primary'));
+  s.run("INSERT INTO employee_sessions VALUES('primary')");
+  assert.throws(()=>stage.attest('','primary'));
+  s.run('DELETE FROM employee_sessions');
+  const flow=stage.attest('Chrome','primary');
+  await assert.rejects(resolve(stage,flow,'new'));
+  assert.equal(await resolve(stage,flow,'owner'),undefined);
+  assert.throws(()=>build('direct'));
+  await approve();
+  assert.equal(s.get('SELECT sum(manager) n FROM people').n,2);
+  s.run("UPDATE sessions SET expires=0 WHERE digest='primary'");
+  assert.throws(()=>build('direct'));
+  assert(!directInUse(s));
+});
+test('Proof expires and pins the grant, owner, realm and binding version',async t=>{
+  const {s,build,approve}=await setup(t);
+  await approve();
+  s.run('UPDATE wx_cutover SET expires=1');
+  assert.throws(()=>build('direct'));
+  await approve();s.run('UPDATE wx_grant SET at=at+1');
+  assert.throws(()=>build('direct'));
+  await approve();s.run("UPDATE wx_binding SET version='replacement'");
+  assert.throws(()=>build('direct'));
+  await approve();s.run("UPDATE wx_binding SET realm='different'");
+  assert.throws(()=>build('direct'));
+  assert.equal(s.get('SELECT sum(active) n FROM people').n,3);
+  assert(!s.get("SELECT 1 FROM sqlite_master WHERE name='wx_before_direct'"));
+});
+test('Only verified active explicit members enter. Same name and multiple clients stay separate',async t=>{
+  const {s,go,build,bind,person}=await setup(t);
+  bind(3,'former');s.run('UPDATE people SET active=0 WHERE id=3');
+  const w=await go();
+  const login=(uid,client=w)=>resolve(client,client.begin('Chrome'),uid);
+  assert.equal(s.get('SELECT sum(manager) n FROM people').n,1);
+  assert.equal(s.get('SELECT sum(active) n FROM people').n,1);
+  assert.equal(s.get('SELECT count(*) n FROM sessions WHERE expires>0').n,0);
+  for(const who of ['outside','stranger','unknown','left','locked','missing','changed','ambiguous','inactive','exited','former','interrupted']){
+    await assert.rejects(login(who));
+  }
+  for(const agent of [{agentid:41},{close:1},{customized_publish_status:1},{allow_userinfos:null}]){
+    await assert.rejects(login('new',build('direct',{agent})));
+  }
+  assert.equal(s.get('SELECT count(*) n FROM people').n,3);
+  assert.equal((await login('owner')).id,1);
+  const [a,b]=await Promise.all([login('new'),resolve(w,w.begin('wxwork'),'new')]);
+  assert.equal(a.id,b.id);assert(a.id>3);
+  const other=await login('same');
+  assert.notEqual(a.id,other.id);
+  assert.equal(person(a.id).manager,0);
+  assert.equal(s.get('SELECT count(*) n FROM people WHERE manager=1').n,1);
+  assert.equal(s.get("SELECT count(*) n FROM people WHERE login like 'wecom-%' AND password=''").n,2);
+  const hidden=await login('masked');
+  assert.equal(s.get('SELECT name FROM people WHERE id=?',hidden.id).name,'企微成员 #'+hidden.id);
+  const data=state(s,person(1),false);
+  assert(!JSON.stringify(data).includes('not-for-output'));
+  assert(!data.people.some(p=>p.id===3));
+  assert.equal(data.people.find(p=>p.id===2).name,'历史成员 #2');
+  assert(data.tasks[0].pendingReviewer);
+  assert.equal(s.get('SELECT count(*) n FROM candidates WHERE linked IS NOT NULL').n,0);
+  assert.equal((await login('new',build('direct'))).id,a.id);
+  assert(!w.permits({scope:'foreign',member:a.member},a.id));
+  assert(!w.permits({scope,member:a.member},1));
+});
+test('Grant changes during the profile lookup, cancellation and invalid owner fail closed',async t=>{
+  const {s,go,build}=await setup(t);
+  await go();
+  const w=build('direct',{hook:()=>s.run('UPDATE wx_grant SET at=at+1')});
+  await assert.rejects(resolve(w,w.begin(''),'new'));
+  assert.equal(s.get('SELECT count(*) n FROM people').n,3);
+  s.run('UPDATE people SET active=0 WHERE id=1');
+  assert(!w.ready());assert.throws(()=>build('direct'));
+  s.run('UPDATE people SET active=1 WHERE id=1');
+  w.record({kind:'cancel_auth',time:at+3,payload:config.corpId});
+  assert(!w.ready());
+});
+test('Only original WeCom owner grants and revokes, cannot change self, bypass confirmation or replay',async t=>{
+  const {s,go,person,session}=await setup(t),w=await go();
+  session(w,1,'mine','owner');
+  const id=(await resolve(w,w.begin(''),'new')).id;
+  session(w,id,'newsession','new');
+  const p={action:'directRole',person:id,confirmed:true,manager:true,revision:0};
+  const change=(args,actor=person(1),sid='mine')=>s.tx(()=>w.identity.manage(actor,sid,args));
+  for(const overrides of [{person:1},{person:2},{confirmed:false},{revision:1},{action:'wxManager'},{manager:1}]){
+    assert.throws(()=>change({...p,...overrides}));
+  }
+  assert.throws(()=>change(p,person(id),'newsession'));
+  assert.throws(()=>change(p,{...person(1),manager:0}));
+  change(p);assert.equal(person(id).manager,1);
+  assert.equal(s.get("SELECT expires FROM sessions WHERE digest='newsession'").expires,0);
+  session(w,id,'again','new');
+  assert.throws(()=>change({...p,person:1,manager:false},person(id),'again'));
+  change({...p,manager:false,revision:1});assert.equal(person(id).manager,0);
+  assert.throws(()=>change(p));
+  assert.equal(s.get('SELECT count(*) n FROM people WHERE manager=1').n,1);
+  assert(!w.identity.view(person(1),'mine').accounts.some(a=>'login' in a||'member' in a));
+});
+test('PC basic edits, trash and restore keep the original identity and pending handoff',async t=>{
+  const {s,go,person}=await setup(t);
+  const w=await go(),id=(await resolve(w,w.begin(''),'new')).id;
+  const run=p=>s.tx(()=>act(s,person(1),{task:1,...p}));
+  run({action:'editBasics',version:1,title:'调整名称',brief:'更新目标',priority:1});
+  assert.equal(s.get('SELECT reviewer FROM tasks').reviewer,2);
+  run({action:'delete',confirmed:true,version:2});
+  const handoff={action:'handoffReviewer',previous:2,reviewer:id,confirmed:true};
+  assert.throws(()=>run({...handoff,version:3}));
+  assert.equal(state(s,person(1),false).trash[0].version,3);
+  assert.equal(state(s,person(id),false).tasks.length,0);
+  run({action:'restore',version:3});
+  const row=state(s,person(1),false).tasks[0];
+  assert(row.pendingReviewer&&row.reviewer===2&&row.version===4&&row.priority===1);
+  assert.equal(s.get('SELECT active FROM people WHERE id=2').active,0);
+  assert.throws(()=>run({action:'output',version:4,body:'成果'}),/交接/);
+  run({...handoff,version:4});
+  assert.equal(s.get('SELECT reviewer FROM tasks').reviewer,id);
+});
+test('Pending reviewer stays intact, ordinary edits and output blocked, explicit handoff keeps history',async t=>{
+  const {s,go,person}=await setup(t);
+  const before=s.get('SELECT * FROM tasks');
+  const w=await go();
+  assert.deepEqual(s.get('SELECT * FROM tasks'),before);
+  const run=(p,actor=1)=>s.tx(()=>act(s,person(actor),{task:1,...p}));
+  run({action:'progress',body:'推进中'});
+  assert.equal(s.get('SELECT reviewer FROM tasks').reviewer,2);
+  const next=(await resolve(w,w.begin(''),'new')).id;
+  assert.throws(()=>run({action:'edit',version:2,reviewer:next}),/交接/);
+  assert.throws(()=>run({action:'output',version:2,body:'成果'}),/交接/);
+  const p={action:'handoffReviewer',previous:2,reviewer:next,version:2,confirmed:true};
+  for(const fields of [{previous:1},{version:1},{confirmed:false},{reviewer:1},{reviewer:2},{dialogue:{}}]){
+    assert.throws(()=>run({...p,...fields}));
+  }
+  assert.throws(()=>run(p,next));
+  run(p);assert.throws(()=>run(p));
+  assert.equal(s.get('SELECT reviewer FROM tasks').reviewer,next);
+  assert.equal(s.get("SELECT count(*) n FROM events WHERE target=2 AND kind='edit'").n,1);
+  assert.equal(person(next).manager,0);
+  run({action:'output',version:3,body:'成果'});
+  const source=s.get("SELECT id FROM events WHERE kind='output'").id;
+  assert.throws(()=>run({action:'accept',source},1));
+  run({action:'accept',source},next);
+  assert.equal(s.get("SELECT status FROM tasks").status,'done');
+  assert(!s.get('PRAGMA foreign_key_check'));
+});
+test('Rollback after new activity keeps all records, restores legacy access and expires sessions',async t=>{
+  const {s,go,person,session,build}=await setup(t),w=await go();
+  const id=(await resolve(w,w.begin(''),'new')).id;
+  session(w,id,'directperson','new');
+  s.tx(()=>act(s,person(id),{task:1,action:'comment',body:'保留业务更新'}));
+  revertIdentity(s);
+  assert(!directInUse(s));
+  assert.equal(s.get('SELECT active FROM people WHERE id=?',id).active,0);
+  assert.equal(s.get('SELECT sum(manager) n FROM people').n,2);
+  assert.equal(s.get('SELECT sum(active) n FROM people').n,3);
+  assert.equal(s.get('SELECT reviewer FROM tasks').reviewer,2);
+  assert.equal(s.get('SELECT count(*) n FROM events').n,2);
+  assert.equal(s.get('SELECT count(*) n FROM wx_binding').n,2);
+  assert.equal(s.get('SELECT count(*) n FROM sessions WHERE expires>0').n,0);
+  assert.equal(s.get('SELECT count(*) n FROM temporary_passwords').n,1);
+  assert(!s.get('PRAGMA foreign_key_check'));
+  assert.throws(()=>revertIdentity(s));assert.throws(()=>build('direct'));
+});
+
+import {DatabaseSync,backup as snapshot} from 'node:sqlite';
+import {arm} from '../ops/identity.mjs';
+import {readDirectory} from '../wecom/directory.mjs';
+const scopeFor=(...users)=>({allow_userinfos:{user:users.map(userid=>({userid}))}});
+const two=()=>({agent:scopeFor('owner','new')});
+const count=(s,t)=>s.get('SELECT count(*) n FROM '+t).n;
+async function armed(t){
+  const {s,build}=await setup(t);
+  const file=join(s.dir,'point.sqlite');
+  await snapshot(s.db,file);
+  const backup=new DatabaseSync(file,{readOnly:true});
+  try{
+    assert.throws(()=>arm(s,backup,2,config.corpId,'42',backup));
+    s.run("UPDATE wx_binding SET version='changed'");
+    assert.throws(()=>arm(s,backup,1,config.corpId,'42',backup));
+    s.run("UPDATE wx_binding SET version='v1'");
+    arm(s,backup,1,config.corpId,'42',backup);
+  }finally{backup.close()}
+  return {s,build};
+}
+test('Guarded rollout checks live scope and owner before atomic migration and imports only once',async t=>{
+  const {s,build}=await armed(t);
+  const testBad=async opts=>{
+    await assert.rejects(build('direct',opts).identity.synchronize(undefined,true));
+    assert(!directInUse(s));assert.equal(count(s,'people'),3);
+    assert.equal(s.get('SELECT sum(manager) n FROM people').n,2);
+    assert(!s.get("SELECT 1 FROM sqlite_master WHERE name='wx_before_direct'"));
+  };
+  await testBad({agent:scopeFor('owner','new','same')});
+  await testBad({agent:scopeFor('new','same')});
+  await testBad({agent:scopeFor('owner','missing')});
+  const w=build('direct',two());
+  const result=await w.identity.synchronize(undefined,true);
+  assert.equal(result.added,1);assert.equal(result.updated,1);
+  assert.equal(count(s,'people'),4);
+  assert.equal(s.get('SELECT sum(manager) n FROM people').n,1);
+  assert.equal(s.get("SELECT count(*) n FROM sessions WHERE expires>0").n,1);
+  assert.equal(s.get("SELECT reviewer FROM tasks").reviewer,2);
+  await assert.rejects(w.identity.synchronize(undefined,true));
+  const again=build('direct',two());
+  assert.equal(again.identity.armed,false);
+  assert.equal((await again.identity.synchronize('primary')).added,0);
+});
+test('Owner one-click import and first login converge, no credentials or roles inherited',async t=>{
+  const {s,go,build,session,person}=await setup(t);await go();
+  const opts=two(),w=build('direct',opts);
+  session(w,1,'trusted','owner');
+  await assert.rejects(w.identity.synchronize('password'));
+  const first=await w.identity.synchronize('trusted');
+  const view=w.identity.view(person(1),'trusted');
+  assert.equal(first.added,1);assert.equal(first.named,0);
+  const record=view.accounts.find(a=>!a.primary);
+  assert.equal(record.signed,0);
+  assert.equal(person(record.id).manager,0);
+  assert.equal(s.get('SELECT name FROM people WHERE id=?',record.id).name,'企微成员 #'+record.id);
+  assert.throws(()=>w.identity.manage(person(1),'trusted',{action:'directRole',confirmed:true,person:record.id,manager:true,revision:0}));
+  const task={action:'create',owner:record.id,reviewer:1,mode:'publisher',title:'仅模拟',brief:'内容',criteria:'核对',
+    deliverable:'文档',due:'2099-01-01T00:00',priority:2};
+  s.tx(()=>act(s,person(1),task));
+  const logged=await resolve(w,w.begin('wxwork'),'new');
+  assert.equal(logged.id,record.id);
+  session(w,record.id,'ordinary','new');
+  await assert.rejects(w.identity.synchronize('ordinary'));
+  assert.equal(s.get('SELECT owner FROM tasks WHERE id=2').owner,logged.id);
+  const again=await w.identity.synchronize('trusted');
+  assert.equal(again.added,0);
+  assert.equal(count(s,'people'),4);
+  assert.equal(count(s,'wx_binding'),2);
+});
+test('Missing, disabled, reactivated and explicitly departed members remain distinct and recoverable',async t=>{
+  const {s,go,build,session,person}=await setup(t);await go();
+  const opts=two(),w=build('direct',opts);
+  session(w,1,'trusted','owner');
+  const sync=()=>w.identity.synchronize('trusted');
+  await sync();
+  const id=(await resolve(w,w.begin(''),'new')).id;
+  session(w,id,'peer','new');
+  s.run('UPDATE tasks SET reviewer=? WHERE id=1',id);
+  opts.agent=scopeFor('owner','missing');
+  await assert.rejects(sync());
+  assert.equal(count(s,'wx_sync'),1);
+  opts.agent=scopeFor('owner');
+  const partial=await sync();
+  assert.equal(partial.unverified,1);assert.equal(partial.archived,0);
+  assert.equal(s.get('SELECT active FROM people WHERE id=?',id).active,1);
+  assert.equal(s.get("SELECT expires FROM sessions WHERE digest='peer'").expires,0);
+  assert(state(s,person(1),false).tasks[0].pendingReviewer);
+  opts.agent=scopeFor('owner','new');opts.byId={new:{status:2}};
+  const blocked=await sync();assert.equal(blocked.suspended,1);assert.equal(blocked.archived,0);
+  opts.byId.new={status:1};await sync();
+  assert.equal(s.get('SELECT active FROM people WHERE id=?',id).active,1);
+  opts.byId.new={status:5};
+  const left=await sync();assert.equal(left.archived,1);
+  assert.equal(s.get('SELECT active FROM people WHERE id=?',id).active,0);
+  assert.equal(s.get('SELECT reviewer FROM tasks').reviewer,id);
+  assert.equal(count(s,'people'),4);
+  assert.equal(count(s,'wx_binding'),2);
+  opts.byId.new={status:1};await sync();
+  await assert.rejects(resolve(w,w.begin(''),'new'));
+  assert.equal(s.get('SELECT active FROM people WHERE id=?',id).active,0);
+  assert(!s.get('PRAGMA foreign_key_check'));
+});
+test('Department tree respects root selection, excludes other branches and deduplicates across departments',async t=>{
+  const {s,go,build,session}=await setup(t);await go();
+  const one={userid:'owner',status:1,department:[2],name:'同名'};
+  const other={userid:'new',status:1,department:[2,3],name:'同名'};
+  const opts={agent:{...scopeFor(),allow_partys:{partyid:[2]}},
+    rights:['contact:sensitive:user_name','contact:sensitive:department_name'],
+    nodes:[{id:1,parentid:0,name:'企业'},{id:2,parentid:1,name:'销售'},{id:3,parentid:2,name:'内勤'},{id:4,parentid:1,name:'无关'}],
+    lists:{2:[one,other],3:[other]},byId:{new:other}};
+  const w=build('direct',opts);session(w,1,'trusted','owner');
+  const result=await w.identity.synchronize('trusted');
+  assert.equal(result.departments,2);assert.equal(result.visible,2);assert.equal(result.added,1);assert.equal(result.named,2);
+  const id=(await resolve(w,w.begin(''),'new')).id;
+  assert.equal(s.get('SELECT team FROM people WHERE id=?',id).team,'销售 / 内勤');
+  assert.equal(count(s,'wx_departments'),2);
+  assert.equal(s.get('SELECT parent FROM wx_departments WHERE id=3').parent,2);
+  assert.equal(count(s,'wx_binding'),2);
+  opts.lists[3]=[{...other,status:5}];
+  await assert.rejects(w.identity.synchronize('trusted'));
+  assert.equal(count(s,'wx_sync'),1);
+  opts.agent.allow_tags={tagid:[9]};
+  await assert.rejects(w.identity.synchronize('trusted'));
+});
+test('Revoked session while directory is read is rejected without partial writes',async t=>{
+  const {go,build,s,session}=await setup(t);await go();
+  const w=build('direct',{...two(),hook:()=>s.run("UPDATE sessions SET expires=0 WHERE digest='trusted'")});
+  session(w,1,'trusted','owner');
+  await assert.rejects(w.identity.synchronize('trusted'));
+  assert.equal(count(s,'wx_sync'),0);
+  assert.equal(count(s,'people'),3);
+});
+async function serve(t,s){
+  const probe=createServer();probe.listen(0,'127.0.0.1');await once(probe,'listening');
+  const port=probe.address().port;probe.close();await once(probe,'close');
+  const env={SITE_ORIGIN:site,PORT:port,WORK_DIR:s.dir,PATH:process.env.PATH,
+    STATION_WECOM_CONFIG_FILE:join(s.dir,'fixture.json'),STATION_LOGIN_MODE:'wecom',STATION_ADMIN_PERSON_ID:'1'};
+  writeFileSync(env.STATION_WECOM_CONFIG_FILE,JSON.stringify(config));
+  const child=spawn(process.execPath,['--disable-warning=ExperimentalWarning','--input-type=module','-e',
+    "import {directory} from './test/direct-fixture.mjs';globalThis.fetch=directory({agent:{allow_userinfos:{user:[{userid:'owner'},{userid:'new'}]}}});await import('./server.mjs')",
+    '--','server.mjs'],{env,cwd:join(import.meta.dirname,'..')});
+  t.after(async()=>{if(child.exitCode===null){child.kill();await once(child,'exit')}});
+  await Promise.race([once(child.stdout,'data'),once(child,'exit').then(()=>{throw Error('startup failed')})]);
+  function http(path,body,cookie='',mobile=false){
+    return new Promise((resolve,reject)=>{
+      const headers={Host:new URL(site).host,Origin:site,'X-Soluna':'1','Content-Type':'application/json',Cookie:cookie,
+        'User-Agent':mobile?'wxwork':'Chrome'};
+      const req=request({host:'127.0.0.1',port,path,headers,method:body?'POST':'GET'},r=>{
+        let data='';r.on('data',c=>data+=c);r.on('end',()=>resolve({code:r.statusCode,
+          data:r.headers['content-type']?.startsWith('application/json')?JSON.parse(data):null,
+          cookies:r.headers['set-cookie']||[],url:r.headers.location}));
+      });
+      req.on('error',reject);req.end(body?JSON.stringify(body):undefined);
+    });
+  }
+  async function login(uid,mobile=false){
+    const first=await http('/auth/wecom',null,'',mobile),url=new URL(first.url);
+    assert.equal(url.hostname,mobile?'open.weixin.qq.com':'login.work.weixin.qq.com');
+    const response=await http('/auth/callback?state='+url.searchParams.get('state')+'&code='+uid,null,first.cookies[0].split(';')[0]);
+    assert.equal(response.code,303);
+    return response.cookies.find(c=>c.startsWith('__Host-sid='))?.split(';')[0];
+  }
+  return {port,http,login};
+}
+test('Production-style startup and HTTP policy block legacy, ordinary, password and employee-view paths',async t=>{
+  const {s}=await armed(t),{login,http}=await serve(t,s);
+  const owner=await login('owner'),peer=await login('new',true);
+  assert(owner&&peer);
+  const data=(await http('/api/state',null,owner)).data;
+  assert(data.direct&&data.canAssign);
+  assert.equal(data.accounts.length,2);
+  assert.equal(count(s,'people'),4);
+  assert(!/wx_binding|not-for-output|password|login"|member"|digest"/.test(JSON.stringify(data)));
+  for(const path of ['/api/login','/api/register','/api/staff/confirm']){
+    assert.equal((await http(path,{},owner)).code,403);
+  }
+  for(const action of ['bindWx','member','password','reset','wxManager','disable','editAccount']){
+    assert.equal((await http('/api/account',{action},owner)).code,403);
+  }
+  const sync={action:'syncDirectory',confirmed:true};
+  assert.equal((await http('/api/account',sync,peer)).code,403);
+  assert.equal((await http('/api/account',sync,owner)).data.added,0);
+  assert.equal((await http('/api/view',{employee:true},owner)).code,200);
+  assert.equal((await http('/api/account',sync,owner)).code,403);
+  assert.equal((await http('/api/view',{employee:false},owner)).code,200);
+  const role={action:'directRole',manager:true,person:4,confirmed:true,revision:0};
+  assert.equal((await http('/api/account',role,owner)).code,200);
+  assert.equal((await http('/api/state',null,peer)).code,401);
+  const elevated=await login('new');
+  assert.equal((await http('/api/account',sync,elevated)).code,403);
+  assert.equal((await http('/api/account',{...role,person:1,manager:false},elevated)).code,403);
+  assert.equal(await login('unknown'),undefined);
+});
+
+
+import {createRequire} from 'node:module';
+import {localResponse} from './wecom-browser.mjs';
+if(process.env.STATION_TEST_PLAYWRIGHT)test('Offline Chrome: PC owner sync and mobile imported employee use one identity each',async t=>{
+  const {s}=await armed(t),{port}=await serve(t,s);
+  const {chromium}=createRequire(import.meta.url)(process.env.STATION_TEST_PLAYWRIGHT);
+  const browser=await chromium.launch({headless:true,executablePath:process.env.STATION_TEST_BROWSER});
+  try{
+    for(const mobile of [false,true]){
+      const ctx=await browser.newContext({offline:true,serviceWorkers:'block',
+        ...(mobile?{viewport:{width:390,height:844},userAgent:'Mobile wxwork'}:{})});
+      const page=await ctx.newPage();page.setDefaultTimeout(7000);
+      let errors=0,attempts=0;
+      page.on('pageerror',()=>errors++);
+      await ctx.route('**/*',async route=>{
+        const req=route.request(),url=new URL(req.url());
+        if(url.origin===site)return route.fulfill(await localResponse(port,req,url));
+        if(url.hostname!==(mobile?'open.weixin.qq.com':'login.work.weixin.qq.com')||++attempts>1){
+          errors++;return route.abort();
+        }
+        const back=new URL('/auth/callback',site);
+        back.searchParams.set('state',url.searchParams.get('state'));
+        back.searchParams.set('code',mobile?'new':'owner');
+        return route.fulfill({contentType:'text/html',body:'<script>location.replace('+JSON.stringify(back.href)+')</script>'});
+      });
+      await page.goto(site,{waitUntil:'commit'});
+      if(!mobile)await page.locator('[data-a=wecomLogin]').click();
+      await page.locator('[data-a=profile]:visible').first().waitFor();
+      assert.equal(await page.locator('#wecomPair,input[type=password],[data-a=member]').count(),0);
+      if(mobile){
+        assert.equal(await page.locator('[data-a=nav][data-id=accounts]').count(),0);
+        assert.equal(s.get('SELECT signed FROM wx_directory WHERE person=4').signed,1);
+      }else{
+        await page.locator('[data-a=nav][data-id=accounts]').click();
+        await page.locator('[data-a=syncDirectory]').click();
+        await page.getByText(/同步完成，新增 0/).waitFor();
+        assert.equal(await page.locator('.accountRow').count(),2);
+        assert.equal(await page.locator('[data-a=staffImport],[data-a=bindWx]').count(),0);
+        await page.locator('[data-a=nav][data-id=tasks]').click();
+        await page.locator('tr[data-task="1"] [data-a=edit]').click();
+        await page.locator('form[data-action=editBasics] [name=title]').fill('核对记录');
+        assert.equal(await page.locator('dialog [name=reviewer]').count(),0);
+        await page.locator('dialog .footer .primary').click();
+        await page.locator('.taskSubject b').filter({hasText:'核对记录'}).waitFor();
+        await page.locator('tr[data-task="1"] [data-a=deleteTask]').click();
+        await page.locator('dialog .footer .primary').click();
+        await page.locator('tr[data-task="1"]').waitFor({state:'detached'});
+        await page.locator('[data-a=trash]').click();
+        await page.locator('[data-a=restoreTask]').click();
+        await page.locator('tr[data-task="1"] .taskReviewer').getByText('待交接').waitFor();
+        assert.equal(s.get('SELECT reviewer FROM tasks').reviewer,2);
+        await page.locator('[data-a=task][data-id="1"]').first().click();
+        await page.locator('[data-a=handoffReviewer]').click();
+        assert.equal(await page.locator('[name=reviewer]').inputValue(),'');
+        await page.locator('[name=reviewer]').selectOption('4');
+        await page.locator('[name=confirmed]').check();
+        await page.locator('form[data-action=handoffReviewer] button.primary').click();
+        await page.locator('[data-a=output]').waitFor();
+        assert.equal(s.get('SELECT reviewer FROM tasks').reviewer,4);
+      }
+      assert.equal(attempts,1);assert.equal(errors,0);
+      await ctx.close();
+    }
+    assert.equal(count(s,'people'),4);
+  }finally{await browser.close()}
+});
+
+test('Original employee view, separate management checkpoint and live session must be the identical login',async t=>{
+  const {s,session,stage}=await setup(t);
+  const snap=async n=>{
+    const file=join(s.dir,n+'.sqlite');
+    await snapshot(s.db,file);
+    const db=new DatabaseSync(file,{readOnly:true});
+    t.after(()=>db.close());return db;
+  };
+  s.run("INSERT INTO employee_sessions VALUES('primary')");
+  const original=await snap('original');
+  const guard=(point,anchor=original)=>arm(s,point,1,config.corpId,'42',anchor);
+  assert.throws(()=>guard(original));
+  s.run('DELETE FROM employee_sessions');
+  assert.throws(()=>guard(original));
+  const management=await snap('management');
+  s.run("INSERT INTO employee_sessions VALUES('primary')");
+  assert.throws(()=>guard(management));
+  s.run('DELETE FROM employee_sessions');
+  s.run("UPDATE sessions SET expires=expires+1000 WHERE digest='primary'");
+  assert.throws(()=>guard(management));
+  s.run("UPDATE sessions SET expires=expires-1000 WHERE digest='primary'");
+  session(stage,1,'other-browser','owner');
+  s.run("INSERT INTO employee_sessions VALUES('primary')");
+  const different=await snap('different');
+  assert.throws(()=>guard(different));
+  s.run("DELETE FROM employee_sessions");
+  assert.throws(()=>guard(management,new DatabaseSync(':memory:')));
+  guard(management);
+  assert.equal(s.get("SELECT phase FROM wx_cutover").phase,'armed');
+});

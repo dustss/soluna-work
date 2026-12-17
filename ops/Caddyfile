@@ -1,0 +1,34 @@
+soluna.dusts.me {
+	encode gzip
+	request_body {
+		max_size 27MB
+	}
+	header {
+		X-Frame-Options DENY
+		Referrer-Policy no-referrer
+		X-Content-Type-Options nosniff
+		X-Robots-Tag "noindex, nofollow, noarchive"
+		-Server
+	}
+	handle {
+		reverse_proxy 127.0.0.1:8721 {
+			header_up X-Real-IP {remote_host}
+		}
+	}
+}
+
+# Temporary compatibility for old bookmarks. Do not forward requests or query strings.
+task.solunahookah.com {
+	header {
+		Cache-Control no-store
+		Referrer-Policy no-referrer
+		X-Robots-Tag "noindex, nofollow, noarchive"
+		-Server
+	}
+	@home {
+		method GET HEAD
+		path /
+	}
+	redir @home https://soluna.dusts.me/ 302
+	respond 404
+}

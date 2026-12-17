@@ -1,0 +1,238 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {mkdtempSync,rmSync} from 'node:fs';
+import {scryptSync} from 'node:crypto';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {createServer} from 'node:net';
+import {spawn} from 'node:child_process';
+import {once} from 'node:events';
+import {openStore,hashPassword,token} from '../db.mjs';
+import {register,authenticate,administer,accountData,expireRequests,loginKey,provisionAccounts,recoverAdmin} from '../accounts.mjs';
+
+const phone='13800000011',password=token(),adminKey=token();
+function fixture(t){
+  const dir=mkdtempSync(join(tmpdir(),'soluna-account-'));
+  const s=openStore(dir);
+  t.after(()=>{s.db.close();rmSync(dir,{recursive:true})});
+  const old='0123456789abc543';
+  s.run("INSERT INTO people(login,name,team,manager,password) VALUES('13800000088','管理员','测试',1,?)",
+    old+':'+scryptSync(adminKey,old,64).toString('hex'));
+  s.run("INSERT INTO candidates(name,team) VALUES('林测试','测试部')");
+  const person=id=>s.get('SELECT * FROM people WHERE id=?',id);
+  const run=(a,p={},id=1)=>s.tx(()=>administer(s,person(id),{action:a,...p}));
+  return {s,dir,person,run};
+}
+test('申请和员工隔离，审批与匹配名单须同一事务，管理员账号兼容升级',async t=>{
+  const {s,person,run}=fixture(t);
+  assert.equal((await authenticate(s,{login:'13800000088',password:adminKey})).id,1);
+  assert.match(person(1).password,/^v2:/);
+  assert.equal(loginKey(phone),phone);
+  for(const login of ['+86'+phone,'0086'+phone,'+65 8123 0000','138-0000-0011','138 0000 0011','1380000001','138000000111']){
+    await assert.rejects(register(s,{login,name:'同事',password}),/11 位/);
+    await assert.rejects(authenticate(s,{login,password}),/账号或密码/);
+    assert.throws(()=>run('member',{login,name:'同事'}),/11 位/);
+  }
+  const form={login:phone,name:'林测试',team:'测试部',password,manager:true};
+  await assert.rejects(register(s,{...form,login:'xxx'}),/手机号/);
+  await assert.rejects(register(s,{...form,password:'weak'}),/15/);
+  assert.equal(await register(s,form),true);
+  assert.equal(await register(s,{...form,password:token()}),false);
+  assert.equal(person(2),undefined);
+  assert.equal((await authenticate(s,form)).pending,true);
+  assert.throws(()=>run('approve',{application:1,confirmed:false}),/核对/);
+  assert.throws(()=>run('approve',{application:1,confirmed:true,candidate:8}),/名单/);
+  const data=accountData(s,person(1),false);
+  assert.equal(data.applications.length,1);
+  assert(!JSON.stringify(data).includes(password));
+  assert(!Object.hasOwn(data.applications[0],'password'));
+  run('approve',{application:1,confirmed:true,manager:true,candidate:1});
+  assert.equal(person(2).manager,0);
+  assert.deepEqual(accountData(s,person(2),false),{});
+  assert.equal(s.get('SELECT linked FROM candidates').linked,2);
+  assert.throws(()=>run('approve',{application:1,confirmed:true}),/已处理/);
+  assert.equal(await register(s,{...form,password:token()}),false);
+  assert.equal((await authenticate(s,form)).id,2);
+  assert.throws(()=>run('reset',{person:1}),/不能/);
+  assert.throws(()=>run('reset',{person:1},2));
+  run('registrationSetting',{open:false});
+  await assert.rejects(register(s,form),/关闭/);
+  run('registrationSetting',{open:true});
+  const next={...form,login:'13900000000'};
+  await register(s,next);
+  const oldId=s.get('SELECT id FROM registrations').id;
+  run('decline',{application:oldId});
+  assert.equal(s.get('SELECT count(*) n FROM registrations').n,0);
+  await register(s,next);
+  assert.throws(()=>run('approve',{application:oldId,confirmed:true}),/过期/);
+  s.run('UPDATE registrations SET submitted=0');assert.equal(expireRequests(s),1);
+});
+test('新增、到期和再次重置、停用和恢复、移交、角色保护与账号历史',async t=>{
+  const {s,run,person}=fixture(t);
+  const member={login:phone,name:'同事甲',team:'测试部',candidate:1};
+  const first=run('member',member);
+  const signin=(pass,extra={})=>authenticate(s,{login:phone,password:pass,...extra});
+  assert.deepEqual(await signin(first.temporary),{changeRequired:true});
+  s.run('UPDATE temporary_passwords SET expires=0');
+  await assert.rejects(signin(first.temporary),/过期/);
+  const result=run('reset',{person:2});
+  await assert.rejects(signin(first.temporary));
+  await assert.rejects(signin(result.temporary,{newPassword:result.temporary}),/相同/);
+  const pair=await Promise.allSettled([signin(result.temporary,{newPassword:password}),signin(result.temporary,{newPassword:password})]);
+  assert.equal(pair.filter(r=>r.status==='fulfilled').length,1);
+  assert.equal((await signin(password)).id,2);
+  s.run("INSERT INTO sessions VALUES('test',2,?)",Date.now()+50000);
+  s.createTask({title:'test',brief:'test',criteria:'test',goal:null,owner:2,reviewer:1,priority:1,due:'2099-01-01'},1);
+  assert.throws(()=>run('disable',{person:2}),/移交/);
+  s.run("UPDATE tasks SET status='done'");
+  run('disable',{person:2});await assert.rejects(signin(password));
+  assert.equal(s.get("SELECT 1 FROM sessions WHERE person=2"),undefined);
+  assert.equal(await register(s,{...member,password}),false);
+  const again=run('enable',{person:2});
+  await assert.rejects(signin(password));
+  assert.equal((await signin(again.temporary)).changeRequired,true);
+  const newPhone='13800000012';
+  run('editAccount',{...member,login:newPhone,person:2,manager:true});
+  assert.equal(person(2).manager,1);
+  assert.equal(person(2).login,newPhone);
+  assert.equal(s.get('SELECT owner FROM tasks').owner,2);
+  assert.throws(()=>run('disable',{person:2},2));
+  assert.throws(()=>run('reset',{person:2},2));
+  run('registrationSetting',{open:false},2);
+  assert.equal(accountData(s,person(1),false).accepting,false);
+  assert.throws(()=>run('member',{...member,candidate:0,login:newPhone}),/使用/);
+  assert(!JSON.stringify(accountData(s,person(1),false)).includes(again.temporary));
+});
+
+test('真实 HTTP 流程，未通过、临时密码、旧会话均不能读取业务数据',async t=>{
+  const {dir,s}=fixture(t);
+  const probe=createServer().listen(0,'127.0.0.1');
+  await once(probe,'listening');
+  const port=probe.address().port;
+  await new Promise(resolve=>probe.close(resolve));
+  const origin='http://127.0.0.1:'+port;
+  const app=spawn(process.execPath,['server.mjs'],{cwd:join(import.meta.dirname,'..'),
+    env:{WORK_DIR:dir,SITE_ORIGIN:origin,PORT:String(port)},stdio:['ignore','pipe','inherit']});
+  try{
+    await Promise.race([once(app.stdout,'data'),once(app,'exit').then(()=>{throw Error('server did not start')})]);
+    async function api(path,body,cookie='',status=200){
+      const response=await fetch(origin+'/api/'+path,{method:body?'POST':'GET',
+        headers:{cookie,origin,'x-soluna':'1','content-type':'application/json'},
+        body:body?JSON.stringify(body):undefined});
+      const data=await response.json();
+      assert.equal(response.status,status,path+' '+(data.error||''));
+      return {...data,cookie:response.headers.get('set-cookie')?.split(';')[0]};
+    }
+    const admin=(await api('login',{login:'13800000088',password:adminKey})).cookie;
+    const reg={login:phone,name:'同事',team:'测试部',password,manager:true};
+    const first=await api('register',reg,'',202);
+    assert.deepEqual(await api('register',{...reg,password:token()},'',202),first);
+    assert.equal((await api('login',reg)).pending,true);
+    const guest=await api('state',null,'',401);
+    assert.equal(guest.accepting,true);assert(!guest.people&&!guest.applications);
+    const manager=await api('state',null,admin);
+    assert.equal(manager.applications.length,1);
+    assert(!JSON.stringify(manager).includes('v2:'));
+    const account=(action,p,c=admin,status=200)=>api('account',{action,...p},c,status);
+    await account('approve',{application:1,confirmed:true});
+    const user=(await api('login',reg)).cookie;
+    const state=await api('state',null,user);
+    assert(!state.applications&&!state.accounts&&!state.candidates&&!state.audit);
+    assert(!JSON.stringify(state).includes(phone));
+    await api('view',{employee:true},user,403);
+    const admin2=(await api('login',{login:'13800000088',password:adminKey})).cookie;
+    await api('view',{employee:true,person:2},admin,403);
+    await api('view',{employee:true},admin);
+    const staff=await api('state',null,admin);
+    assert(staff.canSwitch&&staff.employeeView&&!staff.accounts&&!staff.audit);
+    assert.equal(staff.people.find(p=>p.id===1).manager,0);
+    assert((await api('state',null,admin2)).accounts);
+    await account('reset',{person:2},admin,403);
+    await api('action',{action:'goal',name:'x',metric:'x'},admin,403);
+    await api('action',{action:'profile',nickname:'小林'},user);
+    await api('action',{action:'profile',nickname:'阿明'},admin);
+    await api('action',{action:'profile',nickname:'超'.repeat(25)},admin,400);
+    const details={action:'create',title:'本人任务',owner:1,reviewer:2,deliverable:'交付文档',helpers:[],priority:2,due:'2099-01-01T12:00',brief:'模拟输入',criteria:'文档'};
+    await api('action',{...details,owner:2},admin,403);
+    await api('action',{...details,reviewer:1},admin,400);
+    const created=await api('action',details,admin);
+    await api('action',{action:'output',task:created.task,version:1,body:'收到',minutes:22},admin);
+    await api('view',{employee:false},admin);
+    const resumed=await api('state',null,admin);
+    assert(resumed.accounts&&!resumed.employeeView);
+    assert.equal(resumed.me,1);
+    assert.equal(resumed.tasks.find(t=>t.id===created.task).status,'review');
+    const source=resumed.events.find(e=>e.task===created.task&&e.kind==='output').id;
+    await api('action',{action:'accept',task:created.task,source},admin,403);
+    await api('action',{action:'accept',task:created.task,source},user);
+    assert.equal((await api('state',null,admin)).tasks.find(t=>t.id===created.task).status,'done');
+    assert.equal(resumed.events.find(e=>e.task===created.task&&e.kind==='output').actor,1);
+    assert.equal(resumed.people.find(p=>p.id===1).nickname,'阿明');
+    assert.equal(resumed.people.find(p=>p.id===2).nickname,'小林');
+    assert.equal(resumed.people.find(p=>p.id===2).name,'同事');
+    await account('reset',{person:2},user,403);
+    await account('member',{...reg},user,403);
+    const other=(await api('login',reg)).cookie;
+    const reset=await account('reset',{person:2});
+    await api('state',null,user,401);await api('state',null,other,401);
+    await api('login',reg,'',400);
+    const temp={login:phone,password:reset.temporary};
+    const limited=await api('login',temp);
+    assert(limited.changeRequired&&!limited.cookie);
+    await api('action',{action:'read'},'',401);
+    const activated=await api('login',{...temp,newPassword:password,team:'管理层',manager:true});
+    assert(activated.cookie);
+    await api('login',temp,'',400);
+    await api('state',null,activated.cookie);
+    const fresh=token();
+    await account('password',{current:password,password:fresh,team:'管理层',manager:true},activated.cookie);
+    await api('state',null,activated.cookie,401);
+    const final=await api('login',{login:phone,password:fresh});
+    const staffAfterChange=(await api('state',null,final.cookie)).people.find(p=>p.id===2);
+    assert.equal(staffAfterChange.team,reg.team);
+    assert.equal(staffAfterChange.manager,0);
+    await account('disable',{person:2});await api('state',null,final.cookie,401);
+    const legacy=await fetch(origin+'/auth/wecom',{redirect:'manual'});
+    assert.equal(legacy.headers.get('location'),'/');
+    assert.equal(s.get('SELECT count(*) n FROM people').n,2);
+    for(let i=0;i<12;i++)await api('login',{login:'13800000123',password:'test'},'',400);
+    await api('login',{login:'13800000123',password:'test'},'',429);
+  }finally{
+    if(app.exitCode===null){app.kill();await once(app,'exit')}
+  }
+});
+test('迁移旧账号并初始化两名平级管理员，旧入口与旧会话均失效',async t=>{
+  const {s,person,run}=fixture(t);
+  s.run("UPDATE people SET login='admin' WHERE id=1");
+  s.run("INSERT INTO sessions VALUES('old',1,?)",Date.now()+86400000);
+  const admins=[{login:'13900000051',manager:true,password:token()},{login:'13900000052',manager:true,password:token()}];
+  const employee={login:'13900000053',password:token(),name:'测试员工',manager:false};
+  assert.throws(()=>provisionAccounts(s,[admins[0],admins[0]],true));
+  assert.equal(provisionAccounts(s,[...admins,employee],true).admins,2);
+  assert.equal(person(3).manager,0);
+  assert.deepEqual(await authenticate(s,employee),{changeRequired:true});
+  assert.throws(()=>recoverAdmin(s,employee.login));
+  assert.throws(()=>provisionAccounts(s,admins,true));
+  assert.equal(s.get('SELECT count(*) n FROM sessions').n,0);
+  assert.equal(s.get("SELECT 1 FROM people WHERE login='admin'"),undefined);
+  assert.equal(s.get('SELECT count(*) n FROM candidates WHERE linked IS NULL').n,1);
+  await assert.rejects(authenticate(s,{login:'admin',password:adminKey}));
+  for(const [index,v] of admins.entries()){
+    const id=index+1,profile='测试管理员'+id;
+    assert.equal(person(id).manager,1);
+    assert.equal(await register(s,{...v,password:token(),name:'抢注'}),false);
+    assert.deepEqual(await authenticate(s,v),{changeRequired:true,needsProfile:true});
+    await assert.rejects(authenticate(s,{...v,newPassword:token()}));
+    const originalTeam=person(id).team;
+    const legacyFields=index===1?{team:'旧页面填写的部门',manager:false}:{};
+    assert.equal((await authenticate(s,{...v,newPassword:token(),name:profile,...legacyFields})).id,id);
+    assert.equal(person(id).name,profile);
+    assert.equal(person(id).team,originalTeam);
+    assert.equal(person(id).manager,1);
+    assert.throws(()=>run('disable',{person:id},id));
+    run('registrationSetting',{open:true},id);
+  }
+  const fresh=recoverAdmin(s,admins[0].login);
+  assert.deepEqual(await authenticate(s,{login:admins[0].login,password:fresh.temporary}),{changeRequired:true});
+  assert.equal(s.get('SELECT count(*) n FROM people WHERE manager=1 AND active=1').n,2);
+});

@@ -1,0 +1,83 @@
+// Each task has one identity. Edges and adopted, immutable submission events
+// are independent of the legacy tree projection. Never infer consent from depth.
+export function migrateStation({db,tx,get}){
+  const version=get('PRAGMA user_version').user_version;
+  if(version>5)throw Error('请使用匹配此数据库版本的任务驿站服务');
+  if(version<4)tx(()=>db.exec(`
+    CREATE TABLE task_goals(
+      task INTEGER NOT NULL REFERENCES tasks, goal INTEGER NOT NULL REFERENCES goals,
+      PRIMARY KEY(task,goal)
+    );
+    CREATE TABLE links(
+      src INTEGER NOT NULL REFERENCES tasks, dst INTEGER NOT NULL REFERENCES tasks,
+      kind TEXT NOT NULL CHECK(kind IN('part','before','related')),
+      needed TEXT, purpose TEXT NOT NULL DEFAULT '', CHECK(src<>dst),
+      PRIMARY KEY(src,dst,kind)
+    );
+    CREATE INDEX links_to ON links(dst,kind);
+    CREATE TABLE agreements(
+      task INTEGER PRIMARY KEY REFERENCES tasks,
+      deliverable TEXT NOT NULL, context TEXT NOT NULL DEFAULT '', scope TEXT NOT NULL DEFAULT '',
+      materials TEXT NOT NULL DEFAULT '', limits TEXT NOT NULL DEFAULT '',
+      mode TEXT NOT NULL CHECK(mode IN('publisher','assigned','self','unconfirmed')),
+      risk TEXT NOT NULL CHECK(risk IN('low','normal','high')),
+      grantedBy INTEGER REFERENCES people, fileRequired INTEGER NOT NULL DEFAULT 0,
+      reviewDue TEXT
+    );
+    CREATE TABLE plans(
+      task INTEGER NOT NULL REFERENCES tasks, person INTEGER NOT NULL REFERENCES people,
+      day TEXT, position INTEGER, PRIMARY KEY(task,person)
+    );
+    CREATE TABLE adoptions(
+      task INTEGER NOT NULL REFERENCES tasks, output INTEGER NOT NULL REFERENCES events,
+      actor INTEGER NOT NULL REFERENCES people, note TEXT NOT NULL, receipt INTEGER UNIQUE REFERENCES events,
+      PRIMARY KEY(task,output)
+    );
+    CREATE INDEX source_adopted ON adoptions(output);
+    CREATE TABLE submissions(
+      event INTEGER PRIMARY KEY REFERENCES events, snapshot TEXT NOT NULL
+    );
+    CREATE TABLE support(
+      request INTEGER PRIMARY KEY REFERENCES requests, needed TEXT, provider INTEGER REFERENCES people,
+      promised TEXT, commitment INTEGER REFERENCES events
+    );
+    INSERT INTO task_goals SELECT id,goal FROM tasks WHERE goal IS NOT NULL;
+    INSERT INTO links(src,dst,kind) SELECT id,parent,'part' FROM tasks WHERE parent IS NOT NULL;
+    INSERT INTO agreements(task,deliverable,mode,risk)
+      SELECT id,criteria,CASE WHEN reviewer=owner THEN 'unconfirmed'
+        WHEN reviewer=creator THEN 'publisher' ELSE 'assigned' END,'normal' FROM tasks;
+    INSERT INTO plans SELECT task,person,max(day),NULL FROM focus GROUP BY task,person;
+    PRAGMA user_version=4;
+  `));
+  // Trash is independent of the workflow status. Keep the original records and
+  // foreign keys intact, including requests, meeting sources and delivery proof.
+  if(version<5)tx(()=>db.exec(`
+    CREATE TABLE task_trash(
+      task INTEGER PRIMARY KEY REFERENCES tasks,
+      actor INTEGER NOT NULL REFERENCES people, deletedAt TEXT NOT NULL
+    );
+    CREATE VIEW live_tasks AS SELECT * FROM tasks WHERE id NOT IN (SELECT task FROM task_trash);
+    CREATE VIEW live_adoptions AS SELECT a.* FROM adoptions a
+      JOIN live_tasks dst ON dst.id=a.task JOIN events e ON e.id=a.output JOIN live_tasks src ON src.id=e.task;
+    -- Restoring an unmet dependency cannot retroactively change a submission.
+    -- If the downstream task is returned for revision it must meet the requirement again.
+    CREATE VIEW live_links AS SELECT l.* FROM links l
+      JOIN live_tasks src ON src.id=l.src JOIN live_tasks dst ON dst.id=l.dst
+      WHERE l.kind='related' OR dst.status IN ('todo','doing')
+        OR (src.status='done' AND (l.kind='part' OR EXISTS (
+          SELECT 1 FROM adoptions a JOIN events e ON e.id=a.output WHERE a.task=l.dst AND e.task=l.src
+        )));
+    PRAGMA user_version=5;
+  `));
+}
+
+export function saveAgreement(run,id,a){
+  const {deliverable,context='',scope='',materials='',limits='',mode,risk='normal',
+    grantedBy=null,fileRequired=false,reviewDue=null}=a;
+  run(`INSERT INTO agreements(task,deliverable,context,scope,materials,limits,mode,risk,grantedBy,fileRequired,reviewDue)
+       VALUES(?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(task) DO UPDATE SET
+       deliverable=excluded.deliverable,context=excluded.context,scope=excluded.scope,
+       materials=excluded.materials,limits=excluded.limits,mode=excluded.mode,risk=excluded.risk,
+       grantedBy=excluded.grantedBy,fileRequired=excluded.fileRequired,reviewDue=excluded.reviewDue`,
+       id,deliverable,context,scope,materials,limits,mode,risk,grantedBy,Number(!!fileRequired),reviewDue);
+}

@@ -1,0 +1,230 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {mkdtempSync,rmSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {openStore,today} from '../db.mjs';
+import {converse,history,applyProposal} from '../conversation.mjs';
+import {state} from '../work.mjs';
+import {companyContext,knowledge,saveKnowledge} from '../knowledge.mjs';
+import {normalizeDraft,draftInput} from '../draft-shape.mjs';
+import {queryModel,webSearch,safeLink} from '../draft-model.mjs';
+import {meetings} from './meeting-cases.mjs';
+
+function fixture(t){
+  const dir=mkdtempSync(join(tmpdir(),'station-dialog-'));
+  const s=openStore(dir,true);
+  t.after(()=>{s.db.close();rmSync(dir,{recursive:true})});
+  for(const [i,name] of ['林晓','陈川','周宁','许言','唐青','何望'].entries()){
+    s.run("INSERT INTO people(id,name,login,team,password,manager) VALUES(?,?,?,'小组','',?)",i+1,name,'p'+i,+[2,4].includes(i+1));
+  }
+  const person=id=>s.get('SELECT id,name,manager FROM people WHERE id=?',id);
+  const ask=(id,p,model,previous,search)=>converse(s,person(id),{...p,thread:previous?.dialogue.id,revision:previous?.dialogue.revision},()=>person(id),undefined,async(_,req)=>typeof model==='function'?model(req):model,search);
+  const write=(id,p,r,files=[])=>s.tx(()=>applyProposal(s,person(id),{...p,dialogue:r?.dialogue},files,true));
+  const publish=(r,items=r.items)=>write(2,{action:'publishDrafts',asUser:2,confirmed:true,request:r.dialogue.request,items},r);
+  const spec={title:'核对物料',brief:'用来做发货排期',deliverable:'盘点表',criteria:'列出应到、实到和缺口',owner:1,reviewer:2,priority:2,due:today(1)+'T15:00'};
+  const task=write(2,{action:'create',...spec}).task;
+  const prompt={kind:'task',target:task,quick:true};
+  const item=()=>s.get('SELECT * FROM tasks WHERE id=?',task);
+  const raw=(id,r)=>history(s,person(id),r.dialogue.id);
+  const model={...spec,owner:'林晓',reviewer:'我',helpers:['周宁']};
+  return {s,person,ask,write,publish,spec,task,prompt,item,raw,model};
+}
+test('会议事项原话和虚构追问按轮保存，可接续三轮，确认后只让当前参与者读取',async t=>{
+  const {ask,model,raw,publish,s,person,write,spec}=fixture(t);
+  const r=await ask(2,{text:'  内部草稿甲，林晓负责，周宁协作，我验收。  '},{tasks:[{...model,due:''}]});
+  assert.equal(raw(2,r).turns[0].input.text,'  内部草稿甲，林晓负责，周宁协作，我验收。  ');
+  assert.throws(()=>raw(1,r));assert.throws(()=>raw(4,r));
+  assert.equal(r.questions[0].field,'due');
+  const next=await ask(2,{text:'时间等我确认',answers:[{...r.questions[0],answer:'还在讨论'}]},{tasks:[{...model,due:''}]},r);
+  assert.equal(next.questions[0].field,'due');
+  const last=await ask(2,{text:'明天下午三点'},req=>{
+    assert.equal(req.history.length,2);
+    assert.equal(req.history[1].answers[0].answer,'还在讨论');
+    return {tasks:[model]};
+  },next);
+  await assert.rejects(ask(2,{text:'旧窗口'},null,next),/已更新/);
+  await assert.rejects(ask(1,{text:'冒用'},null,last),/发起人/);
+  assert.throws(()=>publish(next),/已更新/);
+  const items=[{...last.items[0],title:'人工修订的任务名'}];
+  const result=publish(last,items);
+  assert.deepEqual(publish(last,items),result);
+  const detail=raw(1,last);
+  assert.equal(detail.turns.length,3);assert.equal(detail.confirmed.values.items[0].title,'人工修订的任务名');
+  assert.equal(raw(3,last).id,detail.id);
+  assert.throws(()=>raw(4,last));assert.throws(()=>raw(5,last));
+  assert.equal(history(s,person(3),null,result.task).list.length,1);
+  assert.equal(history(s,person(4),null,result.task).list.length,0);
+  assert(!JSON.stringify(state(s,person(4),true)).includes('内部草稿甲'));
+  write(2,{...spec,action:'edit',task:result.task,version:1,owner:5,helpers:[]});
+  assert.throws(()=>raw(1,last));assert.throws(()=>raw(3,last));assert.equal(raw(5,last).id,detail.id);
+});
+test('批量发布整体回滚，关联上游，防止重发和越权指派',async t=>{
+  const {ask,model,publish,write,s}=fixture(t);
+  const r=await ask(2,{text:meetings[0].text},{tasks:[{...model,owner:'周宁'},{...model,inputs:[1]}]});
+  const items=r.items;
+  assert.throws(()=>publish(r,[items[0],{...items[1],due:''}]),/第 2 项/);
+  assert.throws(()=>publish(r,[{...items[0],mode:'self'}]),/自验/);
+  assert.throws(()=>publish(r,[{...items[0],inputs:[1]}]),/排在前面/);
+  assert.equal(s.get('SELECT count(*) n FROM tasks').n,1);
+  assert.throws(()=>write(1,{action:'publishDrafts',items},r),/本人/);
+  const out=publish(r);
+  assert.deepEqual(out.tasks,[2,3]);
+  assert.equal(s.get('SELECT kind FROM links WHERE src=2 AND dst=3').kind,'before');
+  assert.deepEqual(publish(r).tasks,[2,3]);
+  assert.equal(s.get('SELECT count(*) n FROM tasks').n,3);
+});
+test('缺时限、重名、未授权的自验和他人指派均需人工核对',async t=>{
+  const {s,person,ask,model}=fixture(t);
+  s.run("UPDATE people SET nickname='小张' WHERE id IN(3,5)");
+  const p=draftInput({text:'小张负责，我验收，昨天交付。'});
+  const tasks=[{...model,owner:'小张',due:today(-1)+'T19:00',helpers:[]}];
+  const r=normalizeDraft({tasks,questions:[{task:1,field:'due',text:'请输入密码'}]},p,person(2),s.all('SELECT * FROM people'));
+  assert(!r.items[0].owner&&!r.items[0].due);
+  assert.equal(r.questions.length,2);assert(!JSON.stringify(r).includes('请输入密码'));
+  const v=await ask(2,{text:meetings[2].text},{tasks:[{...model,owner:'我',reviewer:''}]});
+  assert(!v.items[0].owner);
+  const u=await ask(1,{text:meetings.at(-1).text},{tasks:[{...model,owner:'许言',reviewer:'陈川'}]});
+  assert(!u.items[0].owner);assert(u.items[0].warnings.length);
+  const own=await ask(1,{text:'我负责，我验收'},{tasks:[{...model,owner:'我',reviewer:'我'}]});
+  assert(!own.items[0].reviewer);
+  assert.throws(()=>draftInput({text:'  '}));
+  assert.throws(()=>draftInput({text:'ok',answers:[1,2,3]}));
+});
+test('只有明确的单项普通进展自动写，否定、疑问、累计用时、幻觉数字和越权均不自动写',async t=>{
+  const {ask,prompt,s,item,raw,task}=fixture(t);
+  const plan={action:'progress',body:'今天核对 8 箱。',minutes:30,certain:true};
+  const quick=await ask(1,{...prompt,text:'今天核对 8 箱，用时半小时。'},plan);
+  assert.equal(quick.applied.task,task);assert.equal(item().status,'doing');
+  assert.equal(raw(2,quick).confirmed.values.minutes,30);
+  for(const text of ['今天核对8箱，不要记','今天核对8箱，申请延期','今天核对8箱，累计30分钟','今天核对8箱吗？','今天已全部完成','今天核对了7箱，花了30分钟']){
+    assert(!(await ask(1,{...prompt,text},plan)).applied);
+  }
+  const message={...prompt,text:'今天核对8箱，用时30分钟'};
+  assert(!(await ask(3,message,plan)).applied);
+  assert(!(await ask(1,{...message,quick:false},plan)).applied);
+  assert(!(await ask(1,message,{...plan,certain:false})).applied);
+  assert(!(await ask(1,message,{...plan,questions:['请确认差异']})).applied);
+  assert.equal(s.get("SELECT count(*) n FROM events WHERE kind='progress'").n,1);
+});
+test('关闭须先交付，指定验收人亲审，不能换人、换动作或覆盖新版本',async t=>{
+  const {ask,prompt,task,item,write,s}=fixture(t);
+  const submit=()=>ask(1,{...prompt,text:'提交成果并关闭'},{action:'output',body:'A 料 12 件'});
+  const r=await submit();
+  assert(!r.applied);assert.equal(item().status,'todo');
+  assert.throws(()=>write(1,{task,action:'accept'},r),/不一致/);
+  assert.throws(()=>write(1,{task:22,action:'output'},r),/变更/);
+  write(1,{task,action:'progress',body:'增加新进展'});
+  assert.throws(()=>write(1,{task,action:'output',version:item().version,body:r.body},r),/新进展/);
+  const final=await submit();
+  write(1,{task,action:'output',version:item().version,body:final.body},final);
+  assert.equal(item().status,'review');
+  const source=s.get("SELECT id FROM events WHERE kind='output'").id;
+  for(const uid of [1,4,2]){
+    const plan=await ask(uid,{...prompt,text:'验收通过'},{action:'accept',body:'已验收'});
+    assert(!plan.applied);const check=()=>write(uid,{task,source,action:'accept',body:'核对完毕'},plan);
+    if(uid!==2)assert.throws(check,/没有可验收/);else check();
+  }
+  assert.equal(item().status,'done');
+});
+test('模型错解紧急时修正实际优先级，新增协作者不会自动清除原同事',async t=>{
+  const {s,ask,prompt,task,item,write,spec}=fixture(t);
+  s.run('INSERT INTO helpers VALUES(?,3)',task);
+  const plan=await ask(2,{...prompt,text:'改成紧急，新增唐青协作'},{action:'edit',body:'改为紧急',changes:{priority:2,helpers:['唐青']}});
+  assert.deepEqual(plan.changes,{priority:1,helpers:[3,5]});assert(!plan.applied);assert.equal(item().priority,2);
+  write(2,{...spec,...plan.changes,action:'edit',task,version:1},plan);
+  assert.equal(item().priority,1);
+  const ext=await ask(1,{...prompt,text:'申请延期'},{action:'extension',body:'申请延后',date:today(1)+'T14:00'});
+  assert.equal(ext.questions[0].field,'due');
+});
+
+test('企业检索排除私人对话、附件和受限事件，日报只对本人可见',async t=>{
+  const {ask,person,raw,s,task,write}=fixture(t);
+  write(1,{task,action:'progress',body:'已核对，有差异',minutes:25});
+  write(1,{task,action:'material',body:'不应进入上下文',restricted:true},null,[{filename:'不可见文件',bytes:10,key:'test'}]);
+  const privateChat=await ask(3,{kind:'plain',text:'私人问题甲'},req=>{
+    assert.deepEqual(req.context.sources,[]);return {action:'accept',body:'私人回答乙'};
+  });
+  assert.equal(privateChat.action,'answer');
+  assert.throws(()=>raw(2,privateChat));
+  const check=req=>assert(!/不应进入|不可见文件|私人问题甲|私人回答乙|password/.test(JSON.stringify(req)));
+  const sources=companyContext(s,'公司有多少任务，进展怎么样',person(2));
+  check(sources);
+  assert.equal(sources[0].facts.totals.doing,1);
+  assert(JSON.stringify(sources).includes('已核对，有差异'));
+  const daily=await ask(1,{kind:'daily',text:'今日回顾'},req=>{
+    check(req);return {body:'明天进一步核实差异。'};
+  });
+  assert.match(daily.body,/25 分钟/);assert.match(daily.body,/进行中/);
+  write(1,{action:'evening',body:daily.body},daily);
+  assert.throws(()=>raw(2,daily));assert.equal(state(s,person(2),true).reviews.length,0);
+});
+test('公开知识须人工确认、可追溯、旧版本可查，避免并发覆盖和署名越权',async t=>{
+  const {s,ask,raw,person}=fixture(t);
+  const chat=await ask(1,{kind:'plain',text:'原话私密'},{body:'答复',note:'公开结论'});
+  const save=(uid,p)=>s.tx(()=>saveKnowledge(s,person(uid),{title:'复核流程',body:'版本一',asUser:uid,confirmed:true,...p}));
+  assert.throws(()=>save(1,{confirmed:false}));assert.throws(()=>save(3,{origin:chat.dialogue}));
+  const v=save(1,{origin:chat.dialogue});
+  assert.throws(()=>save(1,{}),/同名/);
+  assert.throws(()=>save(3,v),/作者或主管/);
+  const next=save(2,{...v,body:'版本二，仓库独立复核'});
+  assert.throws(()=>save(1,v),/新版本/);
+  const doc=knowledge(s,next.id);assert.equal(doc.versions.length,2);
+  assert.equal(doc.versions.at(-1).body,'版本一');
+  assert(!JSON.stringify(doc).includes('原话私密'));assert.throws(()=>raw(2,chat));
+  const result=await ask(3,{kind:'chat',text:'仓库复核流程'},req=>{
+    const entry=req.context.sources.find(x=>x.kind==='knowledge');
+    assert.match(entry.facts,/版本二/);return {body:'仓库独立复核',refs:[-1,entry.ref,500]};
+  });
+  assert.equal(result.sources[0].revision,2);
+});
+test('联网仅发送本轮搜索词，对话保存真实网页来源，正文不执行链接或模型指令',async t=>{
+  const {ask,person,s,write,raw}=fixture(t);
+  const keywords=[];
+  const fakeSearch=async(_,query)=>{keywords.push(query);return [{kind:'web',title:'示例',url:'https://example.org/',facts:'摘要'}]};
+  const chat=await ask(1,{kind:'web',text:'公开关键词'},req=>{
+    assert(!JSON.stringify(req).includes('核对物料'));
+    return {action:'output',body:'信息 [1]',refs:[1,5],sources:[{url:'http://localhost'}]};
+  },null,fakeSearch);
+  assert.deepEqual(keywords,['公开关键词']);assert.equal(chat.sources.length,1);
+  assert.equal(chat.sources[0].url,'https://example.org/');
+  assert(!chat.applied);assert.equal(chat.action,'answer');
+  assert.throws(()=>write(1,{action:'output'},chat));
+  assert.throws(()=>raw(2,chat));
+  const v=saveKnowledge(s,person(1),{asUser:1,title:'笔记',body:'确认后摘要',origin:chat.dialogue,confirmed:true});
+  assert.equal(knowledge(s,v.id).versions[0].sources[0].url,'https://example.org/');
+  for(const url of ['javascript:alert(1)','data:text/html,hello','http://127.0.0.1/','http://me:pass@company.org','http://[::1]','file:///secret'])assert.equal(safeLink(url),'');
+  await assert.rejects(webSearch(null,'密码 123'),/移除/);
+  await assert.rejects(webSearch(null,'测'.repeat(129)),/128/);
+});
+test('并发续写和身份变化安全失败，未配置模型、本轮取消和错误输出不执行任何写入',async t=>{
+  const {ask,person,raw,s,model}=fixture(t);
+  const opts={text:'林晓负责，我验收'};
+  const r=await ask(2,opts,{tasks:[model]});
+  const races=await Promise.allSettled([ask(2,opts,{tasks:[model]},r),ask(2,opts,{tasks:[model]},r)]);
+  assert.equal(races.filter(r=>r.status==='fulfilled').length,1);
+  assert.equal(raw(2,r).turns.length,2);
+  await assert.rejects(converse(s,person(2),opts,()=>person(3),null,async()=>({tasks:[model]})),/登录/);
+  await assert.rejects(converse(s,person(2),opts,()=>person(2),AbortSignal.abort(),async()=>({tasks:[model]})),/停止/);
+  await assert.rejects(queryModel(null,opts),/未连接/);
+  await assert.rejects(ask(2,opts,{tasks:[]}),/可用任务/);
+  assert.equal(s.get('SELECT count(*) n FROM tasks').n,1);
+});
+
+test('交付后日报取最终版本，未完成的旧进展不会覆盖已验收结果或混入明日计划',async t=>{
+  const {s,task,item,write,ask}=fixture(t);
+  write(1,{task,action:'progress',body:'B 料还没有盘',minutes:35});
+  write(1,{task,action:'output',version:item().version,body:'B 实到 10，差 0'});
+  const source=s.get("SELECT id FROM events WHERE kind='output'").id;
+  write(2,{action:'accept',task,source});
+  const summary=await ask(1,{kind:'daily',text:'今天的成果'},req=>{
+    const sent=JSON.stringify(req.context);
+    assert(!sent.includes('还没有盘'));
+    assert(sent.includes('B 实到 10，差 0'));
+    return {body:'可将复核做法沉淀为知识。'};
+  });
+  assert.match(summary.body,/35 分钟/);assert.match(summary.body,/已验收/);
+  assert(!summary.body.includes('明日到期'));
+  const doc=saveKnowledge(s,{id:1},{title:'结果归档',body:'供复核',confirmed:true,asUser:1,output:source});
+  assert.equal(knowledge(s,doc.id).versions[0].sources[0].output,source);
+});

@@ -1,0 +1,20 @@
+import {DatabaseSync,backup} from 'node:sqlite';
+import {mkdirSync,opendirSync,unlinkSync,readFileSync,existsSync} from 'node:fs';
+import {join} from 'node:path';
+import {createHash} from 'node:crypto';
+process.umask(0o077);
+const dir=process.env.WORK_DIR||'.local/live';
+const backups=join(dir,'snapshot');
+mkdirSync(backups,{recursive:true,mode:0o700});
+const source=new DatabaseSync(join(dir,'work.sqlite'),{readOnly:true});
+const name=join(backups,new Date().toISOString().replace(/:/g,'-')+'.sqlite');
+await backup(source,name);source.close();
+const db=new DatabaseSync(name,{readOnly:true});
+if(db.prepare('PRAGMA integrity_check').get().integrity_check!=='ok')throw Error('Snapshot error');
+const missing=db.prepare('SELECT key FROM attachments').all().filter(f=>!existsSync(join(dir,'files',f.key))).length;
+db.close();
+if(missing)throw Error('Missing files');
+console.log('Backup verified',createHash('sha256').update(readFileSync(name)).digest('hex').slice(0,10));
+for await(const f of opendirSync(backups)){
+ if(/^\d{4}-\d\d-\d\dT[\d.-]+Z\.sqlite$/.test(f.name)&&f.name.slice(0,10)<new Date(Date.now()-14*86400000).toISOString().slice(0,10))unlinkSync(join(backups,f.name));
+}

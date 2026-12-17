@@ -1,0 +1,208 @@
+import {stamp,today} from './db.mjs';
+import {saveAgreement} from './station-schema.mjs';
+import {check,requireThat,str,dateValue,ids,criteriaList} from './checks.mjs';
+
+const active=t=>t&&['todo','doing'].includes(t.status);
+const goalIds=(s,id)=>s.all('SELECT goal FROM task_goals WHERE task=?',id).map(g=>g.goal);
+const parentsOf=(s,id)=>s.all("SELECT t.* FROM live_links l JOIN live_tasks t ON l.dst=t.id WHERE l.src=? AND l.kind='part'",id);
+const labels={title:'标题',brief:'任务目标',deliverable:'交付物',criteria:'验收标准',context:'背景',scope:'范围',materials:'输入',limits:'约束',
+  priority:'优先级',reviewer:'验收人',mode:'确认方式',risk:'影响',fileRequired:'必须交附件',reviewDue:'验收期限',goals:'关联目标',helpers:'协作者'};
+const modes={publisher:'发布人亲审',assigned:'指定确认',self:'获授权自验',unconfirmed:'需重新指定'};
+function changes(old,next,person,keys=Object.keys(labels)){
+  const display=(k,v)=>{
+    if(k==='reviewer')return person(v);
+    if(k==='helpers')return v.map(person).join('、')||'无';
+    if(k==='mode')return modes[v];
+    if(k==='risk')return ({low:'低',normal:'常规',high:'高'})[v];
+    if(k==='fileRequired')return v?'是':'否';
+    return String(v??'')||'无';
+  };
+  return keys.flatMap(k=>{
+    const a=display(k,old[k]),b=display(k,next[k]);
+    return a===b?[]:[labels[k]+'从「'+a+'」改为「'+b+'」'];
+  });
+}
+
+// This narrow update never goes through the assignment or approval paths.
+// It is also available for reviewed work and approvals owned by another manager.
+export function manageTask(s,me,p){
+  requireThat(me.manager,'请在管理视角操作');
+  const t=s.get(`SELECT t.*,d.deletedAt FROM tasks t LEFT JOIN task_trash d ON d.task=t.id WHERE t.id=?`,Number(p.task));
+  const restore=p.action==='restore';
+  requireThat(t&&!!t.deletedAt===restore&&t.version===p.version,'任务已更新，请刷新后重试',409);
+  const at=stamp();
+  if(p.action==='editBasics'){
+    const keys=['title','brief','priority'];
+    check(Object.keys(p).every(k=>[...keys,'action','task','version'].includes(k)),'仅可修改任务名称、目标和优先级');
+    const data={title:str(p,'title',120),brief:str(p,'brief'),priority:+p.priority};
+    check([1,2,3].includes(data.priority),'优先级无效');
+    const diff=changes(t,data,null,keys);
+    if(diff.length){
+      s.run('UPDATE tasks SET title=?,brief=?,priority=?,updated=?,version=version+1 WHERE id=?',
+        data.title,data.brief,data.priority,at,t.id);
+      s.event(t.id,me.id,'edit',diff.join('\n'),0,t.owner);
+    }
+    return {task:t.id};
+  }
+  if(restore){
+    // A direct-login workspace keeps historical identities until explicit handoff.
+    // Restoring the task must never reactivate or silently replace a former reviewer.
+    if(!me.direct&&t.status!=='done')check(!s.get('SELECT 1 FROM people WHERE active=0 AND id IN (?,?)',t.owner,t.reviewer),
+      '负责人或验收人已停用，请先恢复对应账号');
+    s.run('DELETE FROM task_trash WHERE task=?',t.id);
+  }else{
+    check(p.action==='delete'&&p.confirmed===true,'请确认删除这项任务');
+    s.run('INSERT INTO task_trash(task,actor,deletedAt) VALUES(?,?,?)',t.id,me.id,at);
+  }
+  s.run('UPDATE tasks SET updated=?,version=version+1 WHERE id=?',at,t.id);
+  // A previously opened form must not silently submit against changed dependencies.
+  s.run(`UPDATE tasks SET version=version+1 WHERE status IN ('todo','doing')
+    AND id IN (SELECT dst FROM links WHERE src=? AND kind!='related' UNION SELECT src FROM links WHERE dst=? AND kind='part'
+      UNION SELECT a.task FROM adoptions a JOIN events e ON e.id=a.output WHERE e.task=?)
+    AND id NOT IN (SELECT task FROM task_trash)`,t.id,t.id,t.id);
+  s.event(t.id,me.id,restore?'restore':'delete',restore?'已从回收站恢复':'已移入回收站',0,restore?t.owner:null);
+  return restore?{restored:t.id}:{deleted:t.id};
+}
+
+export function publish(s,me,p,who,attach){
+  const {run,get,all,event}=s;
+  const uid=me.id,admin=!!me.manager,edit=p.action==='edit';
+  const t=edit?get('SELECT t.*,a.* FROM live_tasks t JOIN agreements a ON a.task=t.id WHERE t.id=?',Number(p.task)):null;
+  const creator=edit?t?.creator:uid;
+  if(edit){
+    requireThat(active(t)&&(admin||uid===creator&&uid===t.owner));
+    requireThat(t.version===p.version,'任务已更新，请重新打开后再编辑',409);
+    if(me.direct)requireThat(get('SELECT 1 FROM people p JOIN wx_directory d ON d.person=p.id WHERE p.id=? AND p.active=1 AND d.status=1',t.reviewer),
+      '原验收人待交接，不能通过普通编辑更换。',409);
+    check(!p.due||p.due===t.due,'变更截止时间需要申请延期');
+    t.goals=goalIds(s,t.id);
+    t.helpers=all('SELECT person FROM helpers WHERE task=?',t.id).map(h=>h.person);
+  }
+  const parents=edit?parentsOf(s,t.id):ids(p.parents??(p.parent?[p.parent]:[])).map(id=>get('SELECT * FROM live_tasks WHERE id=?',id));
+  if(!edit)for(const parent of parents){
+    check(active(parent),'上级任务不可拆分');
+    requireThat(admin||parent.owner===uid,'只能拆分你负责的任务');
+  }
+  const owner=who(p.owner).id;
+  requireThat(admin||owner===uid,'员工可以给自己追加任务，指派他人请联系主管');
+  const helpers=ids(p.helpers??[]).map(i=>who(i).id).filter(i=>i!==owner);
+  const mode=p.mode??t?.mode??(uid===Number(p.reviewer)?'publisher':'assigned');
+  const reviewer=who(mode==='publisher'?creator:mode==='self'?owner:p.reviewer).id;
+  const risk=p.risk??t?.risk??'normal';
+  check(['publisher','assigned','self'].includes(mode)&&['low','normal','high'].includes(risk),'请指定任务影响与验收方式');
+  if(mode==='self'){
+    requireThat(admin&&creator===uid&&owner!==uid&&p.grant===true,'自验需由发布主管明确授予其他负责人');
+    check(risk==='low'&&parents.length>0&&parents.every(parent=>parent.creator===uid),'仅限同一发布人授权的低风险子任务');
+  }else{
+    check(reviewer!==owner,'请指定另一位同事验收。自验只开放给已获授权的低风险子任务');
+  }
+  const goals=ids(p.goals??(p.goal?[p.goal]:t?.goals??parents.flatMap(parent=>goalIds(s,parent.id))));
+  for(const g of goals)check(get('SELECT 1 FROM goals WHERE id=?',g),'未找到目标');
+  const due=edit?t.due:dateValue(p.due);
+  if(!edit)check(due>stamp().slice(0,16),'请设置将来的截止时间');
+  const reviewDue=mode==='self'?null:p.reviewDue?dateValue(p.reviewDue):p.reviewDue===undefined?t?.reviewDue??null:null;
+  check(!reviewDue||reviewDue>=due,'验收时间应在提交期限之后');
+  const criteria=criteriaList(str(p,'criteria',1500)).join('\n');
+  const list=criteriaList(criteria);
+  check(list.length>0&&list.length<=30&&new Set(list).size===list.length,'请填写 1 至 30 条不重复的验收标准，每行一条');
+  const data={owner,reviewer,helpers,mode,risk,grantedBy:mode==='self'?uid:null,
+    fileRequired:p.fileRequired===undefined?!!t?.fileRequired:!!p.fileRequired,
+    goals,parents:parents.map(q=>q.id),due,reviewDue,priority:+p.priority,
+    title:str(p,'title',120),brief:str(p,'brief'),deliverable:str(p,'deliverable',1500),criteria};
+  for(const k of ['context','scope','materials','limits'])data[k]=str(p,k,2000,false);
+  check([1,2,3].includes(data.priority),'优先级无效');
+  if(!edit){
+    const out=s.createTask(data,uid);
+    attach(out.ev);
+    if(mode==='self')event(out.id,uid,'grant','已核定为低风险子任务，授权按以下清单自验\n'+criteria,0,owner);
+    return {task:out.id};
+  }
+  // Administrative scheduling must never give another manager a route around the original review.
+  if(creator!==uid&&t.mode!=='unconfirmed'){
+    requireThat(['mode','risk','reviewer','criteria','deliverable','reviewDue','fileRequired'].every(k=>k==='fileRequired'?!!t[k]===data[k]:t[k]===data[k]),
+      '只有发布人可以更改验收约定或自验授权');
+  }
+  const person=id=>get("SELECT coalesce(nullif(nickname,''),name) n FROM people WHERE id=?",id)?.n||'#'+id;
+  const diff=changes(t,data,person);
+  if(t.owner!==owner)diff.push('负责人从 '+person(t.owner)+' 交接给 '+person(owner));
+  if(mode==='self')diff.push('发布人重新确认自验授权及验收清单\n'+criteria);
+  run('UPDATE tasks SET title=?,brief=?,criteria=?,owner=?,reviewer=?,priority=?,updated=?,version=version+1 WHERE id=?',
+    data.title,data.brief,criteria,owner,reviewer,data.priority,stamp(),t.id);
+  saveAgreement(run,t.id,data);
+  run('DELETE FROM task_goals WHERE task=?',t.id);
+  for(const g of goals)run('INSERT INTO task_goals VALUES(?,?)',t.id,g);
+  run('DELETE FROM helpers WHERE task=?',t.id);
+  for(const i of helpers)run('INSERT INTO helpers VALUES(?,?)',t.id,i);
+  run('DELETE FROM plans WHERE task=? AND person<>? AND person NOT IN (SELECT person FROM helpers WHERE task=?)',t.id,owner,t.id);
+  const log=event(t.id,uid,'edit',diff.join('\n')||'已确认任务约定',0,owner);
+  if(t.owner!==owner)event(t.id,uid,'handoff','任务已交接给 '+person(owner),0,t.owner,log);
+  return {task:t.id};
+}
+
+// Directed part and before edges govern completion. Ordinary references never block.
+export function changeLink(s,me,p,t){
+  const {get,run,event}=s,add=p.action==='link';
+  const other=get('SELECT * FROM live_tasks WHERE id=?',+p.other);
+  const kind=p.kind;
+  check(other&&t.id!==other.id&&['part','before','related'].includes(kind),'请选择另一项任务与关联方式');
+  const [src,dst]=kind==='part'?[t,other]:[other,t];
+  requireThat(active(dst),'不能更改送审或已完成任务的前置条件');
+  if(kind==='part'){
+    requireThat(active(src)&&(me.manager||src.owner===me.id&&dst.owner===me.id),'请由主管或双方共同负责人调整上级');
+    const auth=get('SELECT mode,grantedBy FROM agreements WHERE task=?',src.id);
+    if(auth.mode==='self'){
+      requireThat(me.id===auth.grantedBy&&me.manager&&dst.creator===me.id,'请由授权人处理，跨发布人需先取消自验');
+      if(!add)check(parentsOf(s,src.id).length>1,'请先取消自验，再移除最后一个上级');
+    }
+  }else requireThat(me.manager||t.owner===me.id||t.creator===me.id);
+  const args=[src.id,dst.id,kind];
+  const exists=get('SELECT 1 FROM links WHERE src=? AND dst=? AND kind=?',...args);
+  requireThat(add?!exists:exists,add?'已有这条关联':'关联已被移除',409);
+  const purpose=str(p,'purpose',300,false);
+  const needed=kind==='before'&&p.needed?dateValue(p.needed):null;
+  if(add){
+    // Include suspended edges so restoring a task cannot introduce a cycle.
+    if(kind!=='related')check(!get(`WITH RECURSIVE downstream(id) AS (
+        SELECT ? UNION SELECT dst FROM links JOIN downstream d ON src=d.id WHERE kind!='related'
+      ) SELECT 1 FROM downstream WHERE id=?`,dst.id,src.id),'这会造成循环等待，请使用普通关联');
+    run('INSERT INTO links VALUES(?,?,?,?,?)',...args,needed,purpose);
+  }else run('DELETE FROM links WHERE src=? AND dst=? AND kind=?',...args);
+  const action=(add?'建立':'解除')+({part:'子任务',before:'必需输入',related:'参考'})[kind]+'关联';
+  const log=action+' · '+src.title+' → '+dst.title+(needed?' · '+needed.replace('T',' ')+' 前需要':'')+(purpose?'\n'+purpose:'');
+  event(src.id,me.id,'relation',log,0,src.owner);
+  event(dst.id,me.id,'relation',log,0,dst.owner);
+  run("UPDATE tasks SET version=version+1,updated=? WHERE id IN (?,?) AND status IN ('doing','todo')",stamp(),src.id,dst.id);
+  return {task:t.id};
+}
+
+export function adopt(s,me,p,t){
+  requireThat(active(t)&&me.id===t.owner,'仅当前负责人可以确认采用');
+  const out=s.get(`SELECT e.* FROM events e JOIN live_tasks t ON t.id=e.task
+      WHERE e.kind='output' AND t.status='done' AND e.id=? AND EXISTS(
+      SELECT 1 FROM events a WHERE a.source=e.id AND a.kind='accept' AND a.task=t.id)`,+p.source);
+  check(out&&out.task!==t.id,'请选择另一项任务已验收的成果');
+  check(!s.get('SELECT 1 FROM adoptions WHERE task=? AND output=?',t.id,out.id),'此版本已经采用');
+  const note=str(p,'body',300,false)||'用作任务输入';
+  const receipt=s.event(t.id,me.id,'adopt',note,0,out.actor,out.id);
+  s.run('INSERT INTO adoptions VALUES(?,?,?,?,?)',t.id,out.id,me.id,note,receipt);
+  s.run('UPDATE tasks SET updated=?,version=version+1 WHERE id=?',stamp(),t.id);
+  return {task:t.id};
+}
+
+export function planWork(s,me,p,t){
+  const uid=me.id;
+  const day=p.action==='focus'?(p.on?today():null):p.day||null;
+  if(day)check(dateValue(day+'T00:00').slice(0,10)===day&&day>=today(),'请选择今天或以后的日期');
+  s.run('INSERT INTO plans(task,person,day) VALUES(?,?,?) ON CONFLICT(task,person) DO UPDATE SET day=excluded.day',t.id,uid,day);
+  return {};
+}
+export function orderWork(s,me,p){
+  const order=ids(p.tasks);
+  check(order.length,'请选择要移动的任务');
+  order.forEach((id,i)=>{
+    requireThat(s.get(`SELECT 1 FROM live_tasks t WHERE t.id=? AND t.status IN ('todo','doing')
+      AND (owner=? OR EXISTS(SELECT 1 FROM helpers WHERE task=t.id AND person=?))`,id,me.id,me.id));
+    s.run('INSERT INTO plans(task,person,position) VALUES(?,?,?) ON CONFLICT(task,person) DO UPDATE SET position=excluded.position',id,me.id,i);
+  });
+  return {};
+}

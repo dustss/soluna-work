@@ -1,0 +1,18 @@
+# Only a text model and SDK session. No command or filesystem tools.
+- id: sandbox-policy
+  config:
+    mode: read-only
+- id: tool-fs
+  disabled: true
+- id: terminal-bash
+  disabled: true
+- id: terminal-pwsh
+  disabled: true
+- id: persistent-bash
+  disabled: true
+- id: persistent-pwsh
+  disabled: true
+- id: mcp-resources
+  disabled: true
+- id: session-title
+  disabled: true
