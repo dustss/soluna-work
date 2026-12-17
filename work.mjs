@@ -1,8 +1,10 @@
 import {today,stamp} from './db.mjs';
-import {InputError,requireThat,check,str,dateValue,criteriaList} from './checks.mjs';
+import {InputError,requireThat,check,str,dateValue,submissionDate,criteriaList} from './checks.mjs';
+import deadlines from './web/deadlines.js';
 import {meetingAction} from './minutes.mjs';
 import {publish,changeLink,adopt,orderWork,planWork,manageTask} from './tasks.mjs';
 import {publishDrafts} from './drafts.mjs';
+import {advanceWorkflow} from './workflows.mjs';
 export {InputError,requireThat};
 export const memberFields='id,name,nickname,team,manager,intro,skills,interests,habits,active';
 export function state(s,me,demo,history=false){
@@ -103,7 +105,11 @@ export function act(s,me,p,files=[],demo=false,uploads=[]){
     event(old.id,uid,'handoff','发布人已明确指定新的验收人。',0,next,log);
     return {task:old.id};
   }
-  if(['editBasics','delete','restore'].includes(kind))return manageTask(s,me,p);
+  if(['editBasics','delete','restore'].includes(kind)){
+    const result=manageTask(s,me,p);
+    if(result.restored)advanceWorkflow(s,result.restored,me.direct);
+    return result;
+  }
   if(kind==='create'||kind==='edit')return publish(s,me,p,who,attach);
   if(kind==='publishDrafts')return publishDrafts(s,me,p,who);
   if(kind==='order')return orderWork(s,me,p);
@@ -133,6 +139,7 @@ export function act(s,me,p,files=[],demo=false,uploads=[]){
     touch('done');run('UPDATE tasks SET finished=? WHERE id=?',stamp(),id);
     for(const next of all("SELECT t.id,t.owner FROM live_links l JOIN live_tasks t ON t.id=l.dst WHERE l.src=? AND l.kind='before' AND t.status!='done'",id))
       event(next.id,uid,'available','「'+t.title+'」已通过验收，可确认采用',0,next.owner,outputId);
+    advanceWorkflow(s,id,me.direct);
   };
   switch(kind){
     case 'plan':case 'focus':
@@ -149,9 +156,9 @@ export function act(s,me,p,files=[],demo=false,uploads=[]){
       requireThat(worker&&open);
       const ext=kind==='extension';
       if(ext)requireThat(t.owner===uid);
-      const next=ext?dateValue(p.proposed):null;
+      const next=ext?submissionDate(p.proposed):null;
       if(ext){
-        check(next>t.due&&next>stamp().slice(0,16),'新截止时间需要晚于当前截止时间和现在');
+        check(next>=deadlines.earliest(stamp(),t.due),'请延期到原截止日期之后的可用日期');
         check(!get("SELECT 1 FROM requests WHERE task=? AND kind='extension' AND status='open'",id),'已有待审批的延期申请');
       }
       const provider=!ext&&p.target?who(p.target).id:null;
@@ -186,18 +193,18 @@ export function act(s,me,p,files=[],demo=false,uploads=[]){
       if(r.kind==='extension'&&kind!=='withdraw')requireThat(uid!==r.applicant,'请另一名主管处理本人的延期申请');
       const ok=kind==='resolve';
       const change=r.kind==='extension'&&ok;
-      if(change)check(r.proposed>stamp().slice(0,16),'申请日期已过，请退回后重新申请');
-      const ev=add(kind,(change?'原截止 '+t.due.replace('T',' ')+' → '+r.proposed.replace('T',' ')+'\n':'')+text(),r.applicant,r.event);
+      if(change)check(deadlines.at(r.proposed)>stamp().slice(0,16),'申请日期已过，请退回后重新申请');
+      const ev=add(kind,(change?'原截止 '+deadlines.day(t.due)+' → '+deadlines.day(r.proposed)+'\n':'')+text(),r.applicant,r.event);
       if(change){
         run('UPDATE tasks SET due=? WHERE id=?',r.proposed,id);
-        if(t.reviewDue&&r.proposed>t.reviewDue){
+        if(t.reviewDue&&deadlines.at(r.proposed)>t.reviewDue){
           const reviewDue=dateValue(p.reviewDue);
-          check(reviewDue>=r.proposed,'请一起确认新的验收期限');
+          check(reviewDue>=deadlines.at(r.proposed),'请一起确认新的验收期限');
           run('UPDATE agreements SET reviewDue=? WHERE task=?',reviewDue,id);
           event(id,uid,'edit','验收期限从 '+t.reviewDue+' 调整至 '+reviewDue,0,t.reviewer,ev);
         }
         for(const next of all("SELECT DISTINCT t.id,t.owner FROM live_links l JOIN live_tasks t ON t.id=l.dst WHERE src=? AND kind!='related' AND t.status!='done'",id))
-          event(next.id,uid,'impact','上游「'+t.title+'」已延至 '+r.proposed.replace('T',' ')+'，请检查安排',0,next.owner,ev);
+          event(next.id,uid,'impact','上游「'+t.title+'」已延至 '+deadlines.day(r.proposed)+'，请检查安排',0,next.owner,ev);
       }
       run('UPDATE requests SET status=?,resolved=? WHERE id=?',kind,ev,r.id);touch();break;
     }

@@ -3,7 +3,8 @@ import {taskLedger} from './assistant/ledger.mjs';
 import {runOffice} from './assistant/office.mjs';
 import {randomUUID,createHash} from 'node:crypto';
 import {stamp,today} from './db.mjs';
-import {check,requireThat,dateValue,InputError} from './checks.mjs';
+import {check,requireThat,dateValue,submissionDate,InputError} from './checks.mjs';
+import deadlines from './web/deadlines.js';
 import {chatPlan,companyContext} from './knowledge.mjs';
 import {draftInput,normalizeDraft,priorityOf} from './draft-shape.mjs';
 import {modelConfig,queryModel,webSearch} from './draft-model.mjs';
@@ -34,7 +35,7 @@ export function history(s,me,id=null,target=null){
     ORDER BY c.updated DESC,c.rowid DESC LIMIT 80`,...args,task,me.id,task,task,task);
   return {list};
 }
-function contextOf(s,me,kind,target){
+function contextOf(s,me,kind,target,now){
   if(['chat','web','plain'].includes(kind))return {kind,sources:[]};
   if(kind==='create')return null;
   if(kind==='daily'){
@@ -53,7 +54,7 @@ function contextOf(s,me,kind,target){
         AND NOT EXISTS(SELECT 1 FROM attachments WHERE event=e.id AND restricted=1)`,me.id,id,id):
         s.all(`SELECT kind,substr(body,1,320) AS note,minutes FROM events WHERE task=? AND actor=? AND at>=?
           AND NOT EXISTS(SELECT 1 FROM attachments WHERE event=events.id AND restricted=1) ORDER BY id DESC LIMIT 3`,id,me.id,today());
-      return {...t,events};
+      return {...t,due:deadlines.day(t.due),overdue:!final&&deadlines.passed(t.due,now),events};
     });
     return {kind,minutes,tasks:tasks.filter(t=>t.activeToday||t.status!=='done'&&t.due.slice(0,10)<=today(1)),tomorrow:today(1)};
   }
@@ -64,7 +65,7 @@ function contextOf(s,me,kind,target){
     WHERE e.task=? AND NOT EXISTS(SELECT 1 FROM attachments WHERE event=e.id AND restricted=1)
     ORDER BY e.id DESC LIMIT 20`,me.id,target).reverse();
   const helpers=s.all('SELECT person FROM helpers WHERE task=?',target).map(r=>r.person);
-  return {kind,...t,events,helpers};
+  return {kind,...t,due:deadlines.day(t.due),overdue:['todo','doing'].includes(t.status)&&deadlines.passed(t.due,now),events,helpers};
 }
 function reportedMinutes(text){
   if(/总计|累计|一共|总共|预计|还要|还需|计划|上次/.test(text))return null;
@@ -109,10 +110,12 @@ function taskPlan(data,request,me,people){
   let date=clean(data?.date,20);
   if(action==='plan'){
     try{dateValue(date+'T00:00');if(date<request.now.slice(0,10))date=''}catch{date=''}
-  }else if(action==='extension'||action==='help'){
-    try{date=dateValue(date);if(date<=request.now||action==='extension'&&date<=request.context.due)date=''}catch{date=''}
+  }else if(action==='extension'){
+    try{date=submissionDate(date);if(date<deadlines.earliest(request.now,request.context.due))date=''}catch{date=''}
+  }else if(action==='help'){
+    try{date=dateValue(date);if(date<=request.now)date=''}catch{date=''}
   }else date='';
-  if((action==='plan'||action==='extension')&&!date&&!questions.length)questions.push({field:'due',task:1,question:action==='extension'?'希望延期到哪一天、几点？':'你想安排在哪一天？'});
+  if((action==='plan'||action==='extension')&&!date&&!questions.length)questions.push({field:'due',task:1,question:action==='extension'?'希望延期到哪一天？':'你想安排在哪一天？'});
   const minutes=Number.isInteger(data?.minutes)&&data.minutes>0&&data.minutes<=1440?data.minutes:0;
   const target=resolve(clean(data?.target,60));
   if(action==='progress'&&minutes&&reportedMinutes(request.text)!==minutes)warnings.push('请核对本次新增的用时，累计或预计用时不计入。');
@@ -209,7 +212,8 @@ export function applyProposal(s,me,p,files=[],demo=false){
   const targets=action==='plan'?[]:result.tasks||[target].filter(Boolean);
   const keys=['title','brief','requirements','deliverable','criteria','owner','reviewer','priority','due','reviewDue','risk','mode',
     'goals','parents','helpers','inputs','materials','limits','scope','context','fileRequired'];
-  const select=(record,names)=>Object.fromEntries(names.filter(k=>Object.hasOwn(record,k)).map(k=>[k,record[k]]));
+  const select=(record,names)=>Object.fromEntries(names.filter(k=>Object.hasOwn(record,k))
+    .map(k=>[k,k==='due'||k==='proposed'?deadlines.day(record[k]):record[k]]));
   const values=action==='publishDrafts'?{items:p.items.map(t=>select(t,keys))}:
     select(p,action==='edit'?keys:['body','minutes','target','source','day','needed','proposed','onsite','checked']);
   const record={action,at:stamp(),request:d.request,result,values};
@@ -238,7 +242,7 @@ export async function converse(s,me,p,current,signal,ask=queryModel,search=webSe
   const chat=['chat','web','plain'].includes(kind);
   const skill=['visual','document'].includes(kind);
   const past=unified&&!chat&&!skill?relatedTurns(transcript,prior):transcript;
-  const context=skill||kind==='clarify'||kind==='ledger'?{kind,sources:[]}:contextOf(s,me,kind,taskId);
+  const context=skill||kind==='clarify'||kind==='ledger'?{kind,sources:[]}:contextOf(s,me,kind,taskId,input.now);
   let sources=[];
   if(kind==='chat'||route.company&&!['status','relations'].includes(route.style)){
     const previousQuery=past.at(-1)?.input.text.slice(0,120)||'';
@@ -315,8 +319,7 @@ export async function converse(s,me,p,current,signal,ask=queryModel,search=webSe
       return '· '+t.title+'（'+status[t.status]+'）'+proof;
     });
     const next=context.tasks.filter(t=>['todo','doing'].includes(t.status)&&t.due.startsWith(context.tomorrow));
-    const due=next.length?'\n明日到期\n'+next.sort((a,b)=>a.due.localeCompare(b.due)).slice(0,4)
-      .map(t=>'· '+t.due.slice(11,16)+' '+t.title).join('\n'):'';
+    const due=next.length?'\n明日到期\n'+next.slice(0,4).map(t=>'· '+t.title).join('\n'):'';
     const heading=mine.length?'今日有记录的任务'+(context.minutes?' · 已记录 '+context.minutes+' 分钟':'')+'\n'+facts.slice(0,8).join('\n'):'今天还没有我的任务动态';
     const factsBlock=[heading.slice(0,450),due.slice(0,170)].filter(Boolean).join('\n');
     plan.body=factsBlock+'\n\n复盘与建议\n'+plan.body.slice(0,360);

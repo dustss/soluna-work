@@ -9,6 +9,7 @@ import {clearFlow} from './wecom/login.mjs';
 import {directInUse,directPhase} from './wecom/direct.mjs';
 import {clearLink} from './wecom/link.mjs';
 import {act,state,InputError,requireThat} from './work.mjs';
+import {workflowState,workflowAction,dispatchDue} from './workflows.mjs';
 import {setupMinutes,prepareImport,readMinutes,meetingState} from './minutes.mjs';
 import {seed} from './demo.mjs';
 import {knowledge,saveKnowledge} from './knowledge.mjs';
@@ -87,7 +88,8 @@ const staff=staffImports(s,!!wx?.links);
 setInterval(staff.purge,60000).unref();
 const hasWecomSessions=!!s.get("SELECT 1 FROM sqlite_master WHERE type='table' AND name='wx_session'");
 const types={'/staff.js':'text/javascript','/staff.css':'text/css','/':'text/html','/station.js':'text/javascript','/minutes.js':'text/javascript','/forms.js':'text/javascript',
-  '/task-table.js':'text/javascript','/task-table.css':'text/css',
+  '/deadlines.js':'text/javascript','/task-table.js':'text/javascript','/task-table.css':'text/css',
+  '/workflows.js':'text/javascript','/flow-canvas.js':'text/javascript','/workflows.css':'text/css',
   '/conversation.js':'text/javascript','/office.js':'text/javascript','/draft.js':'text/javascript','/draft.css':'text/css',
   '/station.svg':'image/svg+xml','/station.css':'text/css','/style.css':'text/css','/accounts.js':'text/javascript','/app.js':'text/javascript','/icons.svg':'image/svg+xml','/LICENSE-lucide.txt':'text/plain'};
 const digest=v=>createHash('sha256').update(v).digest('hex');
@@ -113,6 +115,10 @@ async function credentialWork(fn){
 }
 if(!direct)expireRequests(s);
 let uploading=0,revision=Date.now();
+function runSchedules(){
+  try{if(dispatchDue(s,!!wx?.identity?.direct))revision++}
+  catch(e){console.error('定时派发失败，将重试',e.code||e.name)}
+}
 setInterval(()=>{
   s.run('DELETE FROM sessions WHERE expires<?',Date.now());
   if(!direct&&expireRequests(s))revision++;
@@ -126,7 +132,7 @@ async function decode(req){
   const data=Buffer.concat(chunks);
   const type=req.headers['content-type']||'';
   try{
-    if(type.startsWith('application/json')&&size<65536)return [JSON.parse(data.toString()),[]];
+    if(type.startsWith('application/json')&&size<(req.url==='/api/workflows'?524288:65536))return [JSON.parse(data.toString()),[]];
     if(type.startsWith('multipart/form-data')){
       const form=await new Response(data,{headers:{'content-type':type}}).formData();
       const files=form.getAll('files').filter(f=>f.size);
@@ -329,6 +335,15 @@ const server=createServer(async(req,res)=>{
       else s.run('DELETE FROM employee_sessions WHERE digest=?',sid);
       return send({ok:true});
     }
+    if(post&&path==='/api/workflows'){
+      requireThat(me.manager,'请在管理视角操作');
+      requireThat(req.headers['content-type']?.startsWith('application/json')&&+req.headers['content-length']<524288,'请缩短流程内容',413);
+      const [p]=await decode(req),person=current();
+      requireThat(person?.id===me.id&&person.manager,'登录账号或视角已变更');
+      const result=s.tx(()=>workflowAction(s,person,p));
+      revision++;
+      return send(result);
+    }
     if(!post&&path==='/api/state'){
       const ver=[revision,me.id,me.employeeView].join('-')+'-'+new Date(Date.now()+28800000).toISOString().slice(0,16);
       if(url.searchParams.get('v')===ver)return send({same:true});
@@ -339,6 +354,7 @@ const server=createServer(async(req,res)=>{
         info.accounts=info.accounts.map(({id,login})=>({id,login,primary:id===adminId,...wx.links.status(id)}));
       }
       return send({...state(s,me,demo,url.searchParams.get('history')==='all'),ver,draftEnabled,canSwitch:me.canSwitch,employeeView:!!me.employeeView,...info,
+        ...(me.manager&&url.searchParams.get('workflows')==='1'?{workflows:workflowState(s,me)}:{}),
         ...(adminId?{wecomTeam:true,localAdmin:!!me.localAdmin}:{}),
         ...(wx?.only?{wecomOnly:true}:{}),
         ...(wx?.check?.eligible({id:me.id,sid})?{canCheckWecom:true,wecomMatched:wx.check.take(sid)}:{}),
@@ -478,4 +494,8 @@ const server=createServer(async(req,res)=>{
     if(!res.headersSent)send({error:e instanceof InputError?e.message:'操作未完成，请刷新重试'},e.status||500);
   }finally{if(busy)uploading--}
 });
-server.listen(port,'127.0.0.1',()=>console.log('任务驿站',origin,demo?'local demo':'team',draftEnabled?'assistant=on':'assistant=off'));
+server.listen(port,'127.0.0.1',()=>{
+  runSchedules();
+  setInterval(runSchedules,15000).unref();
+  console.log('任务驿站',origin,demo?'local demo':'team',draftEnabled?'assistant=on':'assistant=off');
+});

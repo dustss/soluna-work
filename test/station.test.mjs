@@ -8,6 +8,7 @@ import {openStore,today,stamp} from '../db.mjs';
 import {act,state} from '../work.mjs';
 import {companyContext} from '../knowledge.mjs';
 import {taskLedger} from '../assistant/ledger.mjs';
+import deadlines from '../web/deadlines.js';
 import {setupMinutes,meetingState,prepareImport,readMinutes} from '../minutes.mjs';
 
 function fixture(t){
@@ -20,7 +21,7 @@ function fixture(t){
   const view=id=>state(s,user(id),true);
   const go=(id,action,p={},f=[],uploads=[])=>s.tx(()=>act(s,user(id),{action,...p},f,false,uploads));
   const task=id=>view(1).tasks.find(t=>t.id===id);
-  const spec={title:'核对资料',brief:'供销售发送',deliverable:'清单',criteria:'规格正确\n附件齐全',owner:1,reviewer:2,mode:'publisher',priority:2,due:today(1)+'T18:00'};
+  const spec={title:'核对资料',brief:'供销售发送',deliverable:'清单',criteria:'规格正确\n附件齐全',owner:1,reviewer:2,mode:'publisher',priority:2,due:today(1)};
   const create=(p={})=>go(2,'create',{...spec,...p}).task;
   const submit=(id,p={},f=[])=>go(1,'output',{task:id,version:task(id).version,body:'清单已交',...p},f);
   const out=id=>s.get("SELECT * FROM events WHERE task=? AND kind='output' ORDER BY id DESC LIMIT 1",id);
@@ -28,7 +29,7 @@ function fixture(t){
   return {s,user,view,go,task,spec,create,submit,out,accept};
 }
 
-test('新建任务只需合并的交付要求、指定验收人和提交截止时间，改派后按新验收人确认',t=>{
+test('新建任务只需合并的交付要求、指定验收人和提交截止日期，改派后按新验收人确认',t=>{
   const {go,task,spec,submit,view,out}=fixture(t);
   const {title,brief,priority,owner,due}=spec;
   const form={title,brief,priority,owner,due,reviewer:2,requirements:'  提交清单  \n\n 按型号汇总  '};
@@ -60,13 +61,80 @@ test('新建任务只需合并的交付要求、指定验收人和提交截止�
 });
 
 test('旧任务分开记录的交付物、验收清单和验收期限在普通编辑后保留',t=>{
-  const {spec,create,go,task}=fixture(t);
-  const reviewDue=today(2)+'T17:00';
-  const id=create({reviewDue});
-  go(2,'edit',{...spec,task:id,version:1,title:'更新标题'});
+  const {s,spec,go,task}=fixture(t);
+  const due=today(1)+'T21:30',reviewDue=today(2)+'T17:00';
+  // Seed the exact timestamp that would have been saved by a v5 client.
+  const {id}=s.createTask({...spec,due,reviewDue},2);
+  go(2,'edit',{...spec,due,task:id,version:1,title:'更新标题'});
+  assert.equal(task(id).due,due);
+  assert.equal(task(id).originalDue,due);
+  assert.equal(deadlines.passed(task(id).due,today(1)+'T19:30:00'),false);
+  assert.equal(deadlines.passed(task(id).due,today(1)+'T21:31:00'),true);
   assert.equal(task(id).criteria,spec.criteria);
   assert.equal(task(id).deliverable,spec.deliverable);
   assert.equal(task(id).reviewDue,reviewDue);
+});
+
+test('北京 19 点切换可选日期，跨年、闰日和延期均按自然日计算',()=>{
+  assert.equal(deadlines.earliest('2026-12-31T18:59:59'),'2026-12-31');
+  assert.equal(deadlines.earliest('2026-12-31T19:00:00'),'2027-01-01');
+  assert.equal(deadlines.earliest('2028-02-28T23:59:59'),'2028-02-29');
+  assert.equal(deadlines.earliest('2028-02-29T00:01:00','2028-02-28'),'2028-02-29');
+  assert.equal(deadlines.earliest('2028-02-28T13:20:00','2028-02-29T12:00'),'2028-03-01');
+  assert(!deadlines.passed('2026-12-31','2026-12-31T18:59:59'));
+  assert(deadlines.passed('2026-12-31','2026-12-31T19:00:00'));
+  assert(!deadlines.passed('2026-12-31T21:00','2026-12-31T19:30:00'));
+});
+
+test('手动输入只保存日期，发布、验收、逾期统计和导出采用同一截止规则',t=>{
+  let time='18:59:59';
+  t.mock.method(Date,'now',()=>Date.parse('2028-02-29T'+time+'+08:00'));
+  const {s,user,create,task,submit,out}=fixture(t);
+  const due=today();
+  for(const value of [today(-1),'2028-02-30','2028-13-01','2028-03-01T27:00',null,'',[]])
+    assert.throws(()=>create({due:value}),e=>e.status===400);
+  assert.throws(()=>create({due,reviewDue:due+'T18:59'}),/验收时间/);
+  const id=create({due:due+'T11:10',reviewDue:due+'T20:15'});
+  assert.equal(task(id).due,due);
+  assert.equal(task(id).originalDue,due);
+  assert.equal(task(id).reviewDue,due+'T20:15');
+  const totals=()=>companyContext(s,'逾期',user(2))[0].facts.totals;
+  const ledger=()=>taskLedger(s,user(2),{text:'今天到期的任务',now:stamp().slice(0,16)}).artifact;
+  assert.equal(totals().overdue,0);
+  assert.equal(ledger().rows[0][5],due);
+  assert.doesNotMatch(ledger().rows[0][6],/逾期/);
+  time='19:00:00';
+  assert.equal(totals().overdue,1);
+  assert.match(ledger().rows[0][6],/逾期/);
+  assert.throws(()=>create({due}),/截止日期/);
+  assert.throws(()=>create({due:due+'T23:59',workflowDue:due+'T23:59'}),/截止日期/);
+  assert.equal(task(create({due:today(1)})).due,'2028-03-01');
+  submit(id);
+  assert.equal(JSON.parse(s.get('SELECT snapshot FROM submissions WHERE event=?',out(id).id).snapshot).due,due);
+  assert.equal(totals().overdue,0);
+});
+
+test('延期须晚于原截止日，审批时复核有效期及另约的验收时刻',t=>{
+  let now='2027-01-01T10:00';
+  t.mock.method(Date,'now',()=>Date.parse(now+'+08:00'));
+  const {go,create,task,view}=fixture(t);
+  const id=create({due:today(),reviewDue:today(1)+'T12:00'});
+  const request=proposed=>go(1,'extension',{task:id,proposed,body:'补充资料'});
+  assert.throws(()=>request(today()+'T23:59'),/原截止日期/);
+  request(today(1)+'T08:30');
+  const pending=view(1).requests[0];
+  assert.equal(pending.proposed,today(1));
+  const approve=reviewDue=>go(2,'resolve',{task:id,request:pending.id,body:'同意延期',reviewDue});
+  assert.throws(()=>approve(today(1)+'T18:59'),/验收期限/);
+  assert.equal(task(id).due,today());
+  approve(today(1)+'T20:30');
+  assert.equal(task(id).due,today(1));
+  assert.equal(task(id).originalDue,today());
+  assert.equal(task(id).reviewDue,today(1)+'T20:30');
+  request(today(2));
+  now='2027-01-03T19:00';
+  assert.throws(()=>go(2,'resolve',{task:id,request:view(1).requests[0].id,body:'同意延期'}),/申请日期已过/);
+  assert.equal(task(id).due,'2027-01-02');
 });
 
 test('本人验收必须有发布人明确授权、低风险、上级和完整清单，换人后原授权失效',t=>{
@@ -148,10 +216,10 @@ test('个人排序、计划、求助承诺、实际到位与延期决策各自�
   assert.equal(view(1).requests[0].status,'open');
   assert.throws(()=>submit(a));
   go(1,'resolve',{task:a,request,body:'已收到'});
-  go(1,'extension',{task:a,proposed:today(4)+'T18:00',body:'还需整理'});
+  go(1,'extension',{task:a,proposed:today(4),body:'还需整理'});
   assert.equal(task(a).due,spec.due);
   go(2,'resolve',{task:a,request:view(1).requests[0].id,body:'同意'});
-  assert.equal(task(a).originalDue,spec.due);assert.equal(task(a).due,today(4)+'T18:00');
+  assert.equal(task(a).originalDue,spec.due);assert.equal(task(a).due,today(4));
   assert(view(1).requests.every(r=>r.status==='resolve'));
 });
 
@@ -189,6 +257,7 @@ test('会议预览不写入，按来源去重，更新保留旧值，补录不�
   assert.throws(()=>go(1,'meetingPublish',plan));
   assert.equal(go(2,'meetingPublish',plan).created,2);
   assert.equal(view(1).tasks.length,2);
+  assert(view(1).tasks.every(t=>t.due===spec.due&&t.originalDue===spec.due));
   assert(!/新详情|内部详情|补录附件/.test(JSON.stringify(view(1))));
   assert.throws(()=>go(2,'meetingPublish',plan));
   const first=list()[0].task;

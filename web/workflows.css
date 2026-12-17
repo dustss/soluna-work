@@ -1,0 +1,197 @@
+/* Task graph, template editor and run viewer */
+.body:has(.wfPage){max-width:none;padding:0 clamp(16px,2.25vw,38px) 20px}
+.wfPage{display:flex;flex-direction:column;height:calc(100dvh - 92px);min-height:550px;--mint:#217a5f;--wire:#3f9478;--child:#a79473;--use:#7396c9;--ref:#9ca8a2}
+.wfTop,.wfBar,.wfTabs,.wfDoc,.wfButtons,.wfGuide,.wfKeys,.wfKeys span,.wfInfo,.wfZoom,.wfPending,.wfLine,.wfNumber,.wfOutput,.wfMeta span:last-child,.wfChoice{display:flex;align-items:center}
+.wfTop,.wfBar,.wfGuide,.wfLine{justify-content:space-between}
+.wfTop,.wfBar,.wfGuide,.wfButtons,.wfKeys{flex-wrap:wrap}
+.wfTop{gap:8px;padding:17px 0}
+.wfTabs{gap:clamp(16px,2vw,32px)}
+.wfTabs button{color:#687b72;padding:6px 2px;position:relative;font-weight:500;white-space:nowrap;font-size:15px}
+.wfTabs button[aria-pressed=true]{color:var(--green);font-weight:650}
+.wfTabs button[aria-pressed=true]::after{position:absolute;content:"";inset:auto 0 -4px;border-radius:3px;height:3px;background:var(--green)}
+.wfTabs em{display:inline-block;font-style:normal;color:#a4472d;background:#ffece5;border-radius:6px;margin-left:6px;font-size:12px;padding:2px 6px}
+.wfButtons{gap:8px}
+.wfButtons .btn,.wfBar>.btn{white-space:nowrap}
+.wfBoard{background:white;border:1px solid #dce5de;border-radius:15px;box-shadow:0 2px 4px #16352704;overflow:hidden;flex:1;min-height:0;display:flex;flex-direction:column}
+.wfBar{padding:12px 17px;gap:9px 14px}
+.wfDoc{gap:8px;min-width:0;max-width:100%}
+.wfDoc select{width:auto;max-width:min(34vw,380px);color:#213d32;line-height:22px;font-size:15px;font-weight:600;border-color:transparent;padding:6px 26px 6px 8px;appearance:none;background:linear-gradient(45deg,transparent 47%,#4d715f 48% 65%,transparent 66%) calc(100% - 12px) center/6px 6px no-repeat,linear-gradient(-45deg,transparent 47%,#4d715f 48% 65%,transparent 66%) calc(100% - 8px) center/6px 6px no-repeat;text-overflow:ellipsis}
+.wfDoc select:hover{background-color:#f3f7f4;border-color:#e4eee5}
+.wfDirty{color:#a36a23;font-size:12px;white-space:nowrap}
+.wfBar>.btn{font-size:13px;padding-inline:10px;color:var(--green);background:#eff6f1}
+.wfInfo{gap:7px;flex-wrap:wrap;font-size:12px;color:#51675e;margin:0 22px 12px}
+.wfInfo .ic{width:15px}
+.wfInfo.problem{color:#ac502b}
+.wfInfo .tiny{padding:0 6px;min-height:22px}
+.wfStage{flex:1;position:relative;min-height:0;border-block:1px solid #e1e9e1;background:#f7faf7;isolation:isolate}
+.wfViewport{position:absolute;inset:0;overflow:clip;touch-action:none;cursor:grab;user-select:none;background-image:radial-gradient(circle,#d7e1d9 1px,transparent 1.25px);background-size:22px 22px;outline-offset:-3px}
+.wfViewport.panning,.wfNode.dragging .wfCard{cursor:grabbing}
+.wfViewport .empty{height:100%;cursor:default}
+.wfViewport .empty .btn{margin-top:6px}
+.wfScene,.wfPaths,.wfNode{position:absolute;top:0;left:0;transform-origin:0 0}
+.wfPaths{overflow:visible}
+.wfWire,.wfArrow{--edge:var(--wire)}
+.wfWire.part,.wfArrow.part{--edge:var(--child)}
+.wfWire.used,.wfArrow.used{--edge:var(--use)}
+.wfWire.related,.wfArrow.related{--edge:var(--ref)}
+.wfArrow{fill:var(--edge)}
+.wfWire{cursor:pointer}
+.wfStroke,.wfHit,.wfRubber{fill:none;stroke-linecap:round;stroke-linejoin:round}
+.wfStroke{stroke:var(--edge);stroke-width:2.2;pointer-events:none}
+.wfWire.part .wfStroke,.wfWire.related .wfStroke{stroke-dasharray:7 6;stroke-width:1.8}
+.wfWire.related .wfStroke{stroke-dasharray:1 6}
+.wfHit{stroke:transparent;stroke-width:18}
+.wfWire:hover .wfStroke,.wfWire:focus-visible .wfStroke{stroke-width:3.2;stroke:#17664e}
+.wfRubber{pointer-events:none;stroke-dasharray:6 6;stroke:var(--green);stroke-width:2.5}
+.wfNode{width:226px;height:130px}
+.wfCard{width:100%;height:100%;padding:11px 15px 12px;background:#fff;border-radius:13px;box-shadow:0 3px 9px #3758450a,0 1px 2px #37584508;border:1px solid #d6e1d9;cursor:pointer;display:flex;flex-direction:column;color:var(--text);align-items:stretch}
+.wfNode:hover,.wfNode:focus-within,.wfNode.dragging{z-index:2}
+.wfNode:hover .wfCard,.wfNode:focus-within .wfCard,.wfNode:is(.target,.source) .wfCard,.wfNode.dragging .wfCard{color:var(--text);border-color:#4c9c7a;box-shadow:0 0 0 2px #46987520,0 5px 12px #22473410}
+.wfNode.source .wfCard{background:#f0faf3}
+.wfLine{line-height:1.35}
+.wfNumber{gap:5px;font-size:12px;color:#73867a;font-weight:550;font-variant-numeric:tabular-nums}
+.wfNumber .ic{width:15px;height:15px;color:#488469}
+.wfBadge{font-size:11px;line-height:20px;padding:0 7px;font-weight:500;border-radius:6px}
+.wfBadge.start,.wfBadge.finish{background:#e6f4ed;color:#166846}
+.wfBadge.finish{background:#ebe9f9;color:#6c56a0}
+.wfBadge.step{background:#ebf2fc;color:#416c9f}
+.wfBadge.wait{background:#fff1d9;color:#935c1e}
+.wfCard strong,.wfPerson,.wfOutput span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.wfCard strong{margin:6px 0 3px;font-size:15px;line-height:1.5}
+.wfOutput,.wfMeta{font-size:12px;color:#677d72;gap:6px}
+.wfOutput .ic,.wfMeta .ic{width:14px;height:14px}
+.wfOutput span{min-width:0}
+.wfMeta{margin-top:auto}
+.wfPerson{flex:1;min-width:0;font-weight:500;color:#3b564a}
+.wfMeta span:last-child{gap:4px;flex-shrink:0}
+.wfMeta .avatar{width:23px;height:23px;font-size:10px}
+.wfPort{display:grid;place-content:center;position:absolute;top:calc(50% - 15px);border-radius:50%;width:30px;height:30px;touch-action:none;cursor:crosshair}
+.wfPort::before{content:"";display:block;border:2px solid #479277;background:white;box-shadow:0 0 0 2px white;width:8px;height:8px;border-radius:50%}
+.wfPort.in{left:-15px}
+.wfPort.out{right:-15px}
+.wfPort.out::before{background:#479277}
+.wfPort:is(:hover,:focus-visible)::before,.connecting .wfNode:hover .wfPort::before{box-shadow:0 0 0 5px #74bb9759;border-color:var(--green);transform:scale(1.18)}
+.connecting .wfCard{cursor:crosshair}
+.wfZoom,.wfPending{position:absolute;border-radius:10px;background:#fff;box-shadow:0 2px 10px #3f60450d;border:1px solid #dfe7df}
+.wfZoom{bottom:16px;right:18px;gap:1px;padding:3px}
+.wfZoom button{width:31px;height:31px;min-height:31px;display:grid;place-content:center;border-radius:7px;color:#395445;font-size:17px}
+.wfZoom button:hover{background:#eef6f1}
+.wfZoom .wfScale{font-size:12px;width:44px}
+.wfZoom .ic{height:16px;width:16px}
+.wfZoom i{height:16px;width:1px;background:#dfe8e3;margin:0 4px}
+.wfPending{top:12px;left:50%;transform:translateX(-50%);color:white;background:#234e41;gap:6px;font-size:13px;padding:1px 4px 1px 14px;white-space:nowrap}
+.wfPending .btn{color:white}
+.wfPending .btn:hover{background:#386859}
+.wfGuide{font-size:12px;color:#6a7f74;padding:12px 20px;gap:6px}
+.wfKeys{gap:16px;color:#526b5d}
+.wfKeys span{gap:7px}
+.wfKeys i{display:block;width:22px;height:0;border-top:2px solid var(--wire)}
+.wfKeys i.part{border-top:dashed 2px var(--child)}
+.wfKeys i.related{border-top:dotted 2px var(--ref)}
+.wfKeys i.used{border-color:var(--use)}
+.wfChoice{width:100%;gap:14px;padding:16px 6px;border-bottom:1px solid var(--line)}
+.wfChoice:last-child{border:0}
+.wfChoice>.ic:first-child{width:38px;height:38px;background:#ebf5ed;color:#287355;border-radius:11px;padding:9px}
+.wfChoice[data-id=case]>.ic:first-child{background:#fff2dc;color:#a56c1f}
+.wfChoice[data-id=weekly]>.ic:first-child{background:#eaf0fb;color:#456ba3}
+.wfChoice span{flex:1}
+.wfChoice small,.wfAssign small{display:block;margin-top:3px}
+.wfLarge{width:min(750px,93vw)}
+.wfSchedule,.wfPreview{padding:13px 15px;background:#f1f7f3;color:#2d5c47;border-radius:10px;overflow-wrap:anywhere}
+.wfPreview>.ic{color:var(--green);margin-right:8px}
+.wfPreview>p+.ic{display:block;margin:7px 0}
+.wfDates,.wfAssign{display:grid;gap:12px;grid-template-columns:repeat(3,minmax(0,1fr));align-items:center}
+.wfDates{margin-bottom:12px}
+.wfDates input,.wfDates select,.wfAssign select{width:100%}
+.wfSchedule .check{font-weight:600}
+.wfSchedule p{margin-top:5px}
+.wfAssign{grid-template-columns:minmax(0,1.15fr) repeat(2,minmax(0,1fr));padding:12px 0;border-top:1px solid var(--line);font-size:13px}
+.wfAssign:last-child{padding-bottom:2px}
+.wfAssign select{font-size:13px}
+.wfAssign label,.wfSources{font-size:12px}
+.wfSources small{display:block;margin:3px 0 10px}
+.wfChecklist,.wfResults{max-height:46dvh;overflow-y:auto}
+.wfChecklist label,.wfSources label{align-items:baseline;padding:4px 0}
+.wfMore,.wfResults{display:grid;gap:7px}
+.wfMore button,.wfResults button{justify-content:flex-start;font-size:14px}
+.wfResults{margin-top:12px}
+.wfRed{color:#b24a36}
+.wfRed:hover{background:#fff0ea;color:#a04431}
+@media(max-width:1160px){
+ .wfBar{gap:7px;padding:10px 13px}
+ .wfBar .btn{padding-inline:10px}
+ .wfBar .wfDoc select{max-width:240px}
+ .wfGuide{font-size:11px}
+}
+@media(max-width:880px){
+ .wfPage{height:calc(100dvh - 80px)}
+ .wfBar .btn,.wfTop .btn{font-size:12px;padding:6px 9px}
+ .wfButtons{gap:5px}
+ .wfTabs button{font-size:14px}
+ .wfTop{padding:12px 0}
+ .wfGuide{padding:9px 12px}
+}
+@media(max-width:630px){
+ .body:has(.wfPage){padding:0 8px 8px}
+ .wfPage{height:calc(100dvh - 68px);min-height:575px}
+ .wfTop{padding:10px 4px}
+ .wfTop .outline,.wfBar .grow,.wfTop .btn .ic,.wfGuide>span{display:none}
+ .wfTabs{gap:13px}
+ .wfTabs button{font-size:13px}
+ .wfTabs em{font-size:10px}
+ .wfBar{padding:7px 10px;gap:5px}
+ .wfBar .wfDoc select{font-size:14px;max-width:60vw;padding-left:3px}
+ .wfBar .btn{min-height:32px}
+ .wfBar .wfButtons{flex-basis:100%;justify-content:flex-end}
+ .wfBar .wfButtons .btn:first-child{margin-right:auto}
+ .wfBar .btn .ic{width:14px}
+ .wfInfo{margin:0 10px 7px;font-size:11px;gap:3px}
+ .wfZoom{bottom:10px;right:10px}
+ .wfKeys{gap:6px 12px}
+ .wfAssign,.wfDates{grid-template-columns:repeat(2,minmax(0,1fr));gap:7px}
+ .wfAssign>div{grid-column:1/-1}
+ .wfAssign small{display:inline;margin-left:6px}
+ .wfEditor .footer{gap:4px;flex-wrap:wrap}
+ .wfEditor .footer .btn{padding:6px 9px}
+ .wfSources .check{width:100%}
+}
+.verticalFlow .wfPort{left:calc(50% - 15px);right:auto}
+.verticalFlow .wfPort.in{top:-15px}
+.verticalFlow .wfPort.out{top:auto;bottom:-15px}
+/* Keep the workflow designer separate from real-task editing. */
+.main:has(.wfAuto,.wfRuns) header [data-a=create]{display:none}
+.wfTabs button{display:flex;align-items:center;gap:7px}
+.wfRule,.wfTrigger{display:flex;align-items:center;gap:9px}
+.wfRule{margin:0 18px 12px;flex-wrap:wrap;color:#536f62;font-size:12px}
+.wfRule.problem{color:#a24b23}
+.wfTrigger{padding:7px 10px;line-height:20px;border-radius:8px;color:#1b664f;background:#ebf5ee;flex-wrap:wrap}
+.wfTrigger:hover{background:#e0f0e7}
+.wfTrigger .ic{width:16px;height:16px}
+.wfTrigger .ic:last-child{width:13px}
+.wfTrigger b{font-size:13px}
+.wfExplain{margin-left:auto}
+.wfWire.order,.wfArrow.order{--edge:#7c89b6}
+.wfWire.order .wfStroke{stroke-dasharray:6 5}
+.wfKeys i.order{border-top:2px dashed #7c89b6}
+.wfBadge.pending{background:#eaeef0;color:#526372}
+.wfRuns .wfCard:has(.pending){background:#fafcfb;border:1.5px dashed #a3b4ae;box-shadow:none}
+.wfRuns .wfCard:has(.pending) strong{color:#60736b}
+.wfRuns .wfCard:has(.pending):hover{border-color:#28694f}
+.wfWire.related .wfStroke{stroke-dasharray:5 5;stroke-width:2.4}
+.wfKeys i.related{border-top-style:dashed}
+.wfLive .wfTop>.wfButtons .muted{font-size:13px}
+@media(max-width:880px){
+  .wfRule{margin:0 12px 10px;gap:6px}
+  .wfExplain{margin-left:0}
+}
+@media(max-width:630px){
+  .wfTop .outline{display:flex}
+  .wfTabs button{gap:4px}
+  .wfTabs button .ic,.wfLive .wfTop .muted{display:none}
+  .wfTop .wfButtons .btn{min-height:32px;padding:5px 8px}
+  .wfTrigger{padding:5px 8px;gap:5px}
+  .wfTrigger b{font-size:12px}
+  .wfRule{font-size:11px;margin:0 10px 8px}
+  .wfDoc:has(#wfRun){width:100%}
+  .wfBar .wfDoc #wfRun{max-width:100%}
+}

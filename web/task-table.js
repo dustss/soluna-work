@@ -75,7 +75,7 @@ function taskTableRow(t,progress,issue){
   const id=t.id,overdue=late(t);
   const priority=['','紧急','常规','较低'][t.priority];
   const reviewLate=t.status==='review'&&t.reviewDue&&t.reviewDue<S.now.slice(0,16);
-  const due=t.due.startsWith(date())?'今天 '+t.due.slice(11,16):t.due.slice(0,4)===date().slice(0,4)?short(t.due):t.due.replace('T',' ');
+  const due=dueLabel(t.due);
   return `<tr data-task="${id}">
     <td><button type="button" class="taskSubject" data-a="task" data-id="${id}" title="${esc(t.title)}">
       <b>${esc(t.title)}</b><small>#${id}　${issue?'<span class="warning">'+issue+' · </span>':''}${esc(progress)}</small>
@@ -83,7 +83,7 @@ function taskTableRow(t,progress,issue){
     <td><div class="taskPerson" title="${esc(fullName(personOf(t.owner)))}">${avatar(t.owner)}<span>${nameOf(t.owner)}</span></div></td>
     <td class="taskReviewer" title="${esc(fullName(personOf(t.reviewer)))}">${t.pendingReviewer?'<span class="warning">待交接</span>':t.mode==='unconfirmed'?'待指定':t.mode==='self'?'自验':nameOf(t.reviewer)}</td>
     <td class="taskPriority">${t.priority===1?'<span class="urgentMark">'+ic('Flag')+priority+'</span>':priority}</td>
-    <td class="taskDeadline ${overdue?'urgent':''}" title="${esc(t.due.replace('T',' '))}">${esc(due)}
+    <td class="taskDeadline ${overdue?'urgent':''}" title="${esc(deadlines.day(t.due))}">${esc(due)}
       ${overdue?'<small>已逾期</small>':reviewLate?'<small class="urgent">验收逾期</small>':t.finished?'<small>'+when(t.finished)+' 完成</small>':''}</td>
     <td>${status(t)}</td>
     <td><div class="taskActions" role="group" aria-label="${esc(t.title)}">

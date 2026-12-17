@@ -13,14 +13,14 @@ function run(t){
   const user=id=>s.get('SELECT * FROM people WHERE id=?',id);
   const go=(who,action,p={},f=[])=>s.tx(()=>act(s,user(who),{
     ...(action==='output'?{version:s.get('SELECT version FROM tasks WHERE id=?',p.task).version}:{}),...p,action},f,false));
-  const sample={title:'提交客户清单',brief:'订单',deliverable:'客户清单',criteria:'列出日期',owner:1,reviewer:2,priority:1,due:today(1)+'T18:00',helpers:[3]};
+  const sample={title:'提交客户清单',brief:'订单',deliverable:'客户清单',criteria:'列出日期',owner:1,reviewer:2,priority:1,due:today(1),helpers:[3]};
   const id=go(2,'create',sample).task;
   return {s,user,go,sample,id};
 }
 test('派单、协作、延期审批和验收回执，重复验收无效',t=>{
   const {s,go,user,id,sample}=run(t);
   assert.throws(()=>go(3,'create',sample));
-  const proposed=today(2)+'T12:00';
+  const proposed=today(2);
   go(1,'extension',{task:id,body:'物料延期',proposed});
   const r=s.get('SELECT * FROM requests WHERE task=?',id);
   assert.throws(()=>go(1,'resolve',{body:'通过',request:r.id,task:id}));

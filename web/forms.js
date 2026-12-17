@@ -1,4 +1,56 @@
-const tomorrow=()=>new Date(Date.parse(date()+'T00:00:00Z')+86400000).toISOString().slice(0,10);
+const tomorrow=()=>deadlines.next(date());
+let deadlineTimer;
+function scheduleDeadlineCheck(){
+  clearTimeout(deadlineTimer);
+  const now=stationNow(),cutoff=deadlines.at(deadlines.earliest(now));
+  deadlineTimer=setTimeout(()=>{
+    const fields=dialog.querySelectorAll('input[name=due],input[name=proposed]');
+    if(!fields.length)return;
+    for(const field of fields)field.dispatchEvent(new Event('input',{bubbles:true}));
+    scheduleDeadlineCheck();
+  },Date.parse(cutoff+'Z')-Date.parse(now+'Z'));
+}
+function bindDeadline(root,previous=''){
+  const field=root.querySelector('input[name=due],input[name=proposed]');
+  const review=root.querySelector('input[name=reviewDue]');
+  let last='',typing=false;
+  field.max='9999-12-31';
+  function sync(e){
+    const min=deadlines.earliest(stationNow(),previous);
+    const expired=field.min&&field.min<min&&field.value&&field.value<min;
+    // Reassigning even an unchanged min resets Chrome's digit buffer.
+    if(field.min!==min)field.min=min;
+    const editing=e?.type==='input'||e?.type==='change';
+    // Chrome emits both events for intermediate years such as 0002 and 0020.
+    // Keep the native minimum in force while a user types a complete year.
+    if(typing&&editing&&!expired&&!field.validity.valid)return;
+    if(!field.value||field.validity.rangeUnderflow||field.validity.rangeOverflow){
+      field.value=last>=min?last:min;
+      if(e&&!editing)field.dispatchEvent(new Event('input',{bubbles:true}));
+    }
+    last=field.value;
+    if(review)review.min=deadlines.at(last);
+    if(expired)notify('已过原提交期限，截止日期已调整为 '+last+'，请核对');
+    return expired;
+  }
+  field.addEventListener('keydown',e=>{
+    typing=/^\d$/.test(e.key);
+    if(e.key==='Enter')sync(e);
+  });
+  field.addEventListener('keyup',()=>{typing=false});
+  for(const type of ['focus','pointerdown','input','change','blur'])field.addEventListener(type,sync);
+  field.form.addEventListener('submit',e=>{
+    // A tab may have been suspended across the cutoff. Never publish a
+    // different day without letting the user see the change first.
+    if(sync()){
+      e.preventDefault();e.stopImmediatePropagation();
+      field.dispatchEvent(new Event('input',{bubbles:true}));
+    }
+  },true);
+  sync();
+  field.defaultValue=field.value;
+  scheduleDeadlineCheck();
+}
 const disclosure=(summary,fields,expanded=false)=>`<details class="optional" ${expanded?'open':''}><summary>${summary}</summary><div class="optFields">${fields}</div></details>`;
 function choices(key,rows,chosen=[]){
   return '<div class="wrap">'+rows.map(([id,title])=>`<label class="check"><input name="${key}" type="checkbox" value="${id}" ${chosen.includes(id)?'checked':''}>${esc(title)}</label>`).join('')+'</div>';
@@ -22,7 +74,7 @@ function compose(t=null,parent=null,goal=null,wide=false){
     ${sel('验收方式','mode',modes.map(([id,n])=>option(id,n,t?.mode)).join(''))}
     ${reviewerField}<p id="reviewHint"></p></div>
     <div id="grantBox">${tick('grant','我已确认影响范围，并授权该负责人按以上清单逐项自验')}</div>`:reviewerField;
-  const due=t?.due??(parent&&task(parent).due>S.now?task(parent).due:tomorrow()+'T18:00');
+  const due=parent?deadlines.day(task(parent).due):'';
   const fields=`${wide?'<div class="taskFields">':''}${parents.length?'<p>上级任务　'+parents.map(id=>esc(task(id).title)).join('、')+'</p>':''}
     ${input('任务名称','title',t?.title,'text',true,'例如　核算本周样品可发数量')}
     ${input('任务目标','brief',t?.brief,'text',true,'解决什么问题，结果交给谁使用？')}
@@ -30,7 +82,7 @@ function compose(t=null,parent=null,goal=null,wide=false){
       area('交付物','deliverable',t.deliverable)+area('验收标准 · 每行一项','criteria',t.criteria)}
     ${wide?'</div><div class="taskFields">':''}
     <div class="pair">${sel('负责人','owner',peopleOptions(owner,me.manager?S.people:[me]))}
-    ${t?'<label>提交截止时间<span class="fixedDue">'+when(t.due)+' · 改期需申请延期</span></label>':input('提交截止时间 · 北京时间','due',due,'datetime-local')}</div>
+    ${t?'<label>提交截止日期<span class="fixedDue">'+dueLabel(t.due)+' · 改期需申请延期</span></label>':input('提交截止日期','due',due,'date')}</div>
     ${reviewFields}
     <div class="pair">${sel('优先级','priority',priorityOptions(t?.priority))}
     ${sel('任务影响','risk',[['normal','常规'],['low','低风险'],['high','高风险']].map(([id,n])=>option(id,n,t?.risk)).join(''))}</div>
@@ -45,6 +97,8 @@ function compose(t=null,parent=null,goal=null,wide=false){
   form(t?'edit':'create',t?'调整任务':parent?'拆分子任务':'新建任务',fields,{parent,version:t?.version},t?'保存变更':'发布任务');
   dialog.classList.add('compose');
   const f=dialog.querySelector('form'),el=f.elements;
+  if(!t)bindDeadline(f);
+  else if(el.reviewDue)el.reviewDue.min=deadlines.at(t.due);
   const locked=t&&t.creator!==me.id&&t.mode!=='unconfirmed';
   if(locked){
     for(const k of ['mode','reviewer','requirements','criteria','deliverable','risk','fileRequired','reviewDue'])if(el[k])el[k].disabled=true;
@@ -112,9 +166,9 @@ function submitResult(){
 }
 function planForm(id){
   const t=task(id),day=planOf(id).day||'';
-  const promises=neededBy(t).map(l=>({title:task(l.dst).title,by:l.needed||task(l.dst).due}));
-  const preview=promises.map(({title,by})=>'「'+esc(title)+'」需要输入 · '+when(by)).join('<br>');
-  form('plan','个人安排',`<b>${esc(t.title)}</b><p>正式提交截止 ${when(t.due)}。个人安排仅自己可见，不改变交付承诺。</p>${preview?'<p>'+preview+'</p>':''}
+  const promises=neededBy(t).map(l=>({title:task(l.dst).title,by:l.needed||deadlines.day(task(l.dst).due)}));
+  const preview=promises.map(({title,by})=>'「'+esc(title)+'」需要输入 · '+(by.length===10?dueLabel(by):when(by))).join('<br>');
+  form('plan','个人安排',`<b>${esc(t.title)}</b><p>正式提交截止 ${dueLabel(t.due)}。个人安排仅自己可见，不改变交付承诺。</p>${preview?'<p>'+preview+'</p>':''}
     <div class="wrap">${btn('今天','pickDay',date(),'outline')}${btn('明天','pickDay',tomorrow(),'outline')}${btn('清除计划日','pickDay','','ghost')}</div>`+
     input('计划推进日','day',day,'date',false)+
     '<div id="planWarning" class="warnbox" hidden>计划晚于承诺时间或下游需要时间，请提前协调，必要时发起延期申请。</div>',{task:id},'保存安排');

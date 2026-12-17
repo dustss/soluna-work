@@ -10,10 +10,18 @@ export const str=(p,key,n=3000,mandatory=true)=>{
   check((!mandatory||v.length)&&v.length<=n,'请填写完整内容，单项最多 '+n+' 字');
   return v;
 };
-export function dateValue(v){
+export function dateValue(v,message='请填写有效的日期和时间'){
   check(/^\d{4}-\d\d-\d\dT\d\d:\d\d$/.test(v)&&Number.isFinite(Date.parse(v+'Z')) &&
-    new Date(v+'Z').toISOString().slice(0,16)===v,'请填写有效的日期和时间');
+    new Date(v+'Z').toISOString().slice(0,16)===v,message);
   return v;
+}
+
+// Older clients and saved drafts may still send a time. Validate the entire
+// input before retaining only the chosen calendar date.
+export function submissionDate(value){
+  const message='请填写有效的截止日期';
+  check(typeof value==='string'&&!value.startsWith('0000-'),message);
+  return dateValue(value.length===10?value+'T00:00':value,message).slice(0,10);
 }
 
 export function ids(list){

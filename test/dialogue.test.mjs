@@ -72,6 +72,27 @@ test('草稿确认只提交合并后的交付要求并保留确认原文',async 
   assert.equal(row.reviewDue,null);
   assert.equal(raw(2,r).confirmed.values.items[0].requirements,requirements);
 });
+test('对话草稿及延期只确认日期，旧的时分输入不会覆盖当天的提交规则',async t=>{
+  let now='2027-05-14T18:59:59';
+  t.mock.method(Date,'now',()=>Date.parse(now+'+08:00'));
+  const {ask,model,publish,s,prompt}=fixture(t);
+  const draft=due=>ask(2,{text:'林晓负责，我验收。'},{tasks:[{...model,due}],
+    questions:[{field:'due',task:1,text:'具体几点交付？'}]});
+  const plan=await draft(today());
+  assert.equal(plan.items[0].due,today());
+  assert.equal(plan.questions.length,0);
+  const {task}=publish(plan);
+  assert.equal(s.get('SELECT due FROM tasks WHERE id=?',task).due,today());
+  assert.equal((await draft(today(1)+'T12:34')).items[0].due,today(1));
+  now='2027-05-14T19:00:00';
+  const stale=await draft(today()+'T23:00');
+  assert.equal(stale.items[0].due,'');
+  assert.equal(stale.questions[0].question,'提交截止日期是哪天？');
+  const extension=await ask(1,{...prompt,text:'延期到后天'},{action:'extension',body:'补充资料',date:today(2)+'T12:30'});
+  assert.equal(extension.date,today(2));
+  assert.equal(extension.questions.length,0);
+});
+
 test('批量发布整体回滚，关联上游，防止重发和越权指派',async t=>{
   const {ask,model,publish,write,s}=fixture(t);
   const r=await ask(2,{text:meetings[0].text},{tasks:[{...model,owner:'周宁'},{...model,inputs:[1]}]});

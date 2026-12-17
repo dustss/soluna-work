@@ -1,4 +1,5 @@
 import {stamp} from './db.mjs';
+import deadlines from './web/deadlines.js';
 import {check,requireThat,str} from './checks.mjs';
 
 const latest=`SELECT k.id,k.author,k.revision,k.updated,v.editor,v.title,v.body,v.sources
@@ -69,8 +70,9 @@ export function companyContext(s,query,me){
   const now=stamp().slice(0,16);
   const totals=s.get(`SELECT count(*) total,coalesce(sum(status='done'),0) done,
     coalesce(sum(status='review'),0) review,coalesce(sum(status='todo'),0) todo,
-    coalesce(sum(status='doing'),0) doing,coalesce(sum(status IN('todo','doing') AND due<?),0) overdue,
-    (SELECT count(DISTINCT task) FROM requests WHERE status='open' AND task IN (SELECT id FROM live_tasks)) waiting FROM live_tasks`,now);
+    coalesce(sum(status='doing'),0) doing,
+    (SELECT count(DISTINCT task) FROM requests WHERE status='open' AND task IN (SELECT id FROM live_tasks)) waiting FROM live_tasks`);
+  totals.overdue=0;
   const goals=s.all('SELECT name,metric FROM goals ORDER BY id DESC LIMIT 20');
   const sources=[{kind:'summary',title:'公司任务统计 · '+now,facts:{totals,goals}}];
   const tasks=s.all(`SELECT t.id,t.title,t.status,t.due,t.priority,t.brief,t.updated,t.owner,
@@ -92,7 +94,10 @@ export function companyContext(s,query,me){
   const risks=/卡[在哪点]|延期|阻塞|延误|逾期|风险|障碍|求助|难点|优先/.test(query);
   for(const t of tasks){
     const notes=events.get(t.id)||[];
-    const late=['todo','doing'].includes(t.status)&&t.due<now;
+    const late=['todo','doing'].includes(t.status)&&deadlines.passed(t.due,now);
+    if(late)totals.overdue++;
+    t.overdue=late;
+    t.due=deadlines.day(t.due);
     t.score=rank(t.title,terms)*4+rank([t.brief,t.goals,t.ownerName,...notes.map(x=>x.text)].join(' '),terms)
       +Number(query.includes(t.ownerName))*7+Number(/我的|我负责/.test(query)&&me.id===t.owner)*6
       +(risks?(t.waiting?10:0)+(late?8:0)+(t.pendingInputs?6:0)+(t.priority===1&&t.status!=='done'?2:0):0);

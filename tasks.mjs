@@ -1,6 +1,7 @@
 import {stamp,today} from './db.mjs';
 import {saveAgreement} from './station-schema.mjs';
-import {check,requireThat,str,dateValue,ids,criteriaList} from './checks.mjs';
+import {check,requireThat,str,dateValue,submissionDate,ids,criteriaList} from './checks.mjs';
+import deadlines from './web/deadlines.js';
 
 const active=t=>t&&['todo','doing'].includes(t.status);
 const goalIds=(s,id)=>s.all('SELECT goal FROM task_goals WHERE task=?',id).map(g=>g.goal);
@@ -67,7 +68,7 @@ export function manageTask(s,me,p){
   return restore?{restored:t.id}:{deleted:t.id};
 }
 
-export function publish(s,me,p,who,attach){
+export function publish(s,me,p,who,attach,{workflowDue}={}){
   const {run,get,all,event}=s;
   const uid=me.id,admin=!!me.manager,edit=p.action==='edit';
   const t=edit?get('SELECT t.*,a.* FROM live_tasks t JOIN agreements a ON a.task=t.id WHERE t.id=?',Number(p.task)):null;
@@ -77,7 +78,7 @@ export function publish(s,me,p,who,attach){
     requireThat(t.version===p.version,'任务已更新，请重新打开后再编辑',409);
     if(me.direct)requireThat(get('SELECT 1 FROM people p JOIN wx_directory d ON d.person=p.id WHERE p.id=? AND p.active=1 AND d.status=1',t.reviewer),
       '原验收人待交接，不能通过普通编辑更换。',409);
-    check(!p.due||p.due===t.due,'变更截止时间需要申请延期');
+    check(!p.due||p.due===t.due||submissionDate(p.due)===t.due,'变更截止日期需要申请延期');
     t.goals=goalIds(s,t.id);
     t.helpers=all('SELECT person FROM helpers WHERE task=?',t.id).map(h=>h.person);
   }
@@ -104,10 +105,11 @@ export function publish(s,me,p,who,attach){
   }
   const goals=ids(p.goals??(p.goal?[p.goal]:t?.goals??parents.flatMap(parent=>goalIds(s,parent.id))));
   for(const g of goals)check(get('SELECT 1 FROM goals WHERE id=?',g),'未找到目标');
-  const due=edit?t.due:dateValue(p.due);
-  if(!edit)check(due>stamp().slice(0,16),'请设置将来的截止时间');
+  // Only the scheduler can supply an exact deadline, never the user payload.
+  const due=edit?t.due:workflowDue?dateValue(workflowDue):submissionDate(p.due);
+  if(!edit)check(deadlines.at(due)>stamp().slice(0,16),'截止日期已过，请重新选择');
   const reviewDue=mode==='self'?null:p.reviewDue?dateValue(p.reviewDue):p.reviewDue===undefined?t?.reviewDue??null:null;
-  check(!reviewDue||reviewDue>=due,'验收时间应在提交期限之后');
+  check(!reviewDue||reviewDue>=deadlines.at(due),'验收时间不能早于提交期限');
   const list=criteriaList(str(p,combined?'requirements':'criteria',1500));
   check(list.length>0&&list.length<=30&&new Set(list).size===list.length,'请填写 1 至 30 条不重复的验收标准，每行一条');
   // Both legacy readers and submission snapshots use the same normalized text.
@@ -154,7 +156,7 @@ export function changeLink(s,me,p,t){
   const kind=p.kind;
   check(other&&t.id!==other.id&&['part','before','related'].includes(kind),'请选择另一项任务与关联方式');
   const [src,dst]=kind==='part'?[t,other]:[other,t];
-  requireThat(active(dst),'不能更改送审或已完成任务的前置条件');
+  requireThat(active(dst)||kind==='related'&&me.manager,'不能更改送审或已完成任务的前置条件');
   if(kind==='part'){
     requireThat(active(src)&&(me.manager||src.owner===me.id&&dst.owner===me.id),'请由主管或双方共同负责人调整上级');
     const auth=get('SELECT mode,grantedBy FROM agreements WHERE task=?',src.id);

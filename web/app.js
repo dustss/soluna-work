@@ -17,9 +17,17 @@ const nameOf=id=>{
 };
 const task=id=>S.tasks.find(t=>t.id===+id);
 const avatar=id=>`<span class="avatar a${id%6}">${esc(Array.from(preferred(personOf(id))).slice(-2).join(''))}</span>`;
+// Continue the server's Beijing clock while refresh is paused by an open form.
+let stateReceivedAt;
+const stationNow=()=>new Date(Date.parse(S.now+'Z')+Math.max(0,Date.now()-stateReceivedAt)).toISOString().slice(0,19);
 const date=()=>S.now.slice(0,10),short=v=>v?.slice(5,16).replace('T',' ')||'';
 const when=v=>v?.startsWith(date())?'今天 '+v.slice(11,16):short(v);
-const open=t=>t&&['todo','doing'].includes(t.status),mine=t=>t.owner===me.id||t.helpers.includes(me.id),late=t=>open(t)&&t.due<S.now.slice(0,16);
+function dueLabel(value){
+  const day=deadlines.day(value);
+  if(day===date())return '今天';
+  return day.slice(0,4)===date().slice(0,4)?day.slice(5):day;
+}
+const open=t=>t&&['todo','doing'].includes(t.status),mine=t=>t.owner===me.id||t.helpers.includes(me.id),late=t=>open(t)&&deadlines.passed(t.due,S.now);
 const pending=id=>S.requests.filter(r=>r.status==='open'&&(!id||r.task===id));
 const status=t=>`<span class="tag ${t.status}">${stages[t.status]}</span>`;
 const title=(t,sub,more='')=>`<div class="head"><div><h1>${esc(t)}</h1><p>${esc(sub)}</p></div>${more}</div>`;
@@ -41,16 +49,19 @@ async function request(path,body,signal){
 }
 async function refresh(quiet=false){
   const n=++seq;
-  const r=await request('state?history='+(historyAll||taskTableActive()?'all':'recent')+'&v='+(quiet&&S?encodeURIComponent(S.ver):''));
-  if(!r||r.same||seq!==n||quiet&&dialog.open)return;
+  const flows=page==='workflows'||!S&&location.hash==='#workflows';
+  const r=await request('state?history='+(historyAll||taskTableActive()||flows?'all':'recent')+(flows?'&workflows=1':'')+'&v='+(quiet&&S?encodeURIComponent(S.ver):''));
+  if(!r||r.same||seq!==n||quiet&&(dialog.open||saving||workflowPage.busy()))return;
+  if(!S&&r.workflows&&location.hash==='#workflows')page='workflows';
   if(!S){period='morning';if(r.meetings&&location.hash==='#minutes')page='minutes';if(r.accounts&&location.hash==='#employees')page='accounts'}
   if((S&&(S.employeeView!==r.employeeView||S.me!==r.me))||(['accounts','manage','minutes'].includes(page)&&!r.accounts&&!r.demo)){
+    workflowPage.reset();
     close();page='home';tab=mode='all';person=0;search='';historyAll=false;resetMinutes();resetBoard();
   }
   const previousId=S?.events[0]?.id||0;
   const recent=quiet&&S?.me===r.me?r.events.filter(e=>e.id>previousId&&e.actor!==r.me&&e.target===r.me&&
     ['accept','recognize','thanks','adopt'].includes(e.kind)):[];
-  S=r;me=personOf(r.me);if(S.accepting!==undefined)canApply=S.accepting;render();
+  S=r;stateReceivedAt=Date.now();me=personOf(r.me);if(S.accepting!==undefined)canApply=S.accepting;render();
   if(typeof S.wecomMatched==='boolean'){
     pop('企微身份核对',S.wecomMatched?'企微身份与当前账号匹配。你仍在使用账号密码登录。':
       '未能确认企微身份与当前账号匹配，请核对应用可见范围和员工绑定。登录方式未变。');
@@ -66,7 +77,8 @@ async function refresh(quiet=false){
 function alerts(){return S.events.filter(e=>e.actor!==me.id&&(e.target===me.id||me.manager&&['help','extension'].includes(e.kind)))}
 function render(){
   const restoreTable=rememberTaskTable();
-  stationShell({home,manage,accounts,minutes:minutesPage,tasks:taskList,team,goals,outputs});
+  stationShell({home,manage,accounts,minutes:minutesPage,tasks:taskList,team,goals,outputs,workflows:workflowPage.view});
+  if(page==='workflows')workflowPage.mount();
   restoreTable?.();
 }
 function rows(ts,plan=false){
@@ -77,7 +89,7 @@ function rows(ts,plan=false){
     return `<article class="row">${plan&&open(t)?ico(marked?'移出今日':'加入今日','focus','Star',t.id).replace('class="icon"','class="icon '+(marked?'gold':'')+'"'):avatar(t.owner)}
     <button class="rowbody" data-a="task" data-id="${t.id}"><div class="rowtitle">${t.priority===1&&open(t)?ic('Flag','urgent'):''}${esc(t.title)}</div>
     <p>${issues.length?'<span class="warning">'+(issues.some(r=>r.kind==='extension')?'延期申请':'待协助')+' · </span>':''}${!plan?nameOf(t.owner)+' · ':''}${esc(last?.body||t.brief)}</p></button>
-    <button class="due ${late(t)?'urgent':''}" data-a="task" data-id="${t.id}">${status(t)}<small>${t.status==='done'?when(t.finished):when(t.due)}${late(t)?' 已超期':''}</small></button>
+    <button class="due ${late(t)?'urgent':''}" data-a="task" data-id="${t.id}">${status(t)}<small>${t.status==='done'?when(t.finished):dueLabel(t.due)}${late(t)?' 已超期':''}</small></button>
     ${ico('查看任务','task','ChevronRight',t.id)}</article>`;
   }).join('');
 }
@@ -142,13 +154,16 @@ function eventForm(a,id){
   const t=task(cur);
   const prompts={progress:'今天的进展或下一步',output:'成果说明，可直接粘贴链接',help:'遇到什么阻塞，需要怎样的支持？',extension:'延期原因、影响及应对计划',question:'这个问题会影响什么决定？',decision:'决定、依据与下一步',material:'说明材料用途',recognize:'这项贡献带来了什么帮助？',thanks:'具体感谢对方的哪一点？',return:'需要补充的内容',resolve:'协调结果或审批意见',reject:'退回原因',withdraw:'撤回原因',accept:'验收意见（选填）'};
   const text=area(prompts[a]||'写下你的想法','body','',!['accept','material','progress','comment'].includes(a));
-  const before=a==='extension'?input('申请调整至 · 北京时间','proposed',task(cur).due,'datetime-local'):['thanks','recognize'].includes(a)?`<div class="goodbox">${nameOf(src.actor)} · ${esc(src.body)}</div>`:['resolve','reject','withdraw'].includes(a)?'<p>'+esc(S.events.find(e=>e.id===r.event)?.body)+'</p>':'';
+  const before=a==='extension'?input('申请延期至','proposed','','date'):['thanks','recognize'].includes(a)?`<div class="goodbox">${nameOf(src.actor)} · ${esc(src.body)}</div>`:['resolve','reject','withdraw'].includes(a)?'<p>'+esc(S.events.find(e=>e.id===r.event)?.body)+'</p>':'';
   const dest=['help','comment'].includes(a)?sel('通知同事（可选）','target',option('','默认通知')+peopleOptions(null,S.people.filter(p=>p.id!==me.id))):'';
   const minutes=['progress','output'].includes(a)?input('本次新增投入分钟数 · 仅供参考','minutes','','number',false,'选填'):'';
-  const extra=a==='help'?input('最晚何时需要（可选）','needed','','datetime-local',false):a==='resolve'&&r.kind==='extension'&&t.reviewDue&&r.proposed>t.reviewDue?
-    input('同步调整验收期限','reviewDue',r.proposed,'datetime-local'):'';
+  const adjustReview=a==='resolve'&&r.kind==='extension'&&t.reviewDue&&deadlines.at(r.proposed)>t.reviewDue;
+  const extra=a==='help'?input('最晚何时需要（可选）','needed','','datetime-local',false):adjustReview?
+    input('同步调整验收期限','reviewDue','','datetime-local'):'';
   const proof=['accept','return'].includes(a)?'<div class="goodbox"><b>版本 #'+src.id+' · '+nameOf(src.actor)+'</b><p>'+pretty(src.body)+'</p>'+files(src)+'</div><b>'+(t.deliverable===t.criteria?requirementsLabel:'验收标准')+'</b><p class="bodytext">'+pretty(t.criteria)+'</p>':'';
-  form(a,labels[a],proof+before+text+dest+extra+minutes+(['progress','output','comment','help','material','question','decision'].includes(a)?uploads():''),{source:id,request:id},a==='accept'?'通过验收':a==='output'?'确认提交':'确认')
+  form(a,labels[a],proof+before+text+dest+extra+minutes+(['progress','output','comment','help','material','question','decision'].includes(a)?uploads():''),{source:id,request:id},a==='accept'?'通过验收':a==='output'?'确认提交':'确认');
+  if(a==='extension')bindDeadline(dialog,t.due);
+  if(adjustReview)dialog.querySelector('[name=reviewDue]').min=deadlines.at(r.proposed);
 }
 const pop=(name,body)=>show(`<div class="dialogtop"><h2>${esc(name)}</h2><div class="grow"></div>${ico('关闭','close','X')}</div><div class="inside">${body}</div>`);
 function profile(id){
@@ -159,6 +174,7 @@ function profile(id){
     (S.canCheckWecom?btn('核对企微身份','wecomCheck','','outline'):'')+btn('退出登录','logout','','ghost','LogOut'):S.accounts&&canManage(p)?btn('编辑账号','editAccount',id,'outline')+(S.wecomTeam?'':btn('重置密码','reset',id,'ghost')):'')}</div>`)
 }
 async function act(a,id){
+  if(a.startsWith('wf-'))return workflowPage.click(a.slice(3),id);
   if(a.startsWith('meeting'))return meetingClick(a,id);
   if(adminActions.includes(a)){
     if(S?.demo)return notify('请在正式空间管理成员');
@@ -227,7 +243,7 @@ async function act(a,id){
       await request('logout',{});
       if(S?.wecomOnly)pauseAutoLogin();
       return refresh();
-    case 'nav':close();if(id==='accounts')accountTab=S.applications?.length?'requests':'users';page=id;person=0;search='';tab='all';window.scrollTo(0,0);break;
+    case 'nav':close();if(id==='accounts')accountTab=S.applications?.length?'requests':'users';page=id;person=0;search='';tab='all';window.scrollTo(0,0);if(id==='workflows')return refresh();break;
     case 'profile':return profile(+id);
     case 'task':
       if(!task(id)&&S.more){historyAll=true;await refresh()}
@@ -259,7 +275,7 @@ async function act(a,id){
     case 'clearTaskFilters':tab='all';person=0;search='';return render();
     case 'split':return newTask(+id);
     case 'forGoal':return newTask(null,+id);
-    case 'create':return taskTableActive()?tableEditor():S.draftEnabled?conversationForm(null,null,'create'):compose();
+    case 'create':return taskTableActive()?tableEditor():page==='workflows'?compose():S.draftEnabled?conversationForm(null,null,'create'):compose();
     case 'conversation':return conversationForm(+id);
     case 'talks':return conversationHistory(+id);
     case 'openTalk':return openTalk(id);
@@ -301,7 +317,7 @@ document.addEventListener('submit',async e=>{
   e.preventDefault();if(saving)return;
   const f=e.target,fd=new FormData(f),a=f.dataset.action,err=f.querySelector('.error');
   const p={...Object.fromEntries(fd),...(f.meta||{}),action:a};
-  const success={plan:'个人安排已保存，交付时间不变',adopt:'已采用，原作者可以看到这次使用',commit:'已记录承诺，待实际到位',create:'任务已发布',evening:'已保存今日回顾',accept:'验收通过，成果已归档',output:'成果已提交，等待验收',recognize:'已记录认可并通知对方',thanks:'已向对方致谢',help:'求助已发送',extension:'已提交主管审批，原截止时间保留'};
+  const success={plan:'个人安排已保存，交付日期不变',adopt:'已采用，原作者可以看到这次使用',commit:'已记录承诺，待实际到位',create:'任务已发布',evening:'已保存今日回顾',accept:'验收通过，成果已归档',output:'成果已提交，等待验收',recognize:'已记录认可并通知对方',thanks:'已向对方致谢',help:'求助已发送',extension:'已提交主管审批，原截止日期保留'};
   if(a==='meetingUpload'||a==='meetingImport')return confirmWorkbook(f,a,err);
   if(a==='blocked')return detail(cur);
   if(a==='handoffReviewer'){p.confirmed=fd.has('confirmed');p.reviewer=Number(p.reviewer)}

@@ -70,12 +70,12 @@ def ledger(art, output):
         sheet.autofilter(2, 0, 2+len(rows), end)
         colors = ["#FFFFFF", "#F0F6F3"]
         cells = [fmt(bg_color=c, font_color="#1B4038", text_wrap=True, indent=1) for c in colors]
-        dates = [fmt(bg_color=c, num_format="yyyy-mm-dd hh:mm", align="center") for c in colors]
+        dates = [fmt(bg_color=c, num_format="yyyy-mm-dd", align="center") for c in colors]
         for i, row in enumerate(rows, 3):
             sheet.set_row(i, min(150, 30+13*(len(row[1])//18)))
             for j, cell in enumerate(row):
                 if j == 5 and cell:
-                    sheet.write_datetime(i, j, datetime.fromisoformat(cell), dates[i % 2])
+                    sheet.write_datetime(i, j, datetime.fromisoformat(cell).date(), dates[i % 2])
                 elif j == 0:
                     sheet.write_number(i, j, int(cell), cells[i % 2])
                 else:

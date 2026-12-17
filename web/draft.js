@@ -7,9 +7,9 @@ function newTask(parent=null,goal=null,saved=null,prefill=''){
   const title=parent?'拆分任务':'新建任务';
   const demoLead=S.demo&&me.manager;
   const examples=[
-    '明天下午 4 点前，我要给销售整理一份灰色样品可发清单，按型号列出库存、预留量和缺口。'+(S.demo?(me.manager?'请林晓验收。':'请陈川验收。'):''),
-    demoLead?'请周宁明天下午 3 点前盘点灰色样品，交一份库存表，列清现货、预留和缺口。林晓拿到库存表后，后天下午 5 点前给销售一份发货排期，列明各批次日期和数量。两项都由我验收。':
-    '明天上午 11 点前，我要先整理一份样品库存表，按型号列出现货和预留量。拿到库存表后，我再给销售做一份发货排期，列明各批次的日期和数量，后天下午 5 点前交付。'+(S.demo?'两份都请陈川验收。':''),
+    '明天我要给销售整理一份灰色样品可发清单，按型号列出库存、预留量和缺口。'+(S.demo?(me.manager?'请林晓验收。':'请陈川验收。'):''),
+    demoLead?'请周宁明天盘点灰色样品，交一份库存表，列清现货、预留和缺口。林晓拿到库存表后，后天给销售一份发货排期，列明各批次日期和数量。两项都由我验收。':
+    '明天我要先整理一份样品库存表，按型号列出现货和预留量。拿到库存表后，我再给销售做一份发货排期，列明各批次的日期和数量，后天交付。'+(S.demo?'两份都请陈川验收。':''),
     '我想把样品交付前经常漏掉的事情整理一下，方便下次寄样时同事直接照着用。'
   ];
   let text=saved?.turns[0]?.input.text||prefill,intent=saved?.turns.at(-1)?.input.intent||'auto',answers=[],drafts=[],questions=[];
@@ -76,7 +76,7 @@ function newTask(parent=null,goal=null,saved=null,prefill=''){
   }
   function describe(){
     const f=frame('describe',`<label class="draftPrompt" for="workWords">要做什么工作？</label>
-      <div class="wordBox"><textarea id="workWords" name="description" maxlength="8000" rows="6" placeholder="直接粘贴一段讨论，或写下你想完成的事。可以带上负责人、交付时间和结果要求。">${esc(text)}</textarea>
+      <div class="wordBox"><textarea id="workWords" name="description" maxlength="8000" rows="6" placeholder="直接粘贴一段讨论，或写下你想完成的事。可以带上负责人、提交截止日期和结果要求。">${esc(text)}</textarea>
       <div class="between"><span>${ic('Sparkles')} DeepSeek</span><small class="wordCount"></small></div></div>
       <div class="sampleLine"><span>试试示例</span>${['一项任务','多人交接','信息待补充'].map((v,i)=>`<button type="button" data-example="${i}">${i===1&&!demoLead?'两项交接':v}</button>`).join('')}</div>
       <p class="draftNote">描述和补充会发送给 DeepSeek 并保留在「工作对话」。发布前仅自己可见。</p>`,
@@ -96,7 +96,7 @@ function newTask(parent=null,goal=null,saved=null,prefill=''){
     const f=frame('clarify',`<div class="draftHeading">${ic('MessageCircle')}<h3>还需要确认${questions.length===1?'一点':'两点'}</h3></div>
       <p>已整理出 ${drafts.length} 项草稿。可以直接用一句话回答，也可以稍后在草稿里修改。</p>
       ${questions.map((q,i)=>`<label class="question"><small>${drafts.length>1?'任务 '+q.task+' · ':''}${esc(drafts[q.task-1]?.title)}</small>
-        ${esc(q.question)}<input name="answer${i}" maxlength="800" placeholder="${q.field==='due'?'例如，明天下午四点前':'写下补充信息'}" autocomplete="off"></label>`).join('')}
+        ${esc(q.question)}<input name="answer${i}" maxlength="800" placeholder="${q.field==='due'?'例如，明天':'写下补充信息'}" autocomplete="off"></label>`).join('')}
       ${original()}`,
       tool('直接改草稿','review')+'<div class="grow"></div>'+submit('补充后整理','ArrowRight'),tool('修改描述','back'));
     const enable=()=>f.querySelector('.draftGo').disabled=!questions.some((q,i)=>f.elements['answer'+i].value.trim());
@@ -113,7 +113,8 @@ function newTask(parent=null,goal=null,saved=null,prefill=''){
       message=f.elements.refine.value;
       if(!message.trim())return f.elements.refine.focus();
       edits=[...f.querySelectorAll('.draftCard')].map((card,i)=>Object.fromEntries(
-        Object.entries(readCard(card)).filter(([k,v])=>JSON.stringify(drafts[i][k]??(typeof v==='boolean'?false:''))!==JSON.stringify(v))));
+        Object.entries(readCard(card)).filter(([k,v])=>k==='due'?v!==card.querySelector('[name=due]').defaultValue:
+          JSON.stringify(drafts[i][k]??(typeof v==='boolean'?false:''))!==JSON.stringify(v))));
     }else{
       answers=questions.map((q,i)=>({...q,answer:f.elements['answer'+i].value})).filter(a=>a.answer.trim());
       if(!answers.length)return review();
@@ -161,7 +162,7 @@ function newTask(parent=null,goal=null,saved=null,prefill=''){
       ${d.warnings.length?'<div class="warning">'+d.warnings.map(esc).join('<br>')+'</div>':''}
       ${input('任务名称','title',d.title)}
       <div class="pair">${sel('负责人','owner',memberOptions(d.owner,true))}${sel('指定验收人','reviewer',memberOptions(d.reviewer))}</div>
-      ${input('提交截止时间 · 北京时间','due',d.due,'datetime-local')}
+      ${input('提交截止日期','due',deadlines.day(d.due||parentTask?.due||''),'date')}
       ${area('工作目标','brief',d.brief)}
       ${requirementsField(d.requirements)}
       ${i?'<div class="inputChoice"><b>交付前需要采用哪些成果？</b>'+
@@ -187,7 +188,7 @@ function newTask(parent=null,goal=null,saved=null,prefill=''){
   function review(){
     const f=frame('review',`<div class="draftHeading">${ic('ListChecks')}<h3>核对 ${drafts.length} 项草稿</h3></div>
       <p class="draftIntro">${drafts.length>1?'展开可修改或移除。':''}正式任务全员可见。本批各任务的发起人、负责人和指定协作者可查看本批任务的原始描述与补充。</p>
-      ${saved?.assistant?'':`<div class="refine"><input name="refine" aria-label="补充修改" placeholder="还想调整？例如，第二项改到周五下午四点" maxlength="2000">
+      ${saved?.assistant?'':`<div class="refine"><input name="refine" aria-label="补充修改" placeholder="还想调整？例如，第二项改到周五" maxlength="2000">
         <button type="submit" class="btn outline" data-refine="yes">按这句话调整</button></div>`}
       <div class="draftList">${drafts.map(buildCard).join('')}</div>
       ${original()}`,
@@ -204,11 +205,11 @@ function newTask(parent=null,goal=null,saved=null,prefill=''){
       }
       const d=readCard(card);
       const missing=!d.owner||!d.reviewer||!d.title||!d.due||!d.brief||!d.requirements;
-      const warning=missing?'待补充':d.due<=S.now.slice(0,16)?'请核对时间':'';
+      const warning=missing?'待补充':d.due<deadlines.earliest(stationNow())?'请核对日期':'';
       const depend=d.inputs.map(n=>'需要第 '+n+' 项成果').join('、');
       const details=[d.priority===1?'紧急':'',...d.helpers.map(nameOf).map(n=>n+' 协作'),depend].filter(Boolean);
       card.querySelector('.cardDigest').innerHTML=`<b>${esc(d.title||'未命名任务')}${warning?'<em>'+warning+'</em>':''}</b>
-        <span>${d.owner?nameOf(d.owner):'待指定'}负责 · ${d.due?when(d.due)+' 前':'时间待定'} · ${d.reviewer?nameOf(d.reviewer)+'验收':'验收人待定'}</span>
+        <span>${d.owner?nameOf(d.owner):'待指定'}负责 · ${d.due?dueLabel(d.due)+' 截止':'日期待定'} · ${d.reviewer?nameOf(d.reviewer)+'验收':'验收人待定'}</span>
         <span class="digestOutput">交付　${esc(d.requirements||'待补充')}</span>
         ${details.length?'<small>'+details.join(' · ')+'</small>':''}`;
       for(const node of cards.slice(i+1)){
@@ -218,7 +219,14 @@ function newTask(parent=null,goal=null,saved=null,prefill=''){
       return missing||!!warning;
     }
     cards.forEach((card,index)=>{
-      if(refreshCard(card)||drafts[index].warnings.length)card.open=true;
+      bindDeadline(card);
+      const original=deadlines.day(drafts[index].due),field=card.querySelector('[name=due]');
+      if(original&&original<field.min){
+        field.closest('label').before(Object.assign(document.createElement('p'),{
+          className:'warning',textContent:'原截止日期 '+original+' 已过，请核对新日期。'
+        }));
+      }
+      if(refreshCard(card)||drafts[index].warnings.length||original<field.min)card.open=true;
       card.addEventListener('input',()=>refreshCard(card));
       card.addEventListener('change',()=>refreshCard(card));
       const remove=card.querySelector('.dropDraft');
@@ -236,13 +244,13 @@ function newTask(parent=null,goal=null,saved=null,prefill=''){
     const cards=[...f.querySelectorAll('.draftCard')],items=cards.map(readCard);
     for(const [i,d] of items.entries()){
       const invalid=['title','owner','reviewer','due','brief','requirements'].find(k=>!d[k]);
-      const error=invalid||d.due<=S.now.slice(0,16)&&'due';
+      const error=invalid||d.due<deadlines.earliest(stationNow())&&'due';
       if(error){
         const field=cards[i].querySelector('[name='+error+']');
         cards[i].open=true;
         field.closest('details').open=true;
         field.focus();
-        field.setCustomValidity(invalid?'请补充这一项':'请设置将来的截止时间');
+        field.setCustomValidity(invalid?'请补充这一项':'请重新选择截止日期');
         field.reportValidity();field.setCustomValidity('');
         return;
       }

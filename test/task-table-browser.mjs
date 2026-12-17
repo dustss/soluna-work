@@ -9,6 +9,7 @@ import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {mkdtempSync,rmSync} from 'node:fs';
 import {openStore} from '../db.mjs';
+import deadlines from '../web/deadlines.js';
 
 test('PC 管理员在全部任务中连续操作，员工和窄屏沿用原列表',async t=>{
   const {chromium}=createRequire(import.meta.url)(process.env.STATION_TEST_PLAYWRIGHT||'playwright');
@@ -27,7 +28,7 @@ test('PC 管理员在全部任务中连续操作，员工和窄屏沿用原列�
   await Promise.race([once(app.stdout,'data'),once(app,'exit').then(()=>{throw Error('server did not start')})]);
   const browser=await chromium.launch({headless:true,executablePath:process.env.STATION_TEST_BROWSER});
   t.after(()=>browser.close());
-  const page=await browser.newPage({viewport:{width:1440,height:900},serviceWorkers:'block'});
+  const page=await browser.newPage({viewport:{width:1440,height:900},locale:'zh-CN',timezoneId:'America/Los_Angeles',serviceWorkers:'block'});
   await page.route('**/*',route=>new URL(route.request().url()).origin===origin?route.continue():route.abort());
   page.setDefaultTimeout(5000);
   const errors=[];
@@ -45,10 +46,10 @@ test('PC 管理员在全部任务中连续操作，员工和窄屏沿用原列�
   async function checkNewForm(){
     assert.equal(await dialog.getByLabel('交付物与验收标准').count(),1);
     assert.equal(await dialog.getByLabel('指定验收人').count(),1);
-    assert.equal(await dialog.locator('input[type=datetime-local]').count(),1);
-    assert.equal(await dialog.locator('input[type=datetime-local]').getAttribute('name'),'due');
+    assert.equal(await dialog.locator('input[type=datetime-local]').count(),0);
+    assert.equal(await dialog.locator('input[type=date]').getAttribute('name'),'due');
     assert.equal(await dialog.locator('[name=deliverable],[name=criteria],[name=mode],[name=reviewDue],[name=grant]').count(),0);
-    assert.doesNotMatch(await dialog.textContent(),/验收方式|约定验收时间|最晚通过验收/);
+    assert.doesNotMatch(await dialog.textContent(),/验收方式|约定验收时间|最晚通过验收|19:00|提交截止时间/);
   }
   const submit=async()=>{await click('dialog .footer .primary');await waitClose()};
   const getState=async()=>page.evaluate(async()=>await (await fetch('/api/state?history=all')).json());
@@ -87,6 +88,23 @@ test('PC 管理员在全部任务中连续操作，员工和窄屏沿用原列�
     await search.fill('');
     await click('header [data-a=create]');
     await loc('form[data-action=create]').waitFor();
+    const due=loc('dialog input[name=due]');
+    const first=deadlines.earliest((await getState()).now);
+    const chosen=deadlines.next(first);
+    assert.equal(await due.getAttribute('type'),'date');
+    assert.equal(await due.getAttribute('min'),first);
+    assert.equal(await due.inputValue(),first);
+    await due.focus();
+    await page.keyboard.type('2096');
+    await due.blur();
+    assert.equal(await due.inputValue(),'2096'+first.slice(4));
+    await due.focus();
+    await page.keyboard.type('2000');
+    await due.blur();
+    assert.equal(await due.inputValue(),'2096'+first.slice(4));
+    await due.fill(chosen);
+    await due.fill('2000-01-01');
+    assert.equal(await due.inputValue(),chosen);
     await loc('dialog [name=title]').fill('核对海外样品出库清单');
     await loc('dialog [name=brief]').fill('确认每种颜色的可发数量');
     await checkNewForm();
@@ -108,7 +126,8 @@ test('PC 管理员在全部任务中连续操作，员工和窄屏沿用原列�
     await loc('dialog [name=files]').setInputFiles({name:'check.txt',mimeType:'text/plain',buffer:Buffer.from('example')});
     await submit();
     await row(11).waitFor();
-    const created=(await getState()).tasks.find(t=>t.id===11);
+    const saved=await getState();
+    const created=saved.tasks.find(t=>t.id===11);
     assert.equal(created.deliverable,requirements);
     assert.equal(created.criteria,requirements);
     assert.equal(created.reviewer,4);
@@ -118,7 +137,19 @@ test('PC 管理员在全部任务中连续操作，员工和窄屏沿用原列�
     assert.equal(await dialog.locator('.bodytext').filter({hasText:'数量和型号一致'}).count(),1);
     await page.keyboard.press('Escape');
     await waitClose();
-    const file=(await getState()).files.find(f=>f.filename==='check.txt');
+    const file=saved.files.find(f=>f.filename==='check.txt');
+    assert.equal(created.due,chosen);
+    assert.equal(await row(11).locator('td.taskDeadline').getAttribute('title'),chosen);
+    assert.doesNotMatch(await row(11).locator('td.taskDeadline').innerText(),/\d\d:\d\d/);
+    await action(1,'查看');
+    await click('dialog [data-a=extension]');
+    const proposed=loc('dialog input[name=proposed]'),current=saved.tasks.find(t=>t.id===1).due;
+    assert.equal(await proposed.getAttribute('type'),'date');
+    assert.equal(await proposed.getAttribute('min'),deadlines.next(current));
+    await proposed.fill(current);
+    assert.equal(await proposed.inputValue(),deadlines.next(current));
+    await page.keyboard.press('Escape');
+    await waitClose();
     const download=()=>page.evaluate(async id=>(await fetch('/files/'+id)).status,file.id);
     assert.equal(await download(),200);
     await loc('#person').selectOption('1');
@@ -253,6 +284,39 @@ test('PC 管理员在全部任务中连续操作，员工和窄屏沿用原列�
     await click('dialog .footer .outline');
     await search.fill('#75');
     await row(75).getByText('同事补充了信息',{exact:true}).waitFor();
+    // Hold a mobile form open across the Beijing cutoff, including New Year.
+    await page.setViewportSize({width:390,height:844});
+    await page.clock.install();
+    await page.route('**/api/state?*',async route=>{
+      const response=await route.fetch(),state=await response.json();
+      await route.fulfill({response,json:{...state,now:'2027-12-31T18:59:40'}});
+    });
+    await page.reload();
+    await click('header [data-a=create]');
+    await click('#manualDraft');
+    assert.equal(await due.inputValue(),'2027-12-31');
+    await page.clock.fastForward(21000);
+    assert.equal(await due.getAttribute('min'),'2028-01-01');
+    assert.equal(await due.inputValue(),'2028-01-01');
+    await due.fill('2027-12-31');
+    assert.equal(await due.inputValue(),'2028-01-01');
+    await page.keyboard.press('Escape');
+    // A saved draft can contain an expired timestamp from the previous version.
+    await page.route('**/api/draft',route=>route.fulfill({json:{
+      scope:'create',questions:[],dialogue:{id:'demo',revision:1},items:[{
+        title:'复核数量',brief:'清点',owner:1,reviewer:2,due:'2027-12-31T22:00',
+        deliverable:'清单',criteria:'逐项核对',helpers:[],inputs:[],warnings:[]
+      }]
+    }}));
+    await click('header [data-a=create]');
+    await loc('dialog [name=words]').fill('复核数量');
+    await click('dialog .draftGo');
+    await click('#reviewTasks');
+    assert.equal(await due.getAttribute('type'),'date');
+    assert.equal(await due.inputValue(),'2028-01-01');
+    assert.doesNotMatch(await loc('.cardDigest').innerText(),/\d\d:\d\d/);
+    await due.fill('2028-01-03');
+    assert.match(await loc('.cardDigest').innerText(),/01-03/);
     assert.deepEqual(errors,[]);
   }catch(e){
     await screen('tasks-failure');

@@ -49,7 +49,7 @@ function minutesBody(){
           <span class="minuteTeam">${esc(m.team||'待核对')}<small>${minuteSource(m)}</small></span>
           <span class="minuteTitle"><b>${esc(m.title||'未归类资料')}</b> ${m.flags.map(l=>'<small class="warning">'+esc(l)+'</small>').join(' ')}
           <p>${note?(note.kind==='result'?'交付结果 · ':'事件 · ')+esc(note.body):esc(last?.body||m.owner||'')}</p></span>
-          <span class="minuteDue">${t?when(t.due):esc(m.due||'未约定')}<small>${t?nameOf(t.owner):esc(m.owner||'原时限')}</small></span>
+          <span class="minuteDue">${t?dueLabel(t.due):esc(m.due||'未约定')}<small>${t?nameOf(t.owner):esc(m.owner||'原时限')}</small></span>
           <span class="tag ${t?t.status:m.status==='已完成'?'done':m.status==='进行中'?'doing':'todo'}">${esc(state)}</span>${ic('ChevronRight')}</button></article>`;
     }).join('');
 }
@@ -98,14 +98,13 @@ function publishMinutes(list){
     const m=list[0];
     el.title.value=m.title;
     el.brief.value=m.title;
-    fields.insertAdjacentHTML('afterbegin',`<div class="warnbox">${esc(m.team)} · ${esc(m.status||'状态待核')} · 原时限 ${esc(m.due||'空')}<p>${esc(m.detail)}</p>请核对公开标题、目标、人员和时间。原始详情、历史状态和图片仅管理员可见。</div>`);
+    fields.insertAdjacentHTML('afterbegin',`<div class="warnbox">${esc(m.team)} · ${esc(m.status||'状态待核')} · 原时限 ${esc(m.due||'空')}<p>${esc(m.detail)}</p>请核对公开标题、目标、人员和提交截止日期。原始详情、历史状态和图片仅管理员可见。</div>`);
   }else{
     el.title.parentElement.remove();el.brief.parentElement.remove();
     fields.insertAdjacentHTML('afterbegin',`<div class="warnbox">以下事项分别按原标题和同名目标发布，共用本次填写的交付约定。请确认适合相同负责人、时限和验收标准。${list.map(m=>'<p>'+esc(m.title)+' · 原时限 '+esc(m.due||'空')+'</p>').join('')}</div>`);
     f.querySelector('[type=file]').closest('label').remove();
   }
-  el.due.value='';
-  fields.insertAdjacentHTML('beforeend','<label class="check"><input type="checkbox" required>已核实公开内容、负责人、提交截止时间与验收人</label>');
+  fields.insertAdjacentHTML('beforeend','<label class="check"><input type="checkbox" required>已核实公开内容、负责人、提交截止日期与验收人</label>');
 }
 function meetingClick(a,id){
   if(!me.manager)return;

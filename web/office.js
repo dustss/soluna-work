@@ -3,7 +3,7 @@ function officePreview(a,origin){
   const save=(label,ext)=>`<button type="button" class="btn tiny" data-download="${ext}">${label}</button>`;
   const card=(body,buttons)=>`<section class="officeFile" data-thread="${esc(origin?.id)}" data-revision="${Number(origin?.revision)}" data-filename="${esc(a.title)}">${body}<div class="wrap">${buttons}</div></section>`;
   if(a.style==='ledger'){
-    const preview=a.rows.slice(0,5).map(r=>`<div><b>#${Number(r[0])}　${esc(r[1])}</b><small>${esc(r[2])}　·　${esc(r[3])}　·　${esc(when(r[5]))} 截止</small></div>`).join('');
+    const preview=a.rows.slice(0,5).map(r=>`<div><b>#${Number(r[0])}　${esc(r[1])}</b><small>${esc(r[2])}　·　${esc(r[3])}　·　${esc(dueLabel(r[5]))} 截止</small></div>`).join('');
     return card(`<div class="ledgerPreview"><strong>${esc(a.title)} · ${a.rows.length} 项</strong>
       <small>${esc(a.at)}　${a.rows.length>5?'显示前 5 项，完整清单见下载文件。':''}</small>${preview}</div>`,save('下载 Excel','xlsx'));
   }

@@ -22,13 +22,14 @@ function renderSources(sources=[]){
   }).join('')+'</div>';
 }
 function changeTable(values){
-  const fields={title:'任务名称',brief:'目标',owner:'负责人',reviewer:'验收人',helpers:'协作者',due:'截止时间',priority:'优先级',
+  const fields={title:'任务名称',brief:'目标',owner:'负责人',reviewer:'验收人',helpers:'协作者',due:'截止日期',priority:'优先级',
     requirements:requirementsLabel,deliverable:'交付物',criteria:'验收清单',materials:'输入',limits:'约束',target:'通知',date:'日期',minutes:'新增用时',
     day:'计划日',needed:'需要时间',proposed:'延期至',checked:'已核对',inputs:'前序任务'};
   return Object.entries(fields).map(([k,label])=>{
     const val=values?.[k];
     if(!val||Array.isArray(val)&&!val.length)return '';
     const content=['owner','reviewer','target'].includes(k)?nameOf(val):k==='helpers'?val.map(nameOf).join('、'):
+      k==='due'||k==='proposed'?esc(deadlines.day(val)):
       k==='priority'?['','紧急','常规','较低'][val]:k==='minutes'?esc(val)+' 分钟':
       esc(Array.isArray(val)?val.join('、'):String(val).replace(/(\d)T(\d)/,'$1 $2'));
     return '<div class="fieldFact"><small>'+label+'</small><span>'+content+'</span></div>';
@@ -38,7 +39,7 @@ function speak(turn,details=false,current=false,origin=null){
   const p=turn.proposal,i=turn.input,receipt=p.receipt;
   const content=p.items?p.items.map((t,j)=>disclosure('第 '+(j+1)+' 项 · '+esc(t.title),changeTable(t)+
     (t.warnings||[]).map(w=>'<p class="warning">'+esc(w)+'</p>').join(''),current&&!receipt)).join(''):
-    p.artifact?officePreview(p.artifact,origin):'<div class="rawTurn">'+esc(p.body)+'</div>'+changeTable({...p.changes,target:p.target,date:p.date,minutes:p.minutes});
+    p.artifact?officePreview(p.artifact,origin):'<div class="rawTurn">'+esc(p.body)+'</div>'+changeTable({...p.changes,target:p.target,date:p.action==='extension'&&p.date?deadlines.day(p.date):p.date,minutes:p.minutes});
   const targets=receipt?.result.tasks||(p.taskId?[p.taskId]:[]);
   const topic=p.items?'任务草稿':p.scope==='daily'?'今日总结':p.engine||actionNames(p.action);
   const posted=receipt?'<div class="posted"><b>'+ic('CircleCheck')+' 已保存 · '+esc(actionNames(receipt.action))+' · '+when(receipt.at)+'</b></div>':'';
@@ -113,7 +114,8 @@ function confirmTalk(t,plan,dialogue,resume){
   for(const [key,v] of Object.entries({body:plan.body,target:plan.target,minutes:plan.minutes,proposed:plan.date,day:plan.date,needed:plan.date})){
     const el=f.elements.namedItem(key);
     if(!el||!v)continue;
-    el.value=v;
+    el.value=key==='proposed'?deadlines.day(v):v;
+    if(key==='proposed')el.dispatchEvent(new Event('change',{bubbles:true}));
     if(key==='day')el.oninput();
     if(key==='body'&&el.closest('details'))el.closest('details').open=true;
   }
@@ -150,7 +152,7 @@ function conversationForm(id=null,saved=null,hint=null,initial=''){
       ${ico('关闭','close','X')}</div>`;
     wideTalk(header+`<form class="conversationForm">
       <div class="draftBody">
-      ${anchor&&!turns.length?'<div class="draftTopic"><b>'+esc(anchor.title)+'</b><br>'+nameOf(anchor.owner)+' 负责 · '+stages[anchor.status]+' · '+when(anchor.due)+' 截止</div>':''}
+      ${anchor&&!turns.length?'<div class="draftTopic"><b>'+esc(anchor.title)+'</b><br>'+nameOf(anchor.owner)+' 负责 · '+stages[anchor.status]+' · '+dueLabel(anchor.due)+' 截止</div>':''}
       ${turns.length?'<div class="turns">'+turns.map((turn,j)=>speak(turn,false,j===turns.length-1,{id:dialogue.id,revision:j+1})).join('')+'</div>':''}
       ${picks}${actions}
       <div class="wordBox">

@@ -1,4 +1,5 @@
-import {requireThat,check,dateValue,InputError} from './checks.mjs';
+import {requireThat,check,submissionDate,InputError} from './checks.mjs';
+import deadlines from './web/deadlines.js';
 import {stamp} from './db.mjs';
 import {maxTasks} from './drafts.mjs';
 
@@ -77,10 +78,10 @@ export function normalizeDraft(data,request,me,people){
     let due='';
     if(clean(t.due)){
       try{
-        due=dateValue(clean(t.due));
-        if(due<=request.now)due='';
+        due=submissionDate(clean(t.due));
+        if(due<deadlines.earliest(request.now))due='';
       }catch{}
-      if(!due)warnings.push('原截止时间已过或无法识别，请确认新的时间。');
+      if(!due)warnings.push('原截止日期已过或无法识别，请核对新的截止日期。');
     }
     const helpers=[];
     for(const name of list(t.helpers).map(n=>keep(n,60)).filter(Boolean)){
@@ -103,7 +104,7 @@ export function normalizeDraft(data,request,me,people){
   });
   const questions=[];
   {
-    const prompts={due:'具体要在哪天、几点前交付？',owner:'由谁负责这项交付？',deliverable:'最终需要交付什么？',
+    const prompts={due:'提交截止日期是哪天？',owner:'由谁负责这项交付？',deliverable:'最终需要交付什么？',
       reviewer:'请哪位同事验收？',criteria:'达到什么条件才算完成？',brief:'这项工作最终要解决什么问题？'};
     const suggested=list(data.questions);
     for(const field of fields){
@@ -112,7 +113,7 @@ export function normalizeDraft(data,request,me,people){
         if(t[field]&&!(suggestion&&['brief','deliverable','criteria'].includes(field)))continue;
         
         if(field==='owner'&&!me.manager)continue;
-        const prompt=clean(suggestion?.text);
+        const prompt=field==='due'?'':clean(suggestion?.text);
         const question=prompt&&prompt.length<=160&&!/密码|口令|密钥|API.?Key|验证码|https?:/i.test(prompt)?prompt:prompts[field];
         if(t[field]&&request.answers.some(a=>a.question===question&&a.answer))continue;
         questions.push({task:i+1,field,question});

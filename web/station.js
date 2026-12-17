@@ -24,7 +24,7 @@ function stationShell(views){
   const links=[
     ['home','House','我的驿站'],['tasks','ListChecks','全部任务'],['goals','Target','经营目标'],
     ['outputs','FolderOpen','成果库'],['team','Users','团队成员'],
-    ...(me.manager?[['manage','SlidersHorizontal','管理中心',queue],['minutes','NotebookPen','会议事项']]:[]),
+    ...(me.manager?[['manage','SlidersHorizontal','管理中心',queue],['workflows','GitBranch','任务编排'],['minutes','NotebookPen','会议事项']]:[]),
     ...(S.accounts?[['accounts','ShieldCheck','员工管理',S.applications.length]]:[])
   ];
   if(!views[page]||!links.some(n=>n[0]===page))page='home';
@@ -84,7 +84,7 @@ function personalRows(list){
       (last?.kind==='return'&&open(t))?'<span class="tag attentiontag">待补充</span>':status(t);
     const label=assist?(t.helpers.includes(me.id)?'我协作':'我跟进'):self?'清单自验':t.mode==='publisher'?'发布人亲审':'我负责';
     const deadline=boardTab==='done'?when(t.finished)+' 完成':boardTab==='checking'?('等'+nameOf(t.reviewer)+'验收'):
-      boardTab==='later'?(plan.day?short(plan.day)+' 开始':'待排期')+' · '+when(t.due)+' 截止':when(t.due)+(late(t)?' 已逾期':' 截止');
+      boardTab==='later'?(plan.day?short(plan.day)+' 开始':'待排期')+' · '+dueLabel(t.due)+' 截止':dueLabel(t.due)+(late(t)?' 已逾期':' 截止');
     const next=blockers(t)[0]||last?.body||t.deliverable;
     const badge=t.status==='done'?'CircleCheck':t.status==='review'?'Hourglass':blocked?'ClockAlert':t.status==='doing'?'CircleDot':'Circle';
     return `<article class="workRow ${t.status}Row">
@@ -154,7 +154,7 @@ function manage(){
     .map(id=>({t:task(id),affected:downstream(id)})).filter(v=>v.t).sort((a,b)=>b.affected.length-a.affected.length);
   const impacts=roots.map(({t,affected})=>`<article class="entry"><button class="focusLink" data-a="task" data-id="${t.id}"><b>${esc(t.title)}</b> ${ic('ArrowUpRight')}</button>
     <p>${nameOf(t.owner)} · ${status(t)} · ${affected.length?'影响 '+affected.length+' 项后续工作':'暂未关联后续工作'}</p>
-    ${affected.map(n=>btn(n.title+' · '+when(n.due),'task',n.id,'tiny','GitBranch')).join('')}</article>`).join('');
+    ${affected.map(n=>btn(n.title+' · '+dueLabel(n.due),'task',n.id,'tiny','GitBranch')).join('')}</article>`).join('');
   const times=new Map();
   for(const r of pending()){
     if(!assignedTo(r))continue;
@@ -169,7 +169,7 @@ function manage(){
     ${panel('成员安排',S.people.filter(p=>p.active).map(p=>{
       const ts=S.tasks.filter(t=>t.owner===p.id&&open(t)),list=times.get(p.id)||[];
       return `<button class="feedrow" data-a="filter" data-id="${p.id}">${avatar(p.id)}<div><b>${nameOf(p.id)}</b> · ${ts.length} 项待推进
-        <p>${ts.length?'最早截止 '+when(ts.map(t=>t.due).sort()[0]):'暂无待推进的主责任务'}</p>
+        <p>${ts.length?'最早截止 '+dueLabel(ts.map(t=>t.due).sort()[0]):'暂无待推进的主责任务'}</p>
         ${list.map(label=>'<div class="warning">'+esc(label)+'</div>').join('')}</div>${ic('ChevronRight')}</button>`;
     }).join(''))}</div></div>`;
 }
@@ -202,7 +202,7 @@ function requestBox(r){
   return `<div class="warnbox"><b>${nameOf(r.applicant)} · ${help?r.promised?'已承诺，等待到位':'请求协作':'延期申请待批'}</b>
     <p>${pretty(e.body)}</p>${files(e)}
     ${help?`${assignedTo(r)?'协助人 '+nameOf(assignedTo(r)):''} ${r.needed?'· 需要时间 '+when(r.needed):''}
-    ${r.promised?'<p>'+pretty(eventOf(r.commitment)?.body)+'</p>':''}`:'申请延至 '+when(r.proposed)+' · 审批前原期限不变'}
+    ${r.promised?'<p>'+pretty(eventOf(r.commitment)?.body)+'</p>':''}`:'申请延至 '+dueLabel(r.proposed)+' · 审批前原期限不变'}
     <div class="wrap">${help&&!applicant&&(me.manager||assignedTo(r)===me.id)?action(r.promised?'调整安排':'承诺支持','commit',true):''}
     ${canDecide||help&&applicant?action(help?'确认已到位':'同意延期','resolve',!help):''}
     ${canDecide?action('退回申请','reject'):''}${applicant?action('撤回','withdraw'):''}</div></div>`;
@@ -250,12 +250,12 @@ function detail(id){
   const msg=blockers(t),uses=materialFrom(id),rels=relationList(t);
   show(`<div class="dialogtop">${status(t)}<small>任务 #${id}</small><div class="grow"></div>${editable?btn('编辑','edit',id,'ghost','Pencil'):''}${ico('关闭','close','X')}</div><div class="inside">
     <h1>${esc(t.title)}</h1><p>${t.goals.map(i=>esc(S.goals.find(g=>g.id===i)?.name)).join('、')||'独立任务'}　·　${['','紧急','常规','较低'][t.priority]}优先级</p>
-    <div class="facts"><div>负责人<b>${nameOf(t.owner)}</b></div><div>${mode}<b>${nameOf(t.reviewer)}</b></div><div>提交截止<b class="${late(t)?'urgent':''}">${when(t.due)}</b></div><div>累计投入<b>${events.reduce((n,e)=>n+e.minutes,0)} 分钟</b></div></div>
+    <div class="facts"><div>负责人<b>${nameOf(t.owner)}</b></div><div>${mode}<b>${nameOf(t.reviewer)}</b></div><div>提交截止<b class="${late(t)?'urgent':''}">${dueLabel(t.due)}</b></div><div>累计投入<b>${events.reduce((n,e)=>n+e.minutes,0)} 分钟</b></div></div>
     <p>发起人　${nameOf(t.creator)}　　协作者　${t.helpers.map(nameOf).join('、')||'无'}</p>
-    ${t.due!==t.originalDue?'<p>原定截止 '+t.originalDue.replace('T',' ')+'</p>':''}
+    ${t.due!==t.originalDue?'<p>原定截止 '+deadlines.day(t.originalDue)+'</p>':''}
     ${t.reviewDue?'<p class="'+(reviewLate?'urgent':'')+'">验收期限 '+when(t.reviewDue)+(reviewLate?' · 验收超时':'')+'</p>':''}
     ${out?`<div class="goodbox"><b>${t.status==='doing'?'上次提交 · 已退回':acceptedAt?'验收通过':'等待 '+nameOf(t.reviewer)+' 验收'}</b>
-      <p>${pretty(out.body)}</p>${files(out)}<small>${nameOf(out.actor)} · ${when(out.at)} ${out.at.slice(0,16)<=t.due?'按时提交':'逾期提交'}${acceptedAt?' · '+when(acceptedAt.at)+' 通过':''}</small>
+      <p>${pretty(out.body)}</p>${files(out)}<small>${nameOf(out.actor)} · ${when(out.at)} ${deadlines.passed(t.due,out.at)?'逾期提交':'按时提交'}${acceptedAt?' · '+when(acceptedAt.at)+' 通过':''}</small>
       ${acceptedAt?btn('用作其他任务的输入','adoptTo',out.id,'ghost','Link'):''}</div>`:''}
     ${t.pendingReviewer?'<div class="warnbox">验收人待交接。原验收人已保留，可先更新进展。提交前请发布人核对新验收人。'+
       (me.manager&&me.id===t.creator&&open(t)?btn('交接验收','handoffReviewer',t.id,'outline'):'')+'</div>':''}

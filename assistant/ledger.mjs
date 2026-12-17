@@ -2,6 +2,7 @@ import {execFile} from 'node:child_process';
 import {existsSync} from 'node:fs';
 import {resolve} from 'node:path';
 import {check,InputError,requireThat} from '../checks.mjs';
+import deadlines from '../web/deadlines.js';
 import {WorkQueue} from './capacity.mjs';
 
 const statuses={todo:'待开始',doing:'进行中',review:'待验收',done:'已完成'};
@@ -51,16 +52,16 @@ export function taskLedger(s,me,input){
   const rows=[];
   for(const r of records){
     if(window&&(r.due<window[1]||r.due>=window[2]))continue;
-    const late=['todo','doing'].includes(r.status)&&r.due<now;
+    const late=['todo','doing'].includes(r.status)&&deadlines.passed(r.due,now);
     if(overdue&&!late||help&&!r.helping)continue;
     if(scope==='未完成'?r.status==='done':scope&&scope!==statuses[r.status])continue;
-    rows.push([r.id,r.title,r.ownerName,statuses[r.status],['','紧急','常规','较低'][r.priority],r.due,
+    rows.push([r.id,r.title,r.ownerName,statuses[r.status],['','紧急','常规','较低'][r.priority],deadlines.day(r.due),
       [late?'逾期':'',r.helping?'求助待处理':'',r.extension?'延期申请中':''].filter(Boolean).join('、')||'—',r.goals||'']);
   }
   if(!rows.length)return reply(title+'为空。');
   if(rows.length>1000)return reply('符合条件的任务超过 1000 项，请按负责人或状态缩小范围。');
   return {...reply(title+'，共 '+rows.length+' 项。'),engine:'本机数据',
-    artifact:{style:'ledger',title,at:now.replace('T',' '),columns:['编号','任务名称','负责人','状态','优先级','截止时间','风险与请求','关联目标'],rows}};
+    artifact:{style:'ledger',title,at:now.replace('T',' '),columns:['编号','任务名称','负责人','状态','优先级','截止日期','风险与请求','关联目标'],rows}};
 }
 
 export async function officeFile(s,me,id,revision,signal){

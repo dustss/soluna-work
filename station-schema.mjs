@@ -2,7 +2,7 @@
 // are independent of the legacy tree projection. Never infer consent from depth.
 export function migrateStation({db,tx,get}){
   const version=get('PRAGMA user_version').user_version;
-  if(version>5)throw Error('请使用匹配此数据库版本的任务驿站服务');
+  if(version>6)throw Error('请使用匹配此数据库版本的任务驿站服务');
   if(version<4)tx(()=>db.exec(`
     CREATE TABLE task_goals(
       task INTEGER NOT NULL REFERENCES tasks, goal INTEGER NOT NULL REFERENCES goals,
@@ -68,6 +68,28 @@ export function migrateStation({db,tx,get}){
           SELECT 1 FROM adoptions a JOIN events e ON e.id=a.output WHERE a.task=l.dst AND e.task=l.src
         )));
     PRAGMA user_version=5;
+  `));
+  // An instance keeps its own graph. Only fired steps have a task ID.
+  if(version<6)tx(()=>db.exec(`
+    CREATE TABLE workflows(
+      id INTEGER PRIMARY KEY, definition TEXT NOT NULL, editor INTEGER NOT NULL REFERENCES people,
+      version INTEGER NOT NULL DEFAULT 1, updated TEXT NOT NULL, nextAt TEXT,
+      fault TEXT NOT NULL DEFAULT '', archived INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE INDEX workflows_due ON workflows(nextAt) WHERE nextAt IS NOT NULL;
+    CREATE TABLE workflow_runs(
+      id INTEGER PRIMARY KEY, flow INTEGER NOT NULL REFERENCES workflows,
+      version INTEGER NOT NULL, actor INTEGER NOT NULL REFERENCES people, dispatcher INTEGER NOT NULL REFERENCES people,
+      label TEXT NOT NULL, note TEXT NOT NULL, at TEXT NOT NULL, slot TEXT, request TEXT,
+      snapshot TEXT NOT NULL, initial INTEGER NOT NULL, revision INTEGER NOT NULL DEFAULT 1,
+      fault TEXT NOT NULL DEFAULT '', stopped INTEGER NOT NULL DEFAULT 0,
+      UNIQUE(flow,slot), UNIQUE(actor,request)
+    );
+    CREATE TABLE workflow_steps(
+      run INTEGER NOT NULL REFERENCES workflow_runs, node INTEGER NOT NULL,
+      task INTEGER NOT NULL UNIQUE REFERENCES tasks, PRIMARY KEY(run,node)
+    );
+    PRAGMA user_version=6;
   `));
 }
 
