@@ -23,7 +23,7 @@ function renderSources(sources=[]){
 }
 function changeTable(values){
   const fields={title:'任务名称',brief:'目标',owner:'负责人',reviewer:'验收人',helpers:'协作者',due:'截止时间',priority:'优先级',
-    deliverable:'交付物',criteria:'验收清单',materials:'输入',limits:'约束',target:'通知',date:'日期',minutes:'新增用时',
+    requirements:requirementsLabel,deliverable:'交付物',criteria:'验收清单',materials:'输入',limits:'约束',target:'通知',date:'日期',minutes:'新增用时',
     day:'计划日',needed:'需要时间',proposed:'延期至',checked:'已核对',inputs:'前序任务'};
   return Object.entries(fields).map(([k,label])=>{
     const val=values?.[k];

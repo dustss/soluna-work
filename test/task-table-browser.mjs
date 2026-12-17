@@ -42,6 +42,14 @@ test('PC 管理员在全部任务中连续操作，员工和窄屏沿用原列�
   const row=id=>loc('tr[data-task="'+id+'"]');
   const action=(id,name)=>row(id).getByRole('button',{name,exact:true}).click();
   const waitClose=()=>dialog.waitFor({state:'hidden'});
+  async function checkNewForm(){
+    assert.equal(await dialog.getByLabel('交付物与验收标准').count(),1);
+    assert.equal(await dialog.getByLabel('指定验收人').count(),1);
+    assert.equal(await dialog.locator('input[type=datetime-local]').count(),1);
+    assert.equal(await dialog.locator('input[type=datetime-local]').getAttribute('name'),'due');
+    assert.equal(await dialog.locator('[name=deliverable],[name=criteria],[name=mode],[name=reviewDue],[name=grant]').count(),0);
+    assert.doesNotMatch(await dialog.textContent(),/验收方式|约定验收时间|最晚通过验收/);
+  }
   const submit=async()=>{await click('dialog .footer .primary');await waitClose()};
   const getState=async()=>page.evaluate(async()=>await (await fetch('/api/state?history=all')).json());
   const api=async body=>page.evaluate(async data=>{
@@ -81,13 +89,35 @@ test('PC 管理员在全部任务中连续操作，员工和窄屏沿用原列�
     await loc('form[data-action=create]').waitFor();
     await loc('dialog [name=title]').fill('核对海外样品出库清单');
     await loc('dialog [name=brief]').fill('确认每种颜色的可发数量');
-    await loc('dialog [name=deliverable]').fill('出库清单');
-    await loc('dialog [name=criteria]').fill('数量和型号一致');
+    await checkNewForm();
+    const requirements='出库清单\n数量和型号一致';
+    await loc('dialog [name=requirements]').fill(requirements);
+    const reviewer=loc('dialog [name=reviewer]');
+    assert.equal(await reviewer.locator('[value="2"]').count(),0);
     await loc('dialog [name=owner]').selectOption('1');
+    assert.equal(await reviewer.inputValue(),'2');
+    assert.equal(await reviewer.locator('[value="1"]').count(),0);
+    await reviewer.selectOption('3');
+    await loc('dialog [name=owner]').selectOption('4');
+    assert.equal(await reviewer.inputValue(),'3');
+    await loc('dialog [name=owner]').selectOption('3');
+    assert.equal(await reviewer.inputValue(),'2');
+    await loc('dialog [name=owner]').selectOption('1');
+    await reviewer.selectOption('4');
     await screen('tasks-create');
     await loc('dialog [name=files]').setInputFiles({name:'check.txt',mimeType:'text/plain',buffer:Buffer.from('example')});
     await submit();
     await row(11).waitFor();
+    const created=(await getState()).tasks.find(t=>t.id===11);
+    assert.equal(created.deliverable,requirements);
+    assert.equal(created.criteria,requirements);
+    assert.equal(created.reviewer,4);
+    assert.equal(created.reviewDue,null);
+    await action(11,'查看');
+    await dialog.getByRole('heading',{name:'交付物与验收标准'}).waitFor();
+    assert.equal(await dialog.locator('.bodytext').filter({hasText:'数量和型号一致'}).count(),1);
+    await page.keyboard.press('Escape');
+    await waitClose();
     const file=(await getState()).files.find(f=>f.filename==='check.txt');
     const download=()=>page.evaluate(async id=>(await fetch('/files/'+id)).status,file.id);
     assert.equal(await download(),200);
@@ -95,6 +125,8 @@ test('PC 管理员在全部任务中连续操作，员工和窄屏沿用原列�
     await click('#taskTabs [data-id=todo]');
     await search.fill('出库清单');
     await action(11,'编辑');
+    assert.equal(await loc('dialog [name=requirements]').inputValue(),requirements);
+    assert.equal(await reviewer.inputValue(),'4');
     assert.equal(await loc('dialog [name=title]').inputValue(),'核对海外样品出库清单');
     await loc('dialog [name=title]').fill('核对本周出库清单');
     await loc('dialog [name=priority]').selectOption('1');
@@ -160,6 +192,28 @@ test('PC 管理员在全部任务中连续操作，员工和窄屏沿用原列�
     assert.equal(await loc('.taskTable,[data-a=trash]').count(),0);
     assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
     await screen('tasks-phone');
+    await click('header [data-a=create]');
+    await loc('#manualDraft').click();
+    await checkNewForm();
+    assert(await dialog.evaluate(el=>el.scrollWidth<=el.clientWidth));
+    assert(await reviewer.evaluate(el=>el.getBoundingClientRect().bottom<=document.querySelector('dialog .footer').getBoundingClientRect().top));
+    await screen('tasks-create-phone');
+    await page.keyboard.press('Escape');
+    await waitClose();
+    // Render a previously generated proposal without contacting a model.
+    await page.evaluate(()=>newTask(null,null,{id:1,revision:1,turns:[{
+      input:{text:'明天交付清单',answers:[]},proposal:{questions:[],items:[{
+        title:'盘点库存',brief:'给销售核对',owner:1,reviewer:2,priority:2,due:'2099-01-01T12:00',
+        deliverable:'提交库存表',criteria:'提交库存表\n列明差额',warnings:[],inputs:[],helpers:[]
+      }]}
+    }]}));
+    await checkNewForm();
+    assert.equal(await dialog.getByLabel('交付物与验收标准').inputValue(),'提交库存表\n列明差额');
+    await dialog.getByLabel('交付物与验收标准').fill('新版库存表');
+    await dialog.locator('.draftCard > summary').click();
+    await dialog.locator('.digestOutput').filter({hasText:'新版库存表'}).waitFor();
+    await page.keyboard.press('Escape');
+    await waitClose();
     // Simulate more than the recent-history limit without bypassing the UI for any edit.
     const store=openStore(dir,true);
     try{

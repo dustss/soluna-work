@@ -9,6 +9,7 @@ const labels={title:'标题',brief:'任务目标',deliverable:'交付物',criter
   priority:'优先级',reviewer:'验收人',mode:'确认方式',risk:'影响',fileRequired:'必须交附件',reviewDue:'验收期限',goals:'关联目标',helpers:'协作者'};
 const modes={publisher:'发布人亲审',assigned:'指定确认',self:'获授权自验',unconfirmed:'需重新指定'};
 function changes(old,next,person,keys=Object.keys(labels)){
+  const combined=old.deliverable===old.criteria&&next.deliverable===next.criteria;
   const display=(k,v)=>{
     if(k==='reviewer')return person(v);
     if(k==='helpers')return v.map(person).join('、')||'无';
@@ -18,8 +19,10 @@ function changes(old,next,person,keys=Object.keys(labels)){
     return String(v??'')||'无';
   };
   return keys.flatMap(k=>{
+    if(combined&&k==='deliverable')return [];
     const a=display(k,old[k]),b=display(k,next[k]);
-    return a===b?[]:[labels[k]+'从「'+a+'」改为「'+b+'」'];
+    const label=combined&&k==='criteria'?'交付物与验收标准':labels[k];
+    return a===b?[]:[label+'从「'+a+'」改为「'+b+'」'];
   });
 }
 
@@ -86,7 +89,10 @@ export function publish(s,me,p,who,attach){
   const owner=who(p.owner).id;
   requireThat(admin||owner===uid,'员工可以给自己追加任务，指派他人请联系主管');
   const helpers=ids(p.helpers??[]).map(i=>who(i).id).filter(i=>i!==owner);
-  const mode=p.mode??t?.mode??(uid===Number(p.reviewer)?'publisher':'assigned');
+  const combined=p.requirements!==undefined;
+  // Changing the named reviewer must also supersede a previous publisher review.
+  const previousMode=combined&&Number(p.reviewer)!==t?.reviewer?undefined:t?.mode;
+  const mode=p.mode??previousMode??(creator===Number(p.reviewer)?'publisher':'assigned');
   const reviewer=who(mode==='publisher'?creator:mode==='self'?owner:p.reviewer).id;
   const risk=p.risk??t?.risk??'normal';
   check(['publisher','assigned','self'].includes(mode)&&['low','normal','high'].includes(risk),'请指定任务影响与验收方式');
@@ -102,13 +108,15 @@ export function publish(s,me,p,who,attach){
   if(!edit)check(due>stamp().slice(0,16),'请设置将来的截止时间');
   const reviewDue=mode==='self'?null:p.reviewDue?dateValue(p.reviewDue):p.reviewDue===undefined?t?.reviewDue??null:null;
   check(!reviewDue||reviewDue>=due,'验收时间应在提交期限之后');
-  const criteria=criteriaList(str(p,'criteria',1500)).join('\n');
-  const list=criteriaList(criteria);
+  const list=criteriaList(str(p,combined?'requirements':'criteria',1500));
   check(list.length>0&&list.length<=30&&new Set(list).size===list.length,'请填写 1 至 30 条不重复的验收标准，每行一条');
+  // Both legacy readers and submission snapshots use the same normalized text.
+  const criteria=list.join('\n');
+  const deliverable=combined?criteria:str(p,'deliverable',1500);
   const data={owner,reviewer,helpers,mode,risk,grantedBy:mode==='self'?uid:null,
     fileRequired:p.fileRequired===undefined?!!t?.fileRequired:!!p.fileRequired,
     goals,parents:parents.map(q=>q.id),due,reviewDue,priority:+p.priority,
-    title:str(p,'title',120),brief:str(p,'brief'),deliverable:str(p,'deliverable',1500),criteria};
+    title:str(p,'title',120),brief:str(p,'brief'),deliverable,criteria};
   for(const k of ['context','scope','materials','limits'])data[k]=str(p,k,2000,false);
   check([1,2,3].includes(data.priority),'优先级无效');
   if(!edit){

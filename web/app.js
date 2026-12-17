@@ -147,7 +147,7 @@ function eventForm(a,id){
   const minutes=['progress','output'].includes(a)?input('本次新增投入分钟数 · 仅供参考','minutes','','number',false,'选填'):'';
   const extra=a==='help'?input('最晚何时需要（可选）','needed','','datetime-local',false):a==='resolve'&&r.kind==='extension'&&t.reviewDue&&r.proposed>t.reviewDue?
     input('同步调整验收期限','reviewDue',r.proposed,'datetime-local'):'';
-  const proof=['accept','return'].includes(a)?'<div class="goodbox"><b>版本 #'+src.id+' · '+nameOf(src.actor)+'</b><p>'+pretty(src.body)+'</p>'+files(src)+'</div><b>验收标准</b><p class="bodytext">'+pretty(t.criteria)+'</p>':'';
+  const proof=['accept','return'].includes(a)?'<div class="goodbox"><b>版本 #'+src.id+' · '+nameOf(src.actor)+'</b><p>'+pretty(src.body)+'</p>'+files(src)+'</div><b>'+(t.deliverable===t.criteria?requirementsLabel:'验收标准')+'</b><p class="bodytext">'+pretty(t.criteria)+'</p>':'';
   form(a,labels[a],proof+before+text+dest+extra+minutes+(['progress','output','comment','help','material','question','decision'].includes(a)?uploads():''),{source:id,request:id},a==='accept'?'通过验收':a==='output'?'确认提交':'确认')
 }
 const pop=(name,body)=>show(`<div class="dialogtop"><h2>${esc(name)}</h2><div class="grow"></div>${ico('关闭','close','X')}</div><div class="inside">${body}</div>`);
@@ -311,7 +311,7 @@ document.addEventListener('submit',async e=>{
   if(a==='edit'||a==='create'||a==='meetingPublish'){
     p.helpers=fd.getAll('helpers').map(Number);
     p.goals=fd.getAll('goals').map(Number);
-    p.grant=fd.has('grant');
+    if(f.elements.grant)p.grant=fd.has('grant');
     p.fileRequired=!!p.fileRequired;
   }
   saving=true;e.submitter?.setAttribute('disabled','');err.textContent='';

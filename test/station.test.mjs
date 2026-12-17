@@ -28,6 +28,47 @@ function fixture(t){
   return {s,user,view,go,task,spec,create,submit,out,accept};
 }
 
+test('新建任务只需合并的交付要求、指定验收人和提交截止时间，改派后按新验收人确认',t=>{
+  const {go,task,spec,submit,view,out}=fixture(t);
+  const {title,brief,priority,owner,due}=spec;
+  const form={title,brief,priority,owner,due,reviewer:2,requirements:'  提交清单  \n\n 按型号汇总  '};
+  for(const invalid of [{requirements:''},{requirements:'  '},{reviewer:owner},{reviewer:undefined},{due:''}])
+    assert.throws(()=>go(2,'create',{...form,...invalid}));
+  const id=go(2,'create',form).task;
+  const first=task(id);
+  assert.equal(first.criteria,'提交清单\n按型号汇总');
+  assert.equal(first.deliverable,first.criteria);
+  assert.equal(first.mode,'publisher');
+  assert.equal(first.due,due);
+  assert.equal(first.reviewDue,null);
+  const edited={...form,task:id,version:first.version,reviewer:3,requirements:'出库清单，按型号列明数量'};
+  assert.throws(()=>go(4,'edit',edited),/只有发布人/);
+  go(2,'edit',edited);
+  assert.equal(task(id).reviewer,3);
+  assert.equal(task(id).mode,'assigned');
+  assert.equal(task(id).reviewDue,null);
+  const log=view(1).events.find(e=>e.task===id&&e.kind==='edit');
+  assert.equal(log.body.split(edited.requirements).length,2);
+  submit(id);
+  const snapshot=view(3).submissions[0];
+  assert.equal(snapshot.deliverable,edited.requirements);
+  assert.deepEqual(snapshot.criteria,[edited.requirements]);
+  const approval={task:id,source:out(id).id};
+  assert.throws(()=>go(2,'accept',approval));
+  go(3,'accept',approval);
+  assert.equal(task(id).status,'done');
+});
+
+test('旧任务分开记录的交付物、验收清单和验收期限在普通编辑后保留',t=>{
+  const {spec,create,go,task}=fixture(t);
+  const reviewDue=today(2)+'T17:00';
+  const id=create({reviewDue});
+  go(2,'edit',{...spec,task:id,version:1,title:'更新标题'});
+  assert.equal(task(id).criteria,spec.criteria);
+  assert.equal(task(id).deliverable,spec.deliverable);
+  assert.equal(task(id).reviewDue,reviewDue);
+});
+
 test('本人验收必须有发布人明确授权、低风险、上级和完整清单，换人后原授权失效',t=>{
   const {go,task,spec,create,submit,view}=fixture(t);
   const parent=create(),self={parent,mode:'self',risk:'low',grant:true};

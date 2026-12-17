@@ -16,7 +16,10 @@ function newTask(parent=null,goal=null,saved=null,prefill=''){
   let dialogue=saved?{id:saved.id,revision:saved.revision,request:crypto.randomUUID()}:null;
   const turns=saved?.turns.slice()||[];
   function restore(r){
-    drafts=r.items.map(x=>({...x,goals:[...seedGoals],parents:parent?[parent]:[],risk:'normal'}));
+    drafts=r.items.map(x=>{
+      const lines=[x.deliverable,x.criteria].join('\n').split('\n').map(s=>s.trim()).filter(Boolean);
+      return {...x,requirements:[...new Set(lines)].join('\n'),goals:[...seedGoals],parents:parent?[parent]:[],risk:'normal'};
+    });
     questions=r.questions;
   }
   function original(){
@@ -151,18 +154,16 @@ function newTask(parent=null,goal=null,saved=null,prefill=''){
       (S.goals.length?'<b>关联目标</b>'+choices('goals',S.goals.map(g=>[g.id,g.name]),d.goals):'')+
       '<b>协作者</b>'+choices('helpers',S.people.filter(p=>p.active).map(p=>[p.id,fullName(p)]),d.helpers)+
       area('输入资料','materials',d.materials,false)+area('资源与约束','limits',d.limits,false)+
-      choices('fileRequired',[[1,'验收时必须有成果附件']],d.fileRequired?[1]:[])+
-      input('最晚通过验收 · 北京时间','reviewDue',d.reviewDue||'','datetime-local',false);
+      choices('fileRequired',[[1,'验收时必须有成果附件']],d.fileRequired?[1]:[]);
     return `<details class="draftCard" data-idx="${i}" ${drafts.length===1?'open':''}>
       <summary><span class="draftNumber">${i+1}</span><div class="cardDigest"></div>${ic('ChevronRight')}</summary>
       <div class="cardEdit">
       ${d.warnings.length?'<div class="warning">'+d.warnings.map(esc).join('<br>')+'</div>':''}
       ${input('任务名称','title',d.title)}
-      <div class="pair">${sel('负责人','owner',memberOptions(d.owner,true))}${sel('验收人','reviewer',memberOptions(d.reviewer))}</div>
+      <div class="pair">${sel('负责人','owner',memberOptions(d.owner,true))}${sel('指定验收人','reviewer',memberOptions(d.reviewer))}</div>
       ${input('提交截止时间 · 北京时间','due',d.due,'datetime-local')}
       ${area('工作目标','brief',d.brief)}
-      ${area('交付物','deliverable',d.deliverable)}
-      ${area('验收标准 · 每行一项','criteria',d.criteria)}
+      ${requirementsField(d.requirements)}
       ${i?'<div class="inputChoice"><b>交付前需要采用哪些成果？</b>'+
         choices('inputs',drafts.slice(0,i).map((v,k)=>[k+1,(k+1)+'. '+v.title]),d.inputs)+'</div>':''}
       ${disclosure('更多设置 · 协作者、目标、输入与资源',more)}
@@ -202,13 +203,13 @@ function newTask(parent=null,goal=null,saved=null,prefill=''){
         if(checkbox.disabled)checkbox.checked=false;
       }
       const d=readCard(card);
-      const missing=!d.owner||!d.reviewer||!d.title||!d.due||!d.brief||!d.deliverable||!d.criteria;
+      const missing=!d.owner||!d.reviewer||!d.title||!d.due||!d.brief||!d.requirements;
       const warning=missing?'待补充':d.due<=S.now.slice(0,16)?'请核对时间':'';
       const depend=d.inputs.map(n=>'需要第 '+n+' 项成果').join('、');
       const details=[d.priority===1?'紧急':'',...d.helpers.map(nameOf).map(n=>n+' 协作'),depend].filter(Boolean);
       card.querySelector('.cardDigest').innerHTML=`<b>${esc(d.title||'未命名任务')}${warning?'<em>'+warning+'</em>':''}</b>
         <span>${d.owner?nameOf(d.owner):'待指定'}负责 · ${d.due?when(d.due)+' 前':'时间待定'} · ${d.reviewer?nameOf(d.reviewer)+'验收':'验收人待定'}</span>
-        <span class="digestOutput">交付　${esc(d.deliverable||'待补充')}</span>
+        <span class="digestOutput">交付　${esc(d.requirements||'待补充')}</span>
         ${details.length?'<small>'+details.join(' · ')+'</small>':''}`;
       for(const node of cards.slice(i+1)){
         const box=node.querySelector('input[name=inputs][value="'+(i+1)+'"]');
@@ -234,14 +235,14 @@ function newTask(parent=null,goal=null,saved=null,prefill=''){
   async function publishBatch(f){
     const cards=[...f.querySelectorAll('.draftCard')],items=cards.map(readCard);
     for(const [i,d] of items.entries()){
-      const invalid=['title','owner','reviewer','due','brief','deliverable','criteria'].find(k=>!d[k]);
-      const error=invalid||d.due<=S.now.slice(0,16)&&'due'||d.reviewDue&&d.reviewDue<d.due&&'reviewDue';
+      const invalid=['title','owner','reviewer','due','brief','requirements'].find(k=>!d[k]);
+      const error=invalid||d.due<=S.now.slice(0,16)&&'due';
       if(error){
         const field=cards[i].querySelector('[name='+error+']');
         cards[i].open=true;
         field.closest('details').open=true;
         field.focus();
-        field.setCustomValidity(invalid?'请补充这一项':error==='due'?'请设置将来的截止时间':'验收不能早于交付');
+        field.setCustomValidity(invalid?'请补充这一项':'请设置将来的截止时间');
         field.reportValidity();field.setCustomValidity('');
         return;
       }

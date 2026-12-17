@@ -231,7 +231,7 @@ function journalRow(e,t){
   const snapshot=S.submissions.find(r=>r.event===e.id);
   return `<div class="event">${avatar(e.actor)}<div class="grow"><b>${nameOf(e.actor)}</b> ${labels[e.kind]} <small>${when(e.at)} ${e.minutes?e.minutes+' 分钟':''}</small>
     ${e.target&&['thanks','recognize','comment'].includes(e.kind)?'<p>给 '+nameOf(e.target)+'</p>':''}<p>${pretty(e.body)}</p>${files(e)}
-    ${snapshot?`<details class="snapshot"><summary>当次交付依据</summary><p>${esc(snapshot.deliverable)} · ${nameOf(snapshot.reviewer)} 验收<br>${snapshot.criteria.map(esc).join('<br>')}</p>
+    ${snapshot?`<details class="snapshot"><summary>当次交付依据</summary><p>${nameOf(snapshot.reviewer)} 验收<br>${snapshot.deliverable===snapshot.criteria.join('\n')?'':esc(snapshot.deliverable)+'<br>'}${snapshot.criteria.map(esc).join('<br>')}</p>
     ${snapshot.sources.map(id=>eventOf(id)?btn('查看输入 #'+id,'task',eventOf(id).task,'tiny'):'<small>输入 #'+esc(id)+' 暂不可用</small>').join('')}</details>`:''}
     <div class="wrap">${thanks?btn('感谢','thanks',e.id,'tiny','Heart'):''}${recognize?btn(e.kind==='question'?'采纳问题':'认可协作','recognize',e.id,'tiny'):''}</div></div></div>`;
 }
@@ -239,6 +239,7 @@ function detail(id){
   const t=task(id);if(!t)return notify(S.more?'请先加载更早的记录':'任务不存在或已删除');
   cur=t.id;
   const events=S.events.filter(e=>e.task===cur),owner=t.owner===me.id,editable=taskTableActive()||!t.pendingReviewer&&open(t)&&(me.manager||owner&&t.creator===me.id);
+  const combined=t.deliverable===t.criteria;
   const out=events.find(e=>e.kind==='output'),mode={publisher:'发布人亲审',assigned:'指定确认',self:'获授权自验',unconfirmed:'需重新指定验收人'}[t.mode];
   const acceptedAt=events.find(e=>e.kind==='accept'),reviewLate=t.reviewDue&&(acceptedAt?.at||S.now).slice(0,16)>t.reviewDue;
   const inputEvent=events.find(e=>e.kind==='input');
@@ -264,8 +265,8 @@ function detail(id){
     <div class="wrap tools">${actions}</div>
     ${msg.length?'<p class="warning">'+msg.map(esc).join(' · ')+'</p>':''}
     <h3>任务目标</h3><p class="bodytext">${pretty(t.brief)}</p>
-    <h3>交付物${t.fileRequired?' · 必须附文件':''}</h3><p class="bodytext">${pretty(t.deliverable)}</p>
-    <h3>验收标准</h3>${t.criteria.split('\n').map(i=>'<div class="criterion">'+ic(acceptedAt?'CircleCheck':'Circle')+esc(i)+'</div>').join('')}
+    <h3>${combined?requirementsLabel:'交付物'}${t.fileRequired?' · 必须附文件':''}</h3><p class="bodytext">${pretty(t.deliverable)}</p>
+    ${combined?'':'<h3>验收标准</h3>'+t.criteria.split('\n').map(i=>'<div class="criterion">'+ic(acceptedAt?'CircleCheck':'Circle')+esc(i)+'</div>').join('')}
     ${optional.map(([label,val])=>'<h3>'+label+'</h3><p class="bodytext">'+pretty(val)+'</p>').join('')}${inputEvent?files(inputEvent):''}
     <div class="between sectionTitle"><h3>采用的成果 · ${uses.length}</h3>${owner&&open(t)?btn('引用成果','chooseInput',id,'ghost','Link'):''}</div>
     ${uses.map(a=>{const e=eventOf(a.output);return `<div class="goodbox">${btn(task(e.task).title,'task',e.task,'tiny','ArrowUpRight')}<p>${pretty(e.body)}</p>${files(e)}<small>${nameOf(e.actor)} · 版本 #${e.id} · ${esc(a.note)}</small></div>`}).join('')}

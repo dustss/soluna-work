@@ -207,7 +207,7 @@ export function applyProposal(s,me,p,files=[],demo=false){
   if(kind==='daily')requireThat(c.updated.slice(0,10)===today(),'日期已变化，请重新整理今日回顾',409);
   const result=act(s,me,p,files,demo);
   const targets=action==='plan'?[]:result.tasks||[target].filter(Boolean);
-  const keys=['title','brief','deliverable','criteria','owner','reviewer','priority','due','reviewDue','risk','mode',
+  const keys=['title','brief','requirements','deliverable','criteria','owner','reviewer','priority','due','reviewDue','risk','mode',
     'goals','parents','helpers','inputs','materials','limits','scope','context','fileRequired'];
   const select=(record,names)=>Object.fromEntries(names.filter(k=>Object.hasOwn(record,k)).map(k=>[k,record[k]]));
   const values=action==='publishDrafts'?{items:p.items.map(t=>select(t,keys))}:

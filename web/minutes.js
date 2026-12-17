@@ -105,7 +105,7 @@ function publishMinutes(list){
     f.querySelector('[type=file]').closest('label').remove();
   }
   el.due.value='';
-  fields.insertAdjacentHTML('beforeend','<label class="check"><input type="checkbox" required>已核实公开内容、负责人、期限与验收方式</label>');
+  fields.insertAdjacentHTML('beforeend','<label class="check"><input type="checkbox" required>已核实公开内容、负责人、提交截止时间与验收人</label>');
 }
 function meetingClick(a,id){
   if(!me.manager)return;

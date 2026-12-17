@@ -59,6 +59,19 @@ test('会议事项原话和虚构追问按轮保存，可接续三轮，确认�
   write(2,{...spec,action:'edit',task:result.task,version:1,owner:5,helpers:[]});
   assert.throws(()=>raw(1,last));assert.throws(()=>raw(3,last));assert.equal(raw(5,last).id,detail.id);
 });
+test('草稿确认只提交合并后的交付要求并保留确认原文',async t=>{
+  const {ask,model,publish,s,person,raw}=fixture(t);
+  const r=await ask(2,{text:'林晓负责盘点，明天下午三点前交表，我验收。'},{tasks:[model]});
+  const {deliverable,criteria,...item}=r.items[0];
+  const requirements=[deliverable,criteria].join('\n');
+  assert.throws(()=>publish(r,[{...item,requirements:''}]),/交付物与验收标准/);
+  const {task}=publish(r,[{...item,requirements}]);
+  const row=state(s,person(2),true).tasks.find(t=>t.id===task);
+  assert.equal(row.deliverable,requirements);
+  assert.equal(row.criteria,requirements);
+  assert.equal(row.reviewDue,null);
+  assert.equal(raw(2,r).confirmed.values.items[0].requirements,requirements);
+});
 test('批量发布整体回滚，关联上游，防止重发和越权指派',async t=>{
   const {ask,model,publish,write,s}=fixture(t);
   const r=await ask(2,{text:meetings[0].text},{tasks:[{...model,owner:'周宁'},{...model,inputs:[1]}]});

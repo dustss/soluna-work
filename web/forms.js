@@ -4,27 +4,36 @@ function choices(key,rows,chosen=[]){
   return '<div class="wrap">'+rows.map(([id,title])=>`<label class="check"><input name="${key}" type="checkbox" value="${id}" ${chosen.includes(id)?'checked':''}>${esc(title)}</label>`).join('')+'</div>';
 }
 const priorityOptions=priority=>['紧急','常规','较低'].map((n,i)=>option(i+1,n,priority||2)).join('');
+const requirementsLabel='交付物与验收标准';
+const requirementsField=value=>area(requirementsLabel,'requirements',value,true,
+  '例如　提交一份库存清单，按型号列明现货、预留量和缺口，并注明盘点日期。');
 function compose(t=null,parent=null,goal=null,wide=false){
   const owner=t?.owner??me.id,creator=t?.creator??me.id;
   const goals=t?.goals??(parent?task(parent).goals:goal?[goal]:[]);
   const parents=t?.parents??(parent?[parent]:[]);
   const canGrant=me.manager&&me.id===creator&&parents.length&&parents.every(id=>task(id)?.creator===me.id);
+  // Keep separate historical terms and explicit subtask authorizations editable.
+  const combined=!t||t.deliverable===t.criteria;
+  const reviewOptions=canGrant||t&&(!combined||t.reviewDue||t.mode==='self'||t.mode==='unconfirmed');
   const modes=[['assigned','指定同事确认'],['publisher','发布人亲审'],...(canGrant||t?.mode==='self'?[['self','授权低风险子任务自验']]:[])];
   const reviewer=t?.reviewer??S.people.find(p=>p.active&&p.manager&&p.id!==owner)?.id;
+  const reviewerField=sel('指定验收人','reviewer',peopleOptions(reviewer));
+  const reviewFields=reviewOptions?`<div class="pair">
+    ${sel('验收方式','mode',modes.map(([id,n])=>option(id,n,t?.mode)).join(''))}
+    ${reviewerField}<p id="reviewHint"></p></div>
+    <div id="grantBox">${tick('grant','我已确认影响范围，并授权该负责人按以上清单逐项自验')}</div>`:reviewerField;
   const due=t?.due??(parent&&task(parent).due>S.now?task(parent).due:tomorrow()+'T18:00');
   const fields=`${wide?'<div class="taskFields">':''}${parents.length?'<p>上级任务　'+parents.map(id=>esc(task(id).title)).join('、')+'</p>':''}
     ${input('任务名称','title',t?.title,'text',true,'例如　核算本周样品可发数量')}
     ${input('任务目标','brief',t?.brief,'text',true,'解决什么问题，结果交给谁使用？')}
-    ${input('交付物','deliverable',t?.deliverable,'text',true,'交付一份清单、解决一个问题或完成一次交接')}
-    ${area('验收标准 · 每行一项','criteria',t?.criteria,true,'例如　可发、预留和缺口分别列明\n标注核算时间及数据来源')}
+    ${combined?requirementsField(t?.criteria):
+      area('交付物','deliverable',t.deliverable)+area('验收标准 · 每行一项','criteria',t.criteria)}
     ${wide?'</div><div class="taskFields">':''}
     <div class="pair">${sel('负责人','owner',peopleOptions(owner,me.manager?S.people:[me]))}
     ${t?'<label>提交截止时间<span class="fixedDue">'+when(t.due)+' · 改期需申请延期</span></label>':input('提交截止时间 · 北京时间','due',due,'datetime-local')}</div>
+    ${reviewFields}
     <div class="pair">${sel('优先级','priority',priorityOptions(t?.priority))}
     ${sel('任务影响','risk',[['normal','常规'],['low','低风险'],['high','高风险']].map(([id,n])=>option(id,n,t?.risk)).join(''))}</div>
-    <div class="pair">${sel('验收方式','mode',modes.map(([id,n])=>option(id,n,t?.mode)).join(''))}
-    ${sel('指定验收人','reviewer',peopleOptions(reviewer))}<p id="reviewHint"></p></div>
-    <div id="grantBox">${tick('grant','我已确认影响范围，并授权该负责人按以上清单逐项自验')}</div>
     ${choices('fileRequired',[[1,'完成时必须提交附件']],t?.fileRequired?[1]:[])}
     ${wide?'</div>':''}
     ${disclosure('关联目标与协作者',`${S.goals.length?'<b>支持的目标</b>'+choices('goals',S.goals.map(g=>[g.id,g.name]),goals):''}
@@ -32,14 +41,33 @@ function compose(t=null,parent=null,goal=null,wide=false){
     ${disclosure('背景、范围、输入与资源',area('任务背景','context',t?.context,false)+area('包含和不包含的事项','scope',t?.scope,false)+
       area('输入资料与依赖','materials',t?.materials,false,'已有材料、参考链接、需要谁提供什么')+
       area('资源与约束','limits',t?.limits,false,'人手、时间、预算、设备或使用权限')+(t?'<p>补充附件请在任务详情中选择“提供材料”。</p>':uploads()))}
-    ${disclosure('单独约定验收时间',input('最晚通过验收 · 北京时间','reviewDue',t?.reviewDue||'','datetime-local',false),!!t?.reviewDue)}`;
+    ${t?.reviewDue?disclosure('单独约定验收时间',input('最晚通过验收 · 北京时间','reviewDue',t.reviewDue,'datetime-local',false),true):''}`;
   form(t?'edit':'create',t?'调整任务':parent?'拆分子任务':'新建任务',fields,{parent,version:t?.version},t?'保存变更':'发布任务');
   dialog.classList.add('compose');
   const f=dialog.querySelector('form'),el=f.elements;
   const locked=t&&t.creator!==me.id&&t.mode!=='unconfirmed';
   if(locked){
-    for(const k of ['mode','reviewer','criteria','deliverable','risk','fileRequired','reviewDue'])el[k].disabled=true;
+    for(const k of ['mode','reviewer','requirements','criteria','deliverable','risk','fileRequired','reviewDue'])if(el[k])el[k].disabled=true;
     f.meta={...f.meta,mode:t.mode,reviewer:t.reviewer,criteria:t.criteria,deliverable:t.deliverable,risk:t.risk,fileRequired:t.fileRequired,reviewDue:t.reviewDue};
+  }
+  if(!reviewOptions){
+    if(locked){
+      el.reviewer.closest('label').insertAdjacentHTML('afterend','<p>验收约定仅发布人可改</p>');
+      return;
+    }
+    el.reviewer.required=true;
+    let chosen=t?.reviewer;
+    el.reviewer.onchange=()=>{chosen=+el.reviewer.value};
+    const updateReviewer=()=>{
+      const own=+el.owner.value,options=S.people.filter(p=>p.active&&p.id!==own);
+      if(!options.some(p=>p.id===chosen))chosen=null;
+      const fallback=own!==creator?creator:options.find(p=>p.manager)?.id;
+      const placeholder=options.length?'请选择验收人':'暂无其他可选验收人';
+      el.reviewer.innerHTML=option('',placeholder)+peopleOptions(chosen??fallback,options);
+    };
+    el.owner.onchange=updateReviewer;
+    updateReviewer();
+    return;
   }
   function sync(e){
     const own=+el.owner.value;
@@ -62,8 +90,10 @@ function compose(t=null,parent=null,goal=null,wide=false){
     el.grant.required=self;
     if(self&&e?.target===el.mode)el.risk.value='low';
     if(e?.target===el.owner||e?.target===el.mode)el.grant.checked=false;
-    el.reviewDue.closest('details').hidden=self;
-    el.reviewDue.disabled=self||!!locked;
+    if(el.reviewDue){
+      el.reviewDue.closest('details').hidden=self;
+      el.reviewDue.disabled=self||!!locked;
+    }
   }
   f.addEventListener('change',sync);sync();
 }
