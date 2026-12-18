@@ -281,5 +281,5 @@ export function createSuite(s,config,{fetcher=fetch,background=true,appKeys,chec
     return {token:appKeys.token,encodingAESKey:appKeys.encodingAESKey,receiver:active.tenant,agent:active.agent};
   }
   return {config,record,drain,application:appKeys?application:undefined,
-    ...createLogin(s,{scope,mode,corpId,site,grant,identify,members:config.members,checkMembers,firstLink,stage,primary,directory})};
+    ...createLogin(s,{scope,mode,corpId,site,grant,identify,members:config.members,checkMembers,firstLink,stage,primary,directory,crypt})};
 }

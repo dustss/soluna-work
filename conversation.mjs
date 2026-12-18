@@ -272,9 +272,10 @@ export async function converse(s,me,p,current,signal,ask=queryModel,search=webSe
         {previousFile:JSON.stringify(r.artifact).slice(0,3500)}:{})}:{})
   }));
   const last=past.at(-1)?.proposal;
+  const eligible=me.direct?' AND id IN (SELECT person FROM wx_current_members WHERE status=1)':'';
   const previousName=id=>{
     if(!id)return '';
-    const person=s.get('SELECT name,nickname FROM people WHERE active=1 AND id=?',id);
+    const person=s.get('SELECT name,nickname FROM people WHERE active=1 AND id=?'+eligible,id);
     const words=history.flatMap(h=>[h.text,...h.answers.map(a=>a.answer)]).join('\n');
     return [person?.name,person?.nickname].find(n=>n&&words.includes(n))||(id===me.id&&/我|本人/.test(words)?'我':'');
   };
@@ -296,7 +297,7 @@ export async function converse(s,me,p,current,signal,ask=queryModel,search=webSe
     plan=await office({s,me,model,route,input:payload,signal,ask,allowHarness:ask===queryModel});
   }else{
     const result=await ask(model,payload,signal);
-    const people=s.all('SELECT id,name,nickname,active,manager FROM people WHERE active=1');
+    const people=s.all('SELECT id,name,nickname,active,manager FROM people WHERE active=1'+eligible);
     // A short answer to a missing field must not silently remove the other assignments.
     if(kind==='create'&&prior&&Array.isArray(previous)&&result?.tasks?.length===previous.length){
       for(const [i,row] of result.tasks.entries()){

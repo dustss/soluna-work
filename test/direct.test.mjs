@@ -366,14 +366,14 @@ test('Revoked session while directory is read is rejected without partial writes
   assert.equal(count(s,'wx_sync'),0);
   assert.equal(count(s,'people'),3);
 });
-async function serve(t,s){
+async function serve(t,s,opts=two()){
   const probe=createServer();probe.listen(0,'127.0.0.1');await once(probe,'listening');
   const port=probe.address().port;probe.close();await once(probe,'close');
-  const env={SITE_ORIGIN:site,PORT:port,WORK_DIR:s.dir,PATH:process.env.PATH,
+  const env={SITE_ORIGIN:site,PORT:port,WORK_DIR:s.dir,PATH:process.env.PATH,DIRECT_MOCK:JSON.stringify(opts),
     STATION_WECOM_CONFIG_FILE:join(s.dir,'fixture.json'),STATION_LOGIN_MODE:'wecom',STATION_ADMIN_PERSON_ID:'1'};
   writeFileSync(env.STATION_WECOM_CONFIG_FILE,JSON.stringify(config));
   const child=spawn(process.execPath,['--disable-warning=ExperimentalWarning','--input-type=module','-e',
-    "import {directory} from './test/direct-fixture.mjs';globalThis.fetch=directory({agent:{allow_userinfos:{user:[{userid:'owner'},{userid:'new'}]}}});await import('./server.mjs')",
+    "import {directory} from './test/direct-fixture.mjs';globalThis.fetch=directory(JSON.parse(process.env.DIRECT_MOCK));await import('./server.mjs')",
     '--','server.mjs'],{env,cwd:join(import.meta.dirname,'..')});
   t.after(async()=>{if(child.exitCode===null){child.kill();await once(child,'exit')}});
   await Promise.race([once(child.stdout,'data'),once(child,'exit').then(()=>{throw Error('startup failed')})]);
@@ -413,10 +413,14 @@ test('Production-style startup and HTTP policy block legacy, ordinary, password 
   for(const action of ['bindWx','member','password','reset','wxManager','disable','editAccount']){
     assert.equal((await http('/api/account',{action},owner)).code,403);
   }
+  for(const cookie of [peer,owner]){
+    assert.equal((await http('/api/action',{action:'profile',nickname:'禁止修改'},cookie)).code,403);
+  }
   const sync={action:'syncDirectory',confirmed:true};
   assert.equal((await http('/api/account',sync,peer)).code,403);
   assert.equal((await http('/api/account',sync,owner)).data.added,0);
   assert.equal((await http('/api/view',{employee:true},owner)).code,200);
+  assert.equal((await http('/api/action',{action:'profile',intro:'禁止修改'},owner)).code,403);
   assert.equal((await http('/api/account',sync,owner)).code,403);
   assert.equal((await http('/api/view',{employee:false},owner)).code,200);
   const role={action:'directRole',manager:true,person:4,confirmed:true,revision:0};
@@ -527,4 +531,212 @@ test('Original employee view, separate management checkpoint and live session mu
   assert.throws(()=>guard(management,new DatabaseSync(':memory:')));
   guard(management);
   assert.equal(s.get("SELECT phase FROM wx_cutover").phase,'armed');
+});
+function company(){
+  const rights=['user_name','department_name','position','avatar','email','mobile','extattr','external_profile','qrcode']
+    .map(k=>'contact:sensitive:'+k).concat(['corp_arch:base:base','corp_arch:member:direct_leader']);
+  const owner={userid:'owner',status:1,name:'陈川',department:[1],position:'经理',mobile:'13800000001',main_department:1};
+  const staff={userid:'new',status:1,name:'周宁',alias:'Nina',department:[8,3],main_department:3,order:[2,7],
+    is_leader_in_dept:[1,0],direct_leader:['owner'],position:'渠道专员',email:'staff@example.invalid',mobile:'13800000002',
+    hide_mobile:1,extattr:{attrs:[{name:'测试',value:'保密属性'}]},external_profile:{external_attr:[]},qr_code:'private-code'};
+  const locked={userid:'locked',status:2,name:'吴洋',department:[3],main_department:3};
+  const inactive={userid:'inactive',status:4,name:'李苏',department:[8],main_department:8};
+  return {rights,agent:{...scopeFor('owner'),allow_partys:{partyid:[1]}},
+    nodes:[{id:1,parentid:0,name:'示例公司',order:1},{id:3,parentid:1,name:'销售',name_en:'Sales',order:12},
+      {id:8,parentid:3,name:'渠道',order:9,department_leader:['new']}],
+    byId:{owner,new:staff,locked,inactive},lists:{1:[owner],3:[staff,locked],8:[staff,inactive]}};
+}
+async function fullRoster(t){
+  const fixture=await setup(t);
+  await fixture.go();
+  const opts=company(),w=fixture.build('direct',opts);
+  fixture.session(w,1,'trusted','owner');
+  const sync=()=>w.identity.synchronize('trusted');
+  const view=(id=1)=>w.identity.view(fixture.person(id),id===1?'trusted':'');
+  return {...fixture,opts,w,sync,view};
+}
+test('全员同步保留主部门、原顺序和负责人，分开名册、权限和本人联系方式',async t=>{
+  const {opts,s,w,view,sync,person}=await fullRoster(t);
+  const data=await readDirectory(async(path,query={})=>{
+    const url=new URL('/cgi-bin/'+path,'https://qyapi.weixin.qq.com');url.search=new URLSearchParams(query);
+    return (await directory(opts)(url,{redirect:'error'})).json();
+  },{agent:'42',tenant:config.corpId});
+  assert(data.full);
+  const record=data.rows.find(u=>u.uid==='new').record;
+  assert.deepEqual(record.extattr,opts.byId.new.extattr);
+  assert.deepEqual(record.external_profile,opts.byId.new.external_profile);
+  assert.equal(record.qr_code,'private-code');
+  assert(!('errcode' in record));
+  const r=await sync();
+  assert.deepEqual([r.full,r.total,r.added,r.active,r.suspended,r.departments,r.skipped],[true,4,3,2,2,3,0]);
+  assert.equal(count(s,'wx_member_profiles'),4);
+  assert.equal(count(s,'wx_department_profiles'),3);
+  const owner=view(),staff=owner.directory.find(u=>u.alias==='Nina'),id=staff.id;
+  assert.deepEqual(staff.department,[8,3]);assert.equal(staff.main_department,3);
+  assert.deepEqual(staff.order,[2,7]);assert.deepEqual(staff.is_leader_in_dept,[1,0]);
+  assert.deepEqual(staff.direct_leader,[1]);
+  assert.equal(owner.departments.find(d=>d.id===3).name_en,'Sales');
+  assert.deepEqual(owner.departments.find(d=>d.id===8).department_leader,[id]);
+  assert.equal(owner.departments.find(d=>d.id===8).parentid,3);
+  assert.equal(person(id).manager,0);
+  assert.equal(owner.accounts.length,4);
+  assert.deepEqual(owner.myContact,{mobile:'13800000001'});
+  assert.deepEqual(view(id).myContact,{mobile:'13800000002',email:'staff@example.invalid'});
+  assert(!view(id).accounts);
+  assert(!/13800000002|staff@example|private-code|保密属性|userid|external_profile/.test(JSON.stringify(owner)));
+  assert(!/原资料|旧昵称|1380000000|保密属性|staff@example/.test(JSON.stringify(state(s,person(id),false))));
+  assert(!Buffer.from(s.get('SELECT data FROM wx_member_profiles WHERE person=?',id).data).toString().includes('13800000002'));
+  assert.throws(()=>s.tx(()=>act(s,person(id),{action:'profile',nickname:'冒充'})),/企业微信/);
+  for(const uid of ['locked','inactive']){
+    await assert.rejects(resolve(w,w.begin('Chrome'),uid));
+    const other=owner.directory.find(u=>u.status===opts.byId[uid].status);
+    assert.equal(state(s,person(1),false).people.find(p=>p.id===other.id).active,0);
+    assert.throws(()=>s.tx(()=>act(s,person(1),{task:1,action:'comment',target:other.id,body:'验证'})));
+  }
+  assert.equal((await sync()).added,0);
+  assert.equal(count(s,'people'),6);
+  opts.byId.new.name='周宁宁';opts.byId.new.position='内勤';opts.byId.new.mobile='';
+  opts.byId.new.department=[3];opts.byId.new.order=[7];opts.byId.new.is_leader_in_dept=[0];
+  opts.lists[8]=[opts.byId.inactive];opts.nodes[1].name='市场部';
+  await sync();
+  assert.equal(s.get('SELECT name FROM people WHERE id=?',id).name,'周宁宁');
+  assert.equal(s.get('SELECT team FROM people WHERE id=?',id).team,'市场部');
+  assert.equal(view(id).myContact.mobile,undefined);
+  assert.equal(view(id).directory.find(u=>u.id===id).position,'内勤');
+  opts.rights=[];await sync();
+  assert.deepEqual(view(id).myContact,{});
+  assert.equal(view().directory.find(u=>u.id===id).position,undefined);
+  assert.deepEqual(view().directory.find(u=>u.id===id).direct_leader,[]);
+  assert.equal(s.get('SELECT name FROM people WHERE id=?',id).name,'企微成员 #'+id);
+  assert.equal((await resolve(w,w.begin('Chrome'),'new')).id,id);
+  assert(!JSON.stringify(view(id)).includes('staff@example'));
+});
+test('完整名册移除不再存在的成员、已停用及旧的待核实名单，不改历史任务或继承管理员权限',async t=>{
+  const {s,w,view,sync,opts,session,person}=await fullRoster(t);
+  await sync();
+  const {id}=await resolve(w,w.begin('Chrome'),'new');
+  s.tx(()=>w.identity.manage(person(1),'trusted',{action:'directRole',confirmed:true,person:id,manager:true,revision:0}));
+  session(w,id,'old','new');
+  s.run('UPDATE tasks SET reviewer=? WHERE id=1',id);
+  const before=s.get('SELECT * FROM tasks WHERE id=1');
+  const pending=view().directory.find(r=>r.status===4).id;
+  s.run('UPDATE wx_directory SET status=0 WHERE person=?',pending);
+  s.run('UPDATE people SET active=1 WHERE id=?',pending);
+  opts.lists[3]=[];opts.lists[8]=[];opts.nodes.pop();
+  const r=await sync();
+  assert.deepEqual([r.total,r.archived,r.unverified,r.suspended],[1,3,0,0]);
+  assert.equal(view().accounts.length,1);assert.equal(view().directory.length,1);
+  assert.equal(count(s,'wx_current_members'),1);
+  assert.equal(count(s,'wx_member_profiles'),1);
+  assert.equal(count(s,'wx_department_profiles'),2);
+  assert.equal(s.get('SELECT count(*) n FROM people WHERE active=1').n,1);
+  assert.equal(s.get("SELECT expires FROM sessions WHERE digest='old'").expires,0);
+  assert(!w.permits({member:member('new'),scope},id));
+  assert.equal(person(id).manager,0);
+  assert.equal(state(s,person(1),false).people.find(p=>p.id===id).name,'历史成员 #'+id);
+  assert(state(s,person(1),false).tasks[0].pendingReviewer);
+  assert.deepEqual(s.get('SELECT * FROM tasks WHERE id=1'),before);
+  const audit=count(s,'account_history');
+  assert.equal((await sync()).archived,0);assert.equal(count(s,'account_history'),audit);
+  Object.assign(opts,company());
+  await assert.rejects(resolve(w,w.begin('Chrome'),'new'));
+  const fresh=await sync();
+  assert.equal(fresh.added,3);assert.equal(fresh.total,4);
+  const returning=(await resolve(w,w.begin('Chrome'),'new')).id;
+  assert.notEqual(returning,id);assert.equal(person(returning).manager,0);
+  assert.deepEqual(s.get('SELECT * FROM tasks WHERE id=1'),before);
+  assert(!s.get('PRAGMA foreign_key_check'));
+});
+test('部门漏读、ID 对不上、上级异常、状态矛盾或授权变化时整批回滚',async t=>{
+  const {s,opts,sync,view}=await fullRoster(t);
+  await sync();
+  const snapshot=()=>JSON.stringify([view(),...['people','sessions','wx_directory','wx_member_profiles','wx_department_profiles','wx_sync']
+    .map(table=>s.all('SELECT * FROM '+table))]);
+  const before=snapshot();
+  for(const mutate of [
+    o=>o.idLists={...o.lists,3:[o.byId.locked]},
+    o=>o.idLists={...o.lists,8:[o.byId.inactive,o.byId.inactive]},
+    o=>o.departmentIds=o.nodes.slice(0,2),
+    o=>o.nodes[1].parentid=8,
+    o=>o.nodes[2].parentid=999,
+    o=>o.byId.new.order=[1],
+    o=>o.byId.new={...o.byId.new,status:5},
+    o=>o.byId.new={...o.byId.new,department:[3,8]},
+    o=>o.hook=()=>{o.agent.allow_partys.partyid=[3]},
+    o=>o.hook=()=>{o.rights=[]},
+    o=>o.lists[1]=[],
+    o=>o.byId.owner.status=2
+  ]){
+    delete opts.idLists;delete opts.departmentIds;delete opts.hook;
+    Object.assign(opts,company());mutate(opts);
+    await assert.rejects(sync());
+    assert.equal(snapshot(),before);
+  }
+  Object.assign(opts,company());
+  s.db.exec("CREATE TRIGGER abort_profile BEFORE INSERT ON wx_member_profiles BEGIN SELECT RAISE(ABORT,'test abort'); END");
+  await assert.rejects(sync());assert.equal(snapshot(),before);
+});
+if(process.env.STATION_TEST_PLAYWRIGHT)test('企微通讯录桌面与手机展示相同部门与人数，资料只读、支持搜索和部门筛选',async t=>{
+  const {s,sync,opts}=await fullRoster(t);
+  await sync();
+  const {port}=await serve(t,s,opts);
+  const {chromium}=createRequire(import.meta.url)(process.env.STATION_TEST_PLAYWRIGHT);
+  const browser=await chromium.launch({headless:true,executablePath:process.env.STATION_TEST_BROWSER});
+  try{
+    for(const mobile of [false,true]){
+      const ctx=await browser.newContext({offline:true,serviceWorkers:'block',
+        viewport:{width:mobile?390:1350,height:850},userAgent:mobile?'Mobile wxwork':'Chrome'});
+      const page=await ctx.newPage();page.setDefaultTimeout(7500);
+      const errors=[];
+      page.on('pageerror',err=>errors.push(err.message));
+      await ctx.route('**/*',async route=>{
+        const req=route.request(),url=new URL(req.url());
+        if(url.origin===site)return route.fulfill(await localResponse(port,req,url));
+        if(!['open.weixin.qq.com','login.work.weixin.qq.com'].includes(url.hostname)){
+          errors.push('unexpected request');return route.abort();
+        }
+        const back=new URL('/auth/callback',site);
+        back.searchParams.set('state',url.searchParams.get('state'));
+        back.searchParams.set('code',mobile?'new':'owner');
+        return route.fulfill({contentType:'text/html',body:'<script>location.replace('+JSON.stringify(back.href)+')</script>'});
+      });
+      const image=async name=>{
+        assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);
+        if(process.env.DIRECT_SCREENS)await page.screenshot({path:join(process.env.DIRECT_SCREENS,name+'.png')});
+      };
+      await page.goto(site,{waitUntil:'commit'});
+      if(!mobile)await page.locator('[data-a=wecomLogin]').click();
+      await page.locator('[data-a=profile]:visible').first().waitFor();
+      if(mobile)await page.locator('[data-a=menu]').click();
+      await page.locator(mobile?'[data-a=nav][data-id=team]':'[data-a=nav][data-id=accounts]').click();
+      await page.locator('#wxLookup').waitFor();
+      assert.equal(await page.locator('.wxRow').count(),4);
+      assert.equal(await page.locator('[data-a=syncDirectory]').count(),mobile?0:1);
+      await image(mobile?'mobile-team':'desktop-roster');
+      if(mobile){
+        for(const width of [320,360,390,430]){
+          await page.setViewportSize({width,height:844});
+          await image('team-'+width);
+        }
+        await page.locator('#wxDepartment').selectOption('3');
+      }else{
+        await page.locator('[data-dept="3"]').click();
+      }
+      assert.equal(await page.locator('.wxRow').count(),3);
+      await page.locator('#wxLookup').fill('nina');
+      assert.equal(await page.locator('.wxRow').count(),1);
+      await page.locator('.wxMember').click();
+      const dialog=page.locator('dialog');
+      await dialog.getByText('企业微信资料').waitFor();
+      const body=await dialog.innerText();
+      assert.match(body,/销售/);assert.match(body,/渠道专员/);assert.match(body,/陈川/);
+      assert.equal(body.includes('staff@example.invalid'),mobile);
+      assert(!/编辑资料|尚未填写|还没填写|保密属性|private-code|13800000001/.test(body));
+      assert.equal(await dialog.locator('input,textarea,[data-a=editBio]').count(),0);
+      await image(mobile?'mobile-profile':'desktop-profile');
+      await dialog.locator('[data-a=close]').click();
+      assert.deepEqual(errors,[]);
+      await ctx.close();
+    }
+  }finally{await browser.close()}
 });

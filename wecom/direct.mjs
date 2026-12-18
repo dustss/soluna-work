@@ -1,4 +1,5 @@
 import {applyRoster,setupRoster,enroll} from './roster.mjs';
+import {profiles,setupProfiles} from './profiles.mjs';
 import {createHash} from 'node:crypto';
 import {stamp} from '../db.mjs';
 import {requireThat} from '../checks.mjs';
@@ -22,7 +23,7 @@ export function setupProof(s){
 
 // A dormant installation must not grant privileges to the first person to log in.
 // Both stages require the existing, configured, bound administrator.
-export function directIdentity(s,{stage,primary,scope,grant,directory,memberId}){
+export function directIdentity(s,{stage,primary,scope,grant,directory,memberId,crypt}){
   must(['prepare','direct'].includes(stage)&&Number.isSafeInteger(primary)&&primary>0);
   const direct=stage==='direct';
   const realm=g=>g?.tenant&&g.agent?hash(JSON.stringify([scope,g.tenant,g.agent])):null;
@@ -64,7 +65,7 @@ export function directIdentity(s,{stage,primary,scope,grant,directory,memberId})
   }
   function activate(){
     const p=pin(s),g=grant();
-    if(p?.phase==='live'){must(liveOwner(g,p));return}
+    if(p?.phase==='live'){must(liveOwner(g,p));setupProfiles(s);return}
     must(p&&pending(p.sid));
     must(!s.get('SELECT 1 FROM wx_binding WHERE realm<>?',p.realm));
     must(!s.get("SELECT 1 FROM sqlite_master WHERE name='wx_before_direct'"));
@@ -100,12 +101,17 @@ export function directIdentity(s,{stage,primary,scope,grant,directory,memberId})
     const b=find(realm(g),member);
     if(b?.active===1&&s.get('SELECT status FROM wx_directory WHERE person=?',b.person)?.status===1)return b.person;
   }
-  function signIn(member,g,profile){
-    return s.tx(()=>{
+  let loginGeneration=0,syncGeneration=0;
+  const cache=g=>profiles(s,crypt,realm(g));
+  function signIn(member,g,profile,epoch){
+    const result=s.tx(()=>{
+      must(epoch===syncGeneration);
       const current=grant();
       must(direct&&liveOwner(current)&&realm(g)===realm(current)&&current.at===g.at&&member===memberId(profile.uid));
-      return enroll(s,realm(g),member,profile,true);
+      return enroll(s,realm(g),member,profile,cache(g));
     });
+    loginGeneration++;
+    return result;
   }
   let syncing=false;
   async function synchronize(sid,initial=false){
@@ -115,8 +121,10 @@ export function directIdentity(s,{stage,primary,scope,grant,directory,memberId})
     else requireThat(liveOwner(g)&&ownerSession(sid,g));
     syncing=true;
     try{
+      const epoch=loginGeneration;
       const data=await directory(g);
-      return s.tx(()=>{
+      const summary=s.tx(()=>{
+        requireThat(epoch===loginGeneration,'同步期间有成员登录，请重新同步。',409);
         const now=grant();
         must(now?.at===g.at&&realm(now)===realm(g));
         if(initial){
@@ -125,10 +133,12 @@ export function directIdentity(s,{stage,primary,scope,grant,directory,memberId})
           must(pin(s).phase==='armed'&&pending(p.sid));
           activate();
         }else requireThat(liveOwner(now)&&ownerSession(sid,now));
-        const result=applyRoster(s,{realm:realm(g),memberId,primary,owner:p.member},data);
+        const result=applyRoster(s,{realm:realm(g),memberId,primary,owner:p.member,cache:cache(now)},data);
         must(liveOwner(now)&&!s.get('PRAGMA foreign_key_check'));
         return result;
       });
+      syncGeneration++;
+      return summary;
     }finally{syncing=false}
   }
   function view(me,sid){
@@ -137,16 +147,14 @@ export function directIdentity(s,{stage,primary,scope,grant,directory,memberId})
       return {preparing:true,...(me.manager?{applications:[],accounts:[]}:{}),
         canPrepareDirect,prepared:canPrepareDirect&&pending(sid)};
     }
-    const data={direct:true};
+    const data={direct:true,...cache(grant()).view(me)};
     if(!me.manager)return data;
     const people=s.all(`SELECT p.id,coalesce(v.revision,0) revision,d.signed,d.status FROM people p
-      JOIN wx_directory d ON d.person=p.id
-      JOIN wx_binding b ON b.person=p.id LEFT JOIN wx_role_revision v ON v.person=p.id
-      WHERE b.realm=? AND p.active=1 ORDER BY p.id`,realm(grant()));
+      JOIN wx_current_members d ON d.person=p.id LEFT JOIN wx_role_revision v ON v.person=p.id
+      WHERE d.realm=? ORDER BY p.id`,realm(grant()));
     const last=s.get('SELECT at,result FROM wx_sync ORDER BY id DESC LIMIT 1');
     const counts=s.get('SELECT count(*) archived FROM wx_directory WHERE status=5');
     return {...data,...counts,lastSync:last&&{at:last.at,...JSON.parse(last.result)},
-      departments:s.all('SELECT id,parent,name FROM wx_departments ORDER BY id'),
       applications:[],accounts:people.map(p=>({...p,primary:p.id===primary})),
       canAssign:me.id===primary&&!!ownerSession(sid,grant())};
   }
@@ -165,7 +173,7 @@ export function directIdentity(s,{stage,primary,scope,grant,directory,memberId})
     audit(p.person,p.manager?'指定企微管理员':'撤销企微管理员');
     return {};
   }
-  return {direct,prepare,confirm,view,manage,lookup,signIn,synchronize,armed,ready:g=>!direct||liveOwner(g)};
+  return {direct,epoch:()=>syncGeneration,prepare,confirm,view,manage,lookup,signIn,synchronize,armed,ready:g=>!direct||liveOwner(g)};
 }
 
 // Offline only. Keep all post-cutover work and bindings, disable new accounts,

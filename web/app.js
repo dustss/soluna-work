@@ -60,6 +60,7 @@ async function refresh(quiet=false){
     close();page='home';tab=mode='all';person=null;search='';historyAll=false;resetMinutes();resetBoard();
   }
   // Leave the keyboard and IME alone while a member is writing on the dashboard.
+  if(quiet&&document.activeElement?.id==='wxLookup')return;
   if(quiet&&homeSession&&document.activeElement?.matches('#homeTalk textarea:focus'))return;
   const previousId=S?.events[0]?.id||0;
   const recent=quiet&&S?.me===r.me?r.events.filter(e=>e.id>previousId&&e.actor!==r.me&&e.target===r.me&&
@@ -143,6 +144,7 @@ function goals(){
   }).join('')||empty('等待主管设定经营目标','Target')}${more()}</div>`
 }
 function team(){
+  if(S.direct)return wecomBook.page();
   return title('团队成员','按专长、兴趣与协作习惯认识同事。',me.manager&&!S.direct&&!S.preparing?btn('添加成员','member','','primary','UserRoundPlus'):'')+`<div class="people">${S.people.filter(p=>p.active).map(p=>`<button class="card bio" data-a="profile" data-id="${p.id}">${avatar(p.id)}<h2>${nameOf(p.id)}</h2><p>${p.nickname?esc(p.name)+' · ':''}${esc(p.team)} · ${p.manager?'管理员':'成员'}</p><div>${tags(p.skills)}</div><p>${esc(p.intro||'尚未填写个人说明')}</p></button>`).join('')}</div>`;
 }
 const tags=v=>v.split(/[,，、\n]/).filter(Boolean).map(q=>`<span class="tag doing">${esc(q)}</span> `).join('');
@@ -175,6 +177,7 @@ function eventForm(a,id){
 }
 const pop=(name,body)=>show(`<div class="dialogtop"><h2>${esc(name)}</h2><div class="grow"></div>${ico('关闭','close','X')}</div><div class="inside">${body}</div>`);
 function profile(id){
+  if(S.direct)return wecomBook.detail(id);
   const p=personOf(id);
   pop('个人说明书',`<div class="bio">${avatar(id)}<h2>${esc(p.name)}</h2>${p.nickname?`<div class="greeting">欢迎同事称呼我为 <b>${esc(p.nickname)}</b></div>`:''}<p>${esc(p.team)} · ${p.manager?'管理员':'成员'} ${S.direct?' · 站内编号 #'+p.id:acct(id)?' · '+esc(acct(id).login):''}</p></div>
   <h3>关于我</h3><p>${esc(p.intro||'还没填写')}</p><h3>专长与技能</h3><div>${tags(p.skills)||'—'}</div><h3>协作习惯</h3><p>${esc(p.habits||'—')}</p><h3>兴趣爱好</h3><p>${esc(p.interests||'—')}</p><div class="wrap foot">${btn('查看任务','filter',id,'outline')+(
@@ -209,7 +212,7 @@ async function act(a,id){
       if(button){button.disabled=true;button.textContent='同步中…'}
       try{
         const r=await request('account',{action:'syncDirectory',confirmed:true});
-        if(r){await refresh();notify(`同步完成，新增 ${r.added} 人，归档 ${r.archived} 人，待核实 ${r.unverified} 人，跳过 ${r.skipped} 人`)}
+        if(r){await refresh();notify(`同步完成，新增 ${r.added} 人，移除 ${r.archived} 人，${r.full?'全员':'可见范围'}共 ${r.total} 人`)}
       }finally{saving=false;if(button){button.disabled=false;button.textContent='同步企微成员'}}
       return;
     }
@@ -301,7 +304,7 @@ async function act(a,id){
     case 'goal':return form('goal','新增经营目标',input('目标名称','name')+area('预期客户价值与衡量方式','metric'));
     case 'focus':await request('action',{action:a,task:+id,on:!S.focus.includes(+id)});return refresh();
     case 'password':return form(a,'修改密码',input('原密码','current','','password')+passwordFields());
-    case 'editBio':return form('profile','编辑个人说明书',input('欢迎同事称呼我为','nickname',me.nickname,'text',false,'例如 小林、Alice，留空则显示姓名')+area('个人介绍','intro',me.intro,false)+input('擅长的事 · 用顿号分隔','skills',me.skills,'text',false)+area('偏好的协作方式','habits',me.habits,false)+input('兴趣爱好','interests',me.interests,'text',false));
+    case 'editBio':if(S.direct)return;return form('profile','编辑个人说明书',input('欢迎同事称呼我为','nickname',me.nickname,'text',false,'例如 小林、Alice，留空则显示姓名')+area('个人介绍','intro',me.intro,false)+input('擅长的事 · 用顿号分隔','skills',me.skills,'text',false)+area('偏好的协作方式','habits',me.habits,false)+input('兴趣爱好','interests',me.interests,'text',false));
     case 'inbox':pop('工作消息',alerts().map(item).join('')||empty('暂时没有消息'));await request('action',{action:'read'});return refresh();
     case 'accept':case 'return':return eventForm(a,+id);
     default:return;

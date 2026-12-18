@@ -34,9 +34,10 @@ export function state(s,me,demo,history=false){
   let people=s.all('SELECT '+memberFields+' FROM people ORDER BY id');
   if(me.direct){
     // Keep stable historic references without exposing the old personnel list.
-    const holds=new Set(s.all('SELECT person FROM wx_directory WHERE status=0').map(r=>r.person));
-    people=people.map(p=>holds.has(p.id)?{...p,active:0,unverified:true}:p);
-    const referenced=new Set(holds);
+    const roster=new Map(s.all('SELECT person,status FROM wx_current_members').map(r=>[r.person,r.status]));
+    people=people.map(p=>({id:p.id,name:p.name,team:p.team,manager:p.manager,nickname:'',
+      active:roster.get(p.id)===1?p.active:0}));
+    const referenced=new Set();
     for(const t of [...tasks,...trash]){
       for(const person of [t.creator,t.owner,t.reviewer,t.grantedBy,...t.helpers])referenced.add(person);
     }
@@ -47,7 +48,7 @@ export function state(s,me,demo,history=false){
     for(const {id} of s.all(`SELECT actor id FROM events UNION SELECT target FROM events
          UNION SELECT owner FROM goals UNION SELECT applicant FROM requests UNION SELECT provider FROM support
          UNION SELECT actor FROM adoptions`))referenced.add(id);
-    people=people.filter(p=>p.active||referenced.has(p.id)).map(p=>p.active||p.unverified?p:
+    people=people.filter(p=>roster.has(p.id)||referenced.has(p.id)).map(p=>roster.has(p.id)?p:
       {id:p.id,active:0,manager:0,name:'历史成员 #'+p.id,nickname:'',team:'待交接',skills:'',intro:'',interests:'',habits:''});
   }
   return {me:id,demo,now:stamp(),tasks,more:tasks.length<s.get('SELECT count(*) n FROM live_tasks').n,
@@ -86,6 +87,7 @@ export function act(s,me,p,files=[],demo=false,uploads=[]){
     run('INSERT OR REPLACE INTO reads VALUES(?,?)',uid,get('SELECT coalesce(max(id),0) n FROM events').n);return {};
   }
   if(kind==='profile'){
+    requireThat(!me.direct,'成员资料由企业微信同步，无需在此编辑。');
     const nickname=str(p,'nickname',24,false);
     check(!/[\p{Cc}\p{Cf}]/u.test(nickname),'请使用可显示的称呼');
     run('UPDATE people SET nickname=?,skills=?,intro=?,interests=?,habits=? WHERE id=?',nickname,...['skills','intro','interests','habits'].map(k=>str(p,k,300,false)),uid);return {};

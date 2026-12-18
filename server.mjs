@@ -87,7 +87,7 @@ if(wx?.links&&(!Number.isSafeInteger(adminId)||adminId<1||!s.get(`SELECT 1 FROM 
 const staff=staffImports(s,!!wx?.links);
 setInterval(staff.purge,60000).unref();
 const hasWecomSessions=!!s.get("SELECT 1 FROM sqlite_master WHERE type='table' AND name='wx_session'");
-const types={'/staff.js':'text/javascript','/staff.css':'text/css','/':'text/html','/station.js':'text/javascript','/minutes.js':'text/javascript','/forms.js':'text/javascript',
+const types={'/directory.js':'text/javascript','/staff.js':'text/javascript','/staff.css':'text/css','/':'text/html','/station.js':'text/javascript','/minutes.js':'text/javascript','/forms.js':'text/javascript',
   '/deadlines.js':'text/javascript','/task-table.js':'text/javascript','/task-table.css':'text/css',
   '/gantt.js':'text/javascript','/gantt.css':'text/css',
   '/workflows.js':'text/javascript','/flow-canvas.js':'text/javascript','/workflows.css':'text/css',

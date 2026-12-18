@@ -43,7 +43,7 @@ function stationShell(views){
       ${S.demo?btn('本机演示','demoRoles','','localTag'):''}<div class="grow"></div>
       ${toggle}${taskTableActive()?taskSearchBox():'<button type="button" class="quickSearch" aria-label="搜索任务和成果" data-a="search">'+ic('Search')+'<span>搜索任务、成果</span><kbd>/</kbd></button>'}
       <div class="notice">${ico('工作消息','inbox','Bell')}${unread?'<i></i>':''}</div>
-      <button type="button" aria-label="个人说明书" class="mepic" data-a="profile" data-id="${me.id}">${avatar(me.id)}</button></header>
+      <button type="button" aria-label="${S.direct?'企业微信资料':'个人说明书'}" class="mepic" data-a="profile" data-id="${me.id}">${avatar(me.id)}</button></header>
       <main class="body">${views[page]()}</main></div></div>`;
 }
 function eventOf(id){return S.events.find(e=>e.id===id)}

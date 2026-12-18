@@ -86,21 +86,7 @@ function directAccounts(){
     return title('切换前核对',detail)+
       (S.canPrepareDirect?btn('核对本人企微身份','prepareDirect','','primary','ShieldCheck'):'');
   }
-  const members=S.accounts.map(a=>{
-    const p=personOf(a.id),role=a.primary?'主管理员':p.manager?'管理员':'成员';
-    const action=S.canAssign&&!a.primary&&a.signed&&a.status===1?btn(p.manager?'取消管理员':'设为管理员','directRole',p.id,'outline'):'';
-    return `<div class="accountRow">${avatar(p.id)}<div class="accountWho"><b>${esc(p.name)}${me.id===p.id?'（我）':''}</b>
-      <small>站内编号 #${p.id} · ${role} · ${a.status===0?'范围待核实':a.signed?'已登录':'未登录'}</small>
-      <small>${esc(p.team||'未返回部门')}</small></div><div class="accountTools">${action}</div></div>`;
-  });
-  const sync=S.canAssign?btn('同步企微成员','syncDirectory','','primary','Users'):'';
-  const last=S.lastSync;
-  const report=last?`<p>最近同步 ${when(last.at)} · 可见 ${last.visible} 人 · 新增 ${last.added} 人 · 已归档 ${S.archived} 人 · 待核实 ${last.unverified} 人</p>`:'';
-  const tree=S.departments?.length?'<details class="card"><summary>企微部门 · '+S.departments.length+'</summary>'+
-    S.departments.map(d=>'<p>'+esc(d.name||'企微部门 #'+d.id)+(d.parent?' · 上级 '+esc(S.departments.find(p=>p.id===d.parent)?.name||'#'+d.parent):'')+'</p>').join('')+'</details>':'';
-  return title('企微成员',`共 ${members.length} 人。已同步的成员可在首次登录前接收任务。`,sync)+
-    '<div class="guide"><div>仅同步应用可见成员。明确退出企业的成员将归档，任务历史保留。无姓名时请通过企微核对站内编号。'+report+'</div></div>'+tree+
-    '<section class="card accountCard">'+members.join('')+'</section>';
+  return wecomBook.page(true);
 }
 function accounts(){
   if(S.direct||S.preparing)return directAccounts();

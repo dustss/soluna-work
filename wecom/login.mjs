@@ -6,7 +6,7 @@ import {directIdentity} from './direct.mjs';
 const name='__Host-soluna-wx';
 const cookie=(value,age)=>name+'='+value+'; Secure; HttpOnly; SameSite=Lax; Path=/; Max-Age='+age;
 export const clearFlow=cookie('',0);
-export function createLogin(s,{scope,mode,corpId,site,grant,identify,members,checkMembers,firstLink=false,stage,primary,directory}){
+export function createLogin(s,{scope,mode,corpId,site,grant,identify,members,checkMembers,firstLink=false,stage,primary,directory,crypt}){
   // Only explicit enterprise directory IDs can resolve to existing employees.
   const flows=new Map(),mapping=new Map(),assigned=new Set();
   const only=mode==='wecom',checking=mode==='account'&&checkMembers!==undefined;
@@ -22,7 +22,7 @@ export function createLogin(s,{scope,mode,corpId,site,grant,identify,members,che
     }
   }
   if(stage&&(!only||!firstLink||mapping.size))throw Error('Direct mode requires an unambiguous live binding');
-  const identity=stage?directIdentity(s,{stage,primary,scope,grant,directory,memberId}):null;
+  const identity=stage?directIdentity(s,{stage,primary,scope,grant,directory,memberId,crypt}):null;
   const links=only&&firstLink&&!identity?.direct?createLinks(s,{scope,grant,mapping,assigned}):undefined;
   const person=(member,g)=>identity?.direct?identity.lookup(member,g):links?links.lookup(member,g):mapping.get(member);
   const available=()=>(only||checking)&&!!grant()?.agent;
@@ -52,13 +52,14 @@ export function createLogin(s,{scope,mode,corpId,site,grant,identify,members,che
     const codes=url.searchParams.getAll('code');
     if(!flow||!available()||codes.length!==1||!codes[0]||codes[0].length>1024)return;
     const verified=!!(identity?.direct||flow.proof);
+    const epoch=identity?.epoch();
     const info=await identify(codes[0],flow.initial,verified);
     const member=memberId(verified?info.uid:info);
     const current=grant();
     if(flow.expires<=Date.now()||current?.at!==flow.initial.at||current?.agent!==flow.initial.agent||
         current?.tenant!==flow.initial.tenant)return;
     if(flow.proof)return identity.confirm(flow.proof,member,current);
-    if(identity?.direct)return identity.signIn(member,current,info);
+    if(identity?.direct)return identity.signIn(member,current,info,epoch);
     const id=person(member,current);
     if(!id)return links?.issue(member,current);
     if(!s.get('SELECT 1 FROM people WHERE id=? AND active=1',id))return;

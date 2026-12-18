@@ -13,8 +13,9 @@ export function directory(opts={}){
     }
     if(path==='get_permissions')return ok({app_permissions:opts.rights||[]});
     if(path==='simplelist'||path==='list'){
-      if(url.pathname.includes('/department/'))return ok({department:opts.nodes,department_id:opts.nodes});
-      return ok({userlist:opts.lists?.[url.searchParams.get('department_id')]});
+      if(url.pathname.includes('/department/'))return ok({department:opts.nodes,department_id:opts.departmentIds??opts.nodes});
+      const lists=path==='simplelist'?(opts.idLists??opts.lists):opts.lists;
+      return ok({userlist:lists?.[url.searchParams.get('department_id')]});
     }
     if(path==='get'){
       if(url.pathname==='/cgi-bin/agent/get')return ok({agentid:42,close:0,customized_publish_status:2,

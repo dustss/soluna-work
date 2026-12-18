@@ -30,7 +30,8 @@ function dueWindow(text,now){
 // The model cannot choose SQL, formulas, file paths or the columns in a report.
 export function taskLedger(s,me,input){
   const {text,now}=input;
-  const people=s.all("SELECT id,name,nickname FROM people WHERE active=1");
+  const people=s.all("SELECT id,name,nickname FROM people WHERE active=1"+
+    (me.direct?' AND id IN (SELECT person FROM wx_current_members WHERE status=1)':''));
   const matches=people.filter(p=>[p.name,p.nickname].some(n=>n&&n.length>1&&text.includes(n)));
   const reply=body=>({action:'answer',body,questions:[],warnings:[]});
   if(matches.length>1)return reply('有多位同事符合这个称呼。请换用唯一的姓名，或导出全公司清单后筛选。');
