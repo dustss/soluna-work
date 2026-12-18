@@ -25,9 +25,6 @@ nav button.active .ic{color:var(--green);stroke-width:2.1}
 nav em{background:#fff0d7;color:#9b6118}
 aside button:hover{background:#f3f7f2;color:var(--green)}
 .stationActions{margin-top:24px}
-.stationActions .primary{justify-content:flex-start;color:white;padding:10px 16px;min-height:44px}
-.stationActions .primary:hover{background:#0d5947;color:white}
-.stationPages{margin-top:5px}
 .railbottom{padding-top:24px}
 .profile{text-align:left;border-top:1px solid var(--line);padding:18px 6px 6px;color:var(--text);font-weight:600}
 .profile small,.profile .ic{color:var(--muted);font-weight:400}
@@ -224,22 +221,13 @@ dialog .inside h1{overflow-wrap:anywhere}
 }
 @media(max-width:880px){
  .shell{display:block}
- aside{width:225px;z-index:15;padding-bottom:calc(85px + env(safe-area-inset-bottom))}
- aside:not(.shown){display:contents}
- aside:not(.shown)>:not(.stationActions){display:none}
- .stationActions{
-   position:fixed;z-index:8;inset:auto 0 0;display:grid;grid-template-columns:1fr 1fr minmax(108px,1.35fr);
-   align-items:center;gap:6px;margin:0;padding:7px max(12px,env(safe-area-inset-right)) calc(7px + env(safe-area-inset-bottom)) max(12px,env(safe-area-inset-left));
-   border-top:1px solid var(--line);background:white;box-shadow:0 -4px 18px #213a2910;
- }
- .stationActions [data-a=nav]{flex-direction:column;justify-content:center;align-items:center;gap:2px;padding:4px;min-height:48px;font-size:12px;white-space:nowrap}
- .stationActions .primary{justify-content:center;padding:8px;min-height:46px;white-space:nowrap}
+ aside{z-index:15;overflow-y:auto;overscroll-behavior:contain;padding-bottom:calc(16px + env(safe-area-inset-bottom))}
  header{padding:0 13px;height:58px;gap:7px}
  header b{min-width:0;font-size:15px;overflow:hidden;text-overflow:ellipsis}
  header .icon,header .quickSearch,header .mepic{justify-content:center;flex-shrink:0;width:44px;height:44px}
  header .mepic .avatar{width:32px;height:32px}
- header .btn.localTag{display:none}
- .body{padding:16px 16px calc(88px + env(safe-area-inset-bottom))}
+ header .btn.localTag,header [data-a=create]{display:none}
+ .body{padding:16px 16px calc(16px + env(safe-area-inset-bottom))}
  .cols{grid-template-columns:minmax(0,1fr)}
  .boardTabs small{display:block}
  .homeBoard>.stack{display:contents}
@@ -273,7 +261,7 @@ dialog .inside h1{overflow-wrap:anywhere}
  .tripStats .ic{display:none}
  header{height:56px;gap:4px;padding:0 8px}
  header b{font-size:14px}
- .body{padding:12px 12px calc(84px + env(safe-area-inset-bottom))}
+ .body{padding:12px 12px calc(12px + env(safe-area-inset-bottom))}
  .hero{gap:9px;margin-bottom:12px}
  .welcome h1{font-size:19px}
  .card{border-radius:13px}
@@ -297,7 +285,6 @@ dialog .inside h1{overflow-wrap:anywhere}
  .workTitle{display:block}.workTitle b{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;white-space:normal;overflow-wrap:anywhere;font-size:14px}
  .urgentMark{font-size:10px;padding:0 4px;display:none}
  .workTitle:has(.urgentMark) b:before{content:'紧急';display:inline-block;font-size:10px;margin-right:5px;background:#fff0e9;color:#ac4b2f;padding:1px 4px;border-radius:4px;vertical-align:2px}
- .workFoot{padding:5px 8px}
  .demoRole{gap:10px;padding:14px}
  .pair{grid-template-columns:1fr}
  .inside,.fields{padding:16px}
@@ -386,8 +373,8 @@ form[data-action=deleteGoal] .warnbox{margin:0;overflow-wrap:anywhere}
   header:has(.viewSwitch){height:auto;min-height:58px;flex-wrap:wrap;padding-block:7px 10px;gap:5px 7px}
   header .viewSwitch{order:1;flex-basis:100%}
   .viewSwitch button{flex:1;min-height:36px}
-  .main .body:has(.wfPage),.main .body:has(.gantt){padding-bottom:calc(80px + env(safe-area-inset-bottom))}
-  .main .ganttCard{max-height:max(330px,calc(100dvh - 308px - env(safe-area-inset-bottom)))}
+  .main .body:has(.wfPage),.main .body:has(.gantt){padding-bottom:calc(16px + env(safe-area-inset-bottom))}
+  .main .ganttCard{max-height:max(330px,calc(100dvh - 244px - env(safe-area-inset-bottom)))}
 }
 @media(max-width:630px){
   .libraryTabs{display:flex;flex-basis:100%}

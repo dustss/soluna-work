@@ -13,8 +13,8 @@ function profileTasksButton(id){
 }
 desktopTasks.addEventListener('change',()=>{
   if(!S)return;
-  if(page==='tasks')render();
-  else placeCreateButton();
+  arranging=false;
+  if(page==='tasks'||page==='home')render();
 });
 function rememberTaskTable(){
   const list=$('.taskScroll'),field=$('#taskSearch');

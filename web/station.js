@@ -32,11 +32,10 @@ function stationShell(views){
   const link=([p,i,l,count])=>`<button type="button" data-a="nav" data-id="${p}" ${selected===p?'class="active" aria-current="page"':''}>${ic(i)}<span>${l}</span>${count?'<em>'+count+'</em>':''}</button>`;
   const viewsMenu=taskViews[page]?`<div class="viewSwitch" role="group" aria-label="任务视图">${Object.entries(taskViews).map(([id,label])=>
     `<button type="button" data-a="taskView" data-id="${id}" aria-pressed="${id===page}">${label}</button>`).join('')}</div>`:'';
-  const create=btn('新建任务','create','','primary','Plus');
+  const create=['home','tasks','workflows','gantt'].includes(page)?btn('新建任务','create','','primary','Plus'):'';
   document.title=(taskViews[page]&&page!=='tasks'?taskViews[page]:pageTitle)+' · 任务驿站';
   app.innerHTML=`<div class="shell"><aside>${logo}
-    <nav class="stationActions" aria-label="常用操作">${links.slice(0,2).map(link).join('')}</nav>
-    <nav class="stationPages" aria-label="其他页面">${links.slice(2).map(link).join('')}</nav>
+    <nav class="stationActions" aria-label="主导航">${links.map(link).join('')}</nav>
     ${S.draftEnabled?btn('工作对话','talkHub','','talkNav','MessagesSquare'):''}
     <div class="railbottom">
     <button class="profile" data-a="profile" data-id="${me.id}">${avatar(me.id)}<span>${nameOf(me.id)}<small>${S.direct?'站内 #'+me.id:esc(me.team)} · ${me.manager?'管理员':'成员'}</small></span>${ic('ChevronsUpDown')}</button></div></aside>
@@ -47,14 +46,6 @@ function stationShell(views){
       <div class="notice">${ico('工作消息','inbox','Bell')}${unread?'<i></i>':''}</div>
       <button type="button" aria-label="${S.direct?'企业微信资料':'个人说明书'}" class="mepic" data-a="profile" data-id="${me.id}">${avatar(me.id)}</button></header>
       <main class="body">${views[page]()}</main></div></div>`;
-  placeCreateButton();
-}
-function placeCreateButton(){
-  const button=$('.shell [data-a=create]');
-  if(!button)return;
-  button.hidden=desktopTasks.matches&&!['home','tasks','workflows','gantt'].includes(page);
-  if(desktopTasks.matches)$('header .notice').before(button);
-  else $('.stationActions').append(button);
 }
 function eventOf(id){return S.events.find(e=>e.id===id)}
 function finalized(e){return e?.kind==='output'&&S.events.some(a=>a.source===e.id&&a.task===e.task&&['accept','complete'].includes(a.kind))}
@@ -93,6 +84,8 @@ function board(){
       (t.due.slice(0,10)<=date()||(d?d<=date():underway.has(t.id)))?'today':'later';
     groups[bucket].push(t);
   }
+  // On mobile keep the same priority, deadline and ID order as 全部任务 (work.mjs).
+  if(!desktopTasks.matches)return groups;
   groups.today.sort((a,b)=>Number(mine(b))-Number(mine(a))||
     (planOf(a.id).position??1e6)-(planOf(b.id).position??1e6));
   groups.later.sort((a,b)=>(planOf(a.id).day||'9999').localeCompare(planOf(b.id).day||'9999'));
@@ -132,9 +125,10 @@ function personalRows(list){
 function personalPanel(groups){
   const tabs=Object.entries({today:'今日推进',later:'后续安排',checking:'待验收',done:'已完成'}).map(([k,n])=>
     `<button type="button" data-a="boardTab" data-id="${k}" class="${k===boardTab?'current':''}" aria-pressed="${k===boardTab}">${n} ${groups[k].length?'<small>'+groups[k].length+'</small>':''}</button>`).join('');
-  const sort=boardTab==='today'&&groups.today.filter(mine).length>1?`<div class="workFoot">${btn(arranging?'完成排序':'调整顺序','arrange','','ghost',arranging?'Check':'ChevronsUpDown')}</div>`:'';
+  const sort=desktopTasks.matches&&boardTab==='today'&&groups.today.filter(mine).length>1?`<div class="workFoot">${btn(arranging?'完成排序':'调整顺序','arrange','','ghost',arranging?'Check':'ChevronsUpDown')}</div>`:'';
+  const manualCreate=!desktopTasks.matches&&!S.draftEnabled?btn('新建任务','create','','primary','Plus'):'';
   return panel('我的任务',`<div class="boardTabs">${tabs}</div>${personalRows(groups[boardTab])}${boardTab==='done'?more():''}
-    ${sort}`,'','personal');
+    ${sort}`,manualCreate,'personal');
 }
 function home(){
   const review=S.tasks.filter(canReview);

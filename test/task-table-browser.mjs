@@ -271,7 +271,9 @@ test('全员共享桌面表格，管理员在全部任务中连续操作，窄�
       await route.fulfill({response,json:{...state,now:'2027-12-31T18:59:40'}});
     });
     await page.reload();
-    await click('.stationActions [data-a=create]');
+    await click('header [data-a=menu]');
+    await click('aside [data-a=nav][data-id=home]');
+    await click('#homeTalk [data-a=create]');
     await click('#manualDraft');
     assert.equal(await due.inputValue(),'2027-12-31');
     await page.clock.fastForward(21000);
@@ -287,7 +289,7 @@ test('全员共享桌面表格，管理员在全部任务中连续操作，窄�
         deliverable:'清单',criteria:'逐项核对',helpers:[],inputs:[],warnings:[]
       }]
     }}));
-    await click('.stationActions [data-a=create]');
+    await click('#homeTalk [data-a=create]');
     assert.equal(await dialog.count(),0);
     await loc('#homeTalk [name=words]').fill('复核数量');
     await click('#homeTalk .draftGo');

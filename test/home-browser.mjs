@@ -79,24 +79,45 @@ test('我的驿站从唯一入口建任务，更新进展，保留输入并隔�
     await words.waitFor();
     assert.equal(await loc('[data-a=period],.switch').count(),0);
     assert.equal(await loc('.conversationForm').count(),1);
-    assert.equal(await loc('.reviewCard,[data-a=myReport],[data-a=evening],header [data-a=create]').count(),0);
+    assert.equal(await loc('.reviewCard,[data-a=myReport],[data-a=evening]').count(),0);
     assert.equal(await page.getByRole('button',{name:/总结今天|整理今日汇报|留给明天/}).count(),0);
-    assert.equal(await loc('[data-a=create]').count(),1);
     assert(await loc('#manualDraft').isHidden());
     assert(await loc('.personal').evaluate(el=>el.getBoundingClientRect().top<document.querySelector('#homeTalk').getBoundingClientRect().top));
     assert.equal(await loc('.personal [data-a=progressTalk]').count(),4);
-    for(const w of [390,320,360,412,540,768,881,1090,1440]){
+    for(const w of [390,320,360,412,540,768,880,881,1090,1440]){
       await size(w);await screen('home-'+w);
-      assert.equal(await loc('aside [data-a=create]').count(),w<=880?1:0);
-      assert.equal(await loc('header [data-a=create]').count(),w<=880?0:1);
+      const mobile=w<=880;
+      assert.equal(await loc('aside [data-a=create]').count(),0);
+      assert.equal(await loc('.stationActions').isHidden(),mobile);
+      assert.equal(await loc('[data-a=create]:visible').count(),1);
+      assert.equal(await loc('header [data-a=create]').isVisible(),!mobile);
+      assert.equal(await loc('.personal [data-a=arrange]').count(),mobile?0:1);
+      if(mobile){
+        const tools=await chat.locator('.wordBox .between > *').evaluateAll(els=>els.map(el=>{
+          const {left,right,top,height}=el.getBoundingClientRect();
+          return {left,right,top,height,label:el.innerText.trim().split('\n')[0]};
+        }));
+        assert.deepEqual(tools.map(t=>t.label),['新建任务','更新进展','发送']);
+        assert(tools.every(t=>t.height>=44&&t.top===tools[0].top));
+        assert(tools[0].right<tools[1].left&&tools[1].right<tools[2].left);
+      }
     }
     await size(390);
     await screen('home-full',true);
-    await click('.stationActions [data-a=create]');
+    await click('header [data-a=menu]');
+    await screen('home-menu');
+    assert.equal(await loc('aside nav').evaluate(el=>getComputedStyle(el).position),'static');
+    await click('aside [data-id=tasks]');
+    await loc('.taskList').waitFor();
+    assert(await loc('aside').isHidden());
+    await click('header [data-a=menu]');
+    await click('aside [data-id=home]');
+    await click('#homeTalk [data-a=create]');
     assert.equal(await words.inputValue(),'新建任务：');
     assert(await words.evaluate(el=>el===document.activeElement));
     await words.fill('新建任务：明天我整理寄样清单，标明型号、数量，请陈川验收。');
     await click('[data-a=boardTab][data-id=later]');
+    assert.deepEqual(await loc('.workItem').evaluateAll(els=>els.map(el=>Number(el.dataset.id))),[1,5]);
     await page.evaluate(()=>refresh());
     assert.match(await words.inputValue(),/整理寄样清单/);
     await submit();
@@ -138,6 +159,11 @@ test('我的驿站从唯一入口建任务，更新进展，保留输入并隔�
     await picker.selectOption('2');
     assert.match(await target.innerText(),/灰色样品/);
     await words.fill('库存还差两箱，预计延期 1 天。');
+    await click('#homeTalk [data-a=create]');
+    assert.equal(await words.inputValue(),'新建任务：库存还差两箱，预计延期 1 天。');
+    assert(await target.isHidden());
+    await picker.selectOption('2');
+    assert.equal(await words.inputValue(),'库存还差两箱，预计延期 1 天。');
     await click('[data-a=clearTarget]');
     assert.equal(await target.isVisible(),false);
     await picker.selectOption('2');
@@ -207,6 +233,25 @@ test('我的驿站从唯一入口建任务，更新进展，保留输入并隔�
     await loc('.welcome').filter({hasText:'陈川'}).waitFor();
     assert.equal(await words.inputValue(),'');
     assert.equal(await loc('.turns').count(),0);
+    // A first-time user can create a task without an existing progress target.
+    await page.route('**/api/state?*',async route=>{
+      const response=await route.fetch();
+      await route.fulfill({response,json:{...await response.json(),tasks:[],events:[],plans:[]}});
+    });
+    await size(320);
+    await page.reload();
+    await words.waitFor();
+    assert(await picker.isHidden());
+    await screen('home-empty');
+    await click('#homeTalk [data-a=create]');
+    await words.fill('新建任务：核对下周到货数量');
+    await size(881);
+    await loc('header [data-a=create]').waitFor();
+    await size(320);
+    await chat.locator('[data-a=create]').waitFor();
+    assert.equal(await words.inputValue(),'新建任务：核对下周到货数量');
+    await click('#manualDraft');
+    assert.equal(await loc('dialog [name=brief]').inputValue(),'核对下周到货数量');
     assert.deepEqual(errors,[]);
   }catch(ex){
     if(process.env.STATION_PREVIEW_DIR)await page.screenshot({path:join(process.env.STATION_PREVIEW_DIR,'home-failure.png')});

@@ -31,6 +31,9 @@ test('首页在桌面和手机统一显示指派任务和协作任务，保留�
       const overlap=create('角色测试协作兼验收任务',3,1,[1]);
       const mentioned=create('角色测试收到协作通知的任务',3,2,[]);
       const unrelated=create('角色测试其他成员任务',3,2,[],3);
+      // Urgent collaboration must precede the user's manually arranged, lower-priority work on mobile.
+      store.run('UPDATE tasks SET priority=1 WHERE id=?',mentioned);
+      store.run('UPDATE tasks SET priority=3 WHERE id=?',own);
       const coworker=store.get('SELECT * FROM people WHERE id=3');
       const submit=id=>{
         act(store,coworker,{action:'output',task:id,version:1,body:'已核对并提交'});
@@ -88,13 +91,38 @@ test('首页在桌面和手机统一显示指派任务和协作任务，保留�
     if(process.env.STATION_PREVIEW_DIR)await page.screenshot({path:join(process.env.STATION_PREVIEW_DIR,'participation-'+width+'.png'),animations:'disabled'});
   }
 
-  await personal.locator('[data-a=arrange]').click();
+  const arrange=personal.locator('[data-a=arrange]');
+  assert.equal(await arrange.count(),0);
+  assert.equal(await personal.locator('.workFoot,.move').count(),0);
+  await personal.locator('[data-a=create]').click();
+  await page.locator('dialog form[data-action=create]').waitFor();
+  await page.keyboard.press('Escape');
+  await page.setViewportSize({width:1440,height:900});
+  await arrange.click();
   const first=await personal.locator('.workItem').first().getAttribute('data-id');
   assert.equal(await personal.locator('.move [data-id="'+ids.mentioned+'"]').count(),0);
   await personal.locator('.move [data-a=down][data-id="'+first+'"]').click();
   await page.waitForFunction(id=>document.querySelector('.personal .workItem')?.dataset.id!==id,first);
   assert.equal(await row(ids.mentioned).count(),1);
-  await personal.locator('[data-a=arrange]').click();
+  const orderedIds=list=>list.evaluateAll(els=>els.map(el=>Number(el.dataset.id)));
+  const desktopOrder=await orderedIds(personal.locator('.workItem'));
+  const priorities=await page.evaluate(()=>Object.fromEntries(S.tasks.map(t=>[t.id,t.priority])));
+  const checkMobileOrder=async list=>{
+    const levels=(await orderedIds(list)).map(id=>priorities[id]);
+    assert.deepEqual([...new Set(levels)],[1,2,3]);
+    assert.deepEqual(levels,[...levels].sort((a,b)=>a-b));
+  };
+  await page.setViewportSize({width:390,height:844});
+  await arrange.waitFor({state:'detached'});
+  assert.equal(await personal.locator('.move,.workFoot').count(),0);
+  assert(await personal.locator('[data-a=progressTalk]').first().isVisible());
+  await checkMobileOrder(personal.locator('.workItem'));
+  await page.setViewportSize({width:1440,height:900});
+  await arrange.waitFor();
+  assert.equal(await arrange.innerText(),'调整顺序');
+  assert.deepEqual(await orderedIds(personal.locator('.workItem')),desktopOrder);
+  await page.setViewportSize({width:390,height:844});
+  await arrange.waitFor({state:'detached'});
 
   await page.getByRole('button',{name:'工作消息',exact:true}).click();
   await page.locator('dialog .feedrow[data-id="'+ids.mentioned+'"]').first().waitFor();
@@ -137,11 +165,16 @@ test('首页在桌面和手机统一显示指派任务和协作任务，保留�
   assert.equal(state.tasks.find(task=>task.id===ids.overlap).status,'doing');
   assert(state.events.some(event=>event.task===ids.overlap&&event.kind==='return'&&event.actor===1&&event.source===ids.overlapOutput));
 
-  const allTasks=page.locator('.stationActions [data-id=tasks]');
+  const navigate=async id=>{
+    await page.locator('header [data-a=menu]').click();
+    await page.locator('aside nav [data-id='+id+']').click();
+    assert(await page.locator('aside').isHidden());
+  };
   const scope=page.locator('#taskScope');
   const listed=id=>page.locator('.taskList .rowbody[data-id="'+id+'"]');
-  await allTasks.click();
+  await navigate('tasks');
   assert.equal(await scope.inputValue(),'mine');
+  await checkMobileOrder(page.locator('.taskList .rowbody'));
   for(const id of [ids.own,ids.helper,ids.creator,ids.review])assert.equal(await listed(id).count(),1);
   assert.equal(await listed(ids.unrelated).count(),0);
   await page.locator('header [data-a=search]').click();
@@ -152,8 +185,8 @@ test('首页在桌面和手机统一显示指派任务和协作任务，保留�
   assert.equal(await listed(ids.unrelated).count(),0);
   await scope.selectOption('company');
   assert.equal(await listed(ids.unrelated).count(),1);
-  await page.locator('.stationActions [data-id=home]').click();
-  await allTasks.click();
+  await navigate('home');
+  await navigate('tasks');
   assert.equal(await scope.inputValue(),'mine');
   assert.equal(await listed(ids.unrelated).count(),0);
   await page.setViewportSize({width:1440,height:900});

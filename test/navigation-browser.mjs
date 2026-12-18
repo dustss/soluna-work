@@ -44,9 +44,11 @@ test('导航、管理员维护经营目标、员工查阅、成果转知识与�
     assert.deepEqual(await p.evaluate(()=>[document.documentElement,...document.querySelectorAll('header,.card,.viewSwitch,.stationActions,dialog[open]')].filter(e=>e.scrollWidth>e.clientWidth+1).map(e=>e.className||e.tagName)),[],name);
     if(process.env.STATION_PREVIEW_DIR)await p.screenshot({path:join(process.env.STATION_PREVIEW_DIR,name+'.png'),animations:'disabled'});
   };
-  const submit=async()=>{
+  const submit=async message=>{
     await click('dialog .footer .primary');
     await loc('dialog[open]').waitFor({state:'detached'});
+    // Closing the form precedes the refreshed goal list and its confirmation.
+    await loc('#toast').filter({hasText:message}).waitFor();
   };
   const count=async()=>page.evaluate(async()=> (await (await fetch('/api/state')).json()).tasks.length);
   const original=await count();
@@ -58,13 +60,13 @@ test('导航、管理员维护经营目标、员工查阅、成果转知识与�
   await loc('dialog [name=owner]').selectOption('1');
   await loc('dialog [name=metric]').fill('本月每箱都有复核记录');
   await check(page,'goal-form');
-  await submit();
+  await submit('目标已新增');
   const query=loc('#goalSearch');
   await query.fill('林晓');
   assert.equal(await loc('.goalCard').count(),1);
   await click('[data-a=editGoal]');
   await loc('dialog [name=name]').fill('减少样品漏件');
-  await submit();
+  await submit('目标已更新');
   await query.fill('复核记录');
   assert.match(await loc('.goalCard').innerText(),/减少样品漏件/);
   await query.fill('查无此目标');
@@ -79,6 +81,14 @@ test('导航、管理员维护经营目标、员工查阅、成果转知识与�
   for(const width of [320,390,768,881,1366]){
     await page.setViewportSize({width,height:844});
     await check(page,'goals-'+width);
+    if(width<=880){
+      assert(await loc('aside').isHidden());
+      await click('header [data-a=menu]');
+      assert(await loc('aside [data-id=tasks]').isVisible());
+      assert(await loc('aside [data-id=goals][aria-current=page]').isVisible());
+      await page.keyboard.press('Escape');
+      assert(await loc('aside').isHidden());
+    }
   }
   await click('[data-a=deleteGoal][data-id="1"]');
   assert.match(await loc('dialog').innerText(),/解除与 7 项任务/);
@@ -86,7 +96,7 @@ test('导航、管理员维护经营目标、员工查阅、成果转知识与�
   await click('dialog .outline');
   assert.equal(await loc('.goalCard').count(),3);
   await click('[data-a=deleteGoal][data-id="1"]');
-  await submit();
+  await submit('目标已删除');
   assert.equal(await count(),original);
   assert.equal(await loc('.goalCard').count(),2);
   await nav('tasks');

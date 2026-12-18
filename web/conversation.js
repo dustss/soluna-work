@@ -276,7 +276,9 @@ function conversationForm(host,saved=null,draft=null){
       <div class="wordBox">
         <div class="talkTarget" hidden><b></b>${ico('取消关联任务','clearTarget','X')}</div>
         <textarea name="words" aria-label="工作对话" maxlength="8000" rows="2" placeholder="${esc(placeholder)}"></textarea>
-        <div class="between"><label class="taskPicker">${ic('Hash')}更新进展<select aria-label="选择要更新进展的任务"></select></label>
+        <div class="between">
+        ${btn('新建任务','create','','talkCreate','Plus')}
+        <label class="taskPicker">${ic('Hash')}更新进展<select aria-label="选择要更新进展的任务"></select></label>
         <button class="btn primary draftGo" type="submit">${ic('Send')}发送</button></div>
       </div>
       <div class="talkNotice"><span>明确的进展按原话公开记录，发布任务前需确认。</span>
