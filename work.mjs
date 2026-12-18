@@ -145,6 +145,7 @@ export function act(s,me,p,files=[],demo=false,uploads=[]){
     const w=get("SELECT id,coalesce(nullif(nickname,''),name) name,manager FROM people WHERE id=? AND active=1",Number(v));
     check(w&&(!me.direct||get('SELECT 1 FROM wx_directory WHERE person=? AND status=1',w.id)),'请选择有效成员');return w;
   };
+  const latestOutput=id=>get("SELECT id,actor FROM events WHERE task=? AND kind='output' ORDER BY id DESC LIMIT 1",id);
   const text=(n=3000,req=true)=>str(p,'body',n,req);
   const attach=ev=>{
     for(const f of files)run('INSERT INTO attachments(event,filename,bytes,key,restricted) VALUES(?,?,?,?,?)',ev,f.filename,f.bytes,f.key,p.restricted?1:0);
@@ -170,17 +171,34 @@ export function act(s,me,p,files=[],demo=false,uploads=[]){
     run('INSERT OR REPLACE INTO reviews VALUES(?,?,?,?)',today(),uid,text(1000,false),stamp());return {};
   }
   if(kind==='handoffReviewer'){
-    const old=get('SELECT * FROM live_tasks WHERE id=?',Number(p.task));
-    requireThat(me.direct&&admin&&old?.creator===uid&&old.status==='doing'&&!p.dialogue&&p.confirmed===true);
-    requireThat(old.version===p.version&&old.reviewer===p.previous&&
-      get('SELECT 1 FROM people p LEFT JOIN wx_directory d ON d.person=p.id WHERE p.id=? AND (p.active=0 OR d.status=0)',old.reviewer),'验收安排已变化，请刷新。',409);
-    const next=who(p.reviewer).id;
-    requireThat(next!==old.owner&&next!==old.reviewer&&get('SELECT 1 FROM wx_binding WHERE person=?',next),
-      '请选择已通过企微登录的另一位同事。');
-    run('UPDATE tasks SET reviewer=?,updated=?,version=version+1 WHERE id=?',next,stamp(),old.id);
-    run("UPDATE agreements SET mode='assigned',grantedBy=NULL WHERE task=?",old.id);
-    const log=event(old.id,uid,'edit','验收交接，原验收人保留在任务历史中。',0,old.reviewer);
-    event(old.id,uid,'handoff','发布人已明确指定新的验收人。',0,next,log);
+    const {table,restricted}=taskAccess(s,me);
+    const old=get('SELECT t.*,a.mode FROM '+table+' t JOIN agreements a ON a.task=t.id WHERE t.id=?',Number(p.task));
+    requireThat(old&&!p.dialogue&&p.confirmed===true);
+    const inReview=old.status==='review';
+    const canTransfer=admin||inReview&&old.creator===uid&&old.owner===uid&&!restricted.has(old.id);
+    requireThat(canTransfer&&(inReview||me.direct&&old.status==='doing'));
+    requireThat(old.version===p.version&&old.reviewer===p.previous,'验收安排已变化，请重新打开任务。',409);
+    if(!inReview){
+      const hasReview=old.mode!=='none'||old.reviewer!==null;
+      const stillAvailable=get('SELECT 1 FROM people p JOIN wx_directory d ON d.person=p.id WHERE p.id=? AND p.active=1 AND d.status=1',old.reviewer);
+      requireThat(hasReview&&!stillAvailable,'验收安排已变化，请重新打开任务。',409);
+    }
+    const next=who(p.reviewer);
+    requireThat(next.id!==old.owner&&next.id!==old.reviewer,'请选择另一位同事验收。');
+    if(!inReview)requireThat(get('SELECT 1 FROM wx_binding WHERE person=?',next.id),'请选择已关联企微的同事。');
+    const output=inReview?latestOutput(old.id):null;
+    requireThat(!inReview||output,'找不到待验收的成果。',409);
+    run('UPDATE tasks SET reviewer=?,updated=?,version=version+1 WHERE id=?',next.id,stamp(),old.id);
+    run('UPDATE agreements SET mode=?,grantedBy=NULL WHERE task=?',next.id===old.creator?'publisher':'assigned',old.id);
+    const nameQuery=me.direct?'SELECT p.name FROM people p JOIN wx_current_members w ON w.person=p.id WHERE p.id=?':
+      "SELECT coalesce(nullif(nickname,''),name) name FROM people WHERE id=?";
+    const reviewerName=id=>get(nameQuery,id)?.name||(id?'历史成员 #'+id:'未指定');
+    const note='验收人从「'+reviewerName(old.reviewer)+'」改为「'+reviewerName(next.id)+'」';
+    if(output)event(old.id,uid,'reviewHandoff',note,0,next.id,output.id);
+    else{
+      const log=event(old.id,uid,'edit',note,0,old.reviewer);
+      event(old.id,uid,'handoff','已指定你验收此任务。',0,next.id,log);
+    }
     return {task:old.id};
   }
   if(['editBasics','delete','restore'].includes(kind)){
@@ -273,10 +291,11 @@ export function act(s,me,p,files=[],demo=false,uploads=[]){
     case 'accept':case 'return':{
       requireThat(t.reviewer===uid&&t.status==='review'&&t.owner!==uid&&
         (t.mode==='assigned'||t.mode==='publisher'&&t.creator===uid),'当前没有可验收的成果');
-      const out=get("SELECT id,actor FROM events WHERE task=? AND kind='output' ORDER BY id DESC LIMIT 1",id);
+      const out=latestOutput(id);
       requireThat(out&&out.id===p.source,'提交版本已更新，请重新查看',409);
       const snapshot=get('SELECT snapshot FROM submissions WHERE event=?',out.id);
-      if(snapshot)requireThat(JSON.parse(snapshot.snapshot).reviewer===uid,'请重新核实验收人');
+      const handoff=get("SELECT target FROM events WHERE task=? AND kind='reviewHandoff' AND source=? ORDER BY id DESC LIMIT 1",id,out.id);
+      if(handoff||snapshot)requireThat((handoff?handoff.target:JSON.parse(snapshot.snapshot).reviewer)===uid,'请重新核实验收人');
       add(kind,text(2000,kind==='return')||'符合要求，验收通过',out.actor,out.id);
       if(kind==='accept')complete(out.id);else touch('doing');
       break;

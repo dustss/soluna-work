@@ -112,10 +112,10 @@ function reviewChoice(t,suffix='',allowSelf=false){
     </select></label>
   </div>`;
 }
-function syncReview(choice,owner,locked=false){
+function syncReview(choice,owner,locked=false,keepReview=false){
   const toggle=choice.querySelector('input'),select=choice.querySelector('select');
   const enabled=toggle.checked;
-  toggle.disabled=!!locked;
+  toggle.disabled=!!locked||keepReview;
   select.disabled=!!locked||!enabled;
   select.required=enabled&&!locked;
   select.parentElement.hidden=!enabled;
@@ -147,7 +147,7 @@ function compose(t=null,parent=null,goal=null,wide=false){
     ${sel('任务影响','risk',[['normal','常规'],['low','低风险'],['high','高风险']].map(([id,n])=>option(id,n,t?.risk)).join(''))}</div>
     ${reviewChoice(t,'',allowSelf)}
     ${fixedPeople?'<small>此任务已限制可见范围，调整协作人或验收人请联系管理员。</small>':''}
-    ${t&&t.creator!==me.id&&t.mode!=='unconfirmed'?'<small>验收约定仅发布人可改</small>':''}
+    ${t&&t.creator!==me.id&&t.mode!=='unconfirmed'?'<small>验收要求由发布人调整。</small>':''}
     ${allowSelf?`<div id="grantBox">${tick('grant','我已确认影响范围，并授权该负责人按以上清单逐项自验')}</div>`:''}
     ${choices('fileRequired',[[1,'完成时必须提交附件']],t?.fileRequired?[1]:[])}
     ${t?'':audienceFields()}
@@ -164,21 +164,23 @@ function compose(t=null,parent=null,goal=null,wide=false){
   if(!t)bindDeadline(f);
   else if(el.reviewDue)el.reviewDue.min=deadlines.at(t.due);
   const locked=t&&t.creator!==me.id&&t.mode!=='unconfirmed';
+  const fixedReviewer=fixedPeople||locked&&(!me.manager||t.mode==='self');
   if(fixedPeople){
     for(const box of f.querySelectorAll('[name=helpers]'))box.disabled=true;
-    f.meta={...f.meta,helpers:t.helpers,mode:t.mode,reviewer:t.reviewer};
+    f.meta.helpers=t.helpers;
   }
+  if(fixedReviewer)Object.assign(f.meta,{mode:t.mode,reviewer:t.reviewer});
   if(locked){
     for(const k of ['requirements','criteria','deliverable','risk','fileRequired','reviewDue'])if(el[k])el[k].disabled=true;
-    f.meta={...f.meta,mode:t.mode,reviewer:t.reviewer,criteria:t.criteria,deliverable:t.deliverable,risk:t.risk,fileRequired:t.fileRequired,reviewDue:t.reviewDue};
+    Object.assign(f.meta,{criteria:t.criteria,deliverable:t.deliverable,risk:t.risk,fileRequired:t.fileRequired,reviewDue:t.reviewDue});
   }
   function sync(e){
     const own=+el.owner.value;
-    const enabled=syncReview(f.querySelector('.reviewChoice'),own,locked||fixedPeople);
+    const enabled=syncReview(f.querySelector('.reviewChoice'),own,fixedReviewer,!!locked&&t.mode!=='none');
     const self=enabled&&el.reviewer.value==='self';
-    if(!locked&&!fixedPeople){
+    if(!fixedReviewer){
       const reviewer=enabled?(self?own:+el.reviewer.value||null):null;
-      const mode=!enabled?'none':self?'self':reviewer===creator?'publisher':'assigned';
+      const mode=!enabled?'none':self?'self':reviewer===creator&&!(t?.mode==='assigned'&&t.reviewer===reviewer)?'publisher':'assigned';
       Object.assign(f.meta,{needsReview:enabled,mode,reviewer});
     }
     if(el.grant){

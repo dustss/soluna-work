@@ -206,7 +206,10 @@ test('Pending reviewer stays intact, ordinary edits and output blocked, explicit
   assert.throws(()=>run(p,next));
   run(p);assert.throws(()=>run(p));
   assert.equal(s.get('SELECT reviewer FROM tasks').reviewer,next);
-  assert.equal(s.get("SELECT count(*) n FROM events WHERE target=2 AND kind='edit'").n,1);
+  const logs=s.all("SELECT body FROM events WHERE task=1 AND target=2 AND kind='edit'");
+  assert.equal(logs.length,1);
+  assert.match(logs[0].body,/历史成员 #2/);
+  assert.doesNotMatch(logs[0].body,/旧昵称|同一称呼/);
   assert.equal(person(next).manager,0);
   run({action:'output',version:3,body:'成果'});
   const source=s.get("SELECT id FROM events WHERE kind='output'").id;

@@ -9,7 +9,7 @@ import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {mkdtempSync,rmSync} from 'node:fs';
 
-test('可选验收 · 负责人直接完成或通知验收人，退回后重新提交',async t=>{
+test('可选验收 · 直接完成、验收退回和待验收成果交接',async t=>{
   const {chromium}=createRequire(import.meta.url)(process.env.STATION_TEST_PLAYWRIGHT||'playwright');
   const dir=mkdtempSync(join(tmpdir(),'station-review-'));
   const probe=createServer().listen(0,'127.0.0.1');
@@ -126,14 +126,53 @@ test('可选验收 · 负责人直接完成或通知验收人，退回后重新�
   await loc('dialog [data-a=accept]').waitFor();
   if(process.env.STATION_PREVIEW_DIR)await loc('#toast').waitFor({state:'hidden'});
   await screen('review-pending');
-  await click('dialog [data-a=accept]');
+  await close(page);
+  await click('nav [data-id=tasks]');
+  const createdByEmployee=await phone.evaluate(async()=>{
+    const res=await fetch('/api/action',{method:'POST',headers:{'X-Soluna':'1','Content-Type':'application/json'},body:JSON.stringify({
+      action:'create',title:'员工发起的验收任务',brief:'确认数量',requirements:'列出样品数量',owner:1,reviewer:2,priority:2,due:'2099-01-01'
+    })});
+    if(!res.ok)throw Error('创建员工任务失败');
+    return (await res.json()).task;
+  });
+  await page.evaluate(()=>refresh());
+  const employeeRow=loc('tr[data-task="'+createdByEmployee+'"]');
+  await employeeRow.locator('[data-a=edit]').click();
+  assert(await loc('dialog [name=needsReview]').isDisabled());
+  await loc('dialog [name=reviewer]').selectOption('3');
   await click('dialog .footer .primary');
-  await loc('dialog.drawer .tag.done').waitFor();
-  assert.match(await loc('.taskDetail').innerText(),/已验收成果/);
+  await loc('dialog[open]').waitFor({state:'hidden'});
+  await employeeRow.getByText('周宁',{exact:true}).waitFor();
+
+  const row=loc('tr[data-task="'+review+'"]');
+  await row.locator('[data-a=edit]').click();
+  await click('dialog [data-a=handoffReviewer]');
+  assert.equal(await loc('dialog [name=reviewer] option[value="1"], dialog [name=reviewer] option[value="2"]').count(),0);
+  await loc('dialog [name=reviewer]').selectOption('3');
+  await loc('dialog [name=confirmed]').check();
+  await click('dialog .footer .primary');
+  await loc('dialog[open]').waitFor({state:'hidden'});
+  await row.getByText('周宁',{exact:true}).waitFor();
+  await row.locator('.taskSubject').click();
+  assert.equal(await loc('dialog [data-a=accept]').count(),0);
+  await close(page);
+
+  const reviewer=await browser.newPage({viewport:{width:390,height:844},locale:'zh-CN',timezoneId:'Asia/Shanghai',serviceWorkers:'block'});
+  reviewer.setDefaultTimeout(8000);
+  reviewer.on('pageerror',e=>errors.push(e.message));
+  await reviewer.route('**/*',route=>new URL(route.request().url()).origin===origin?route.continue():route.abort());
+  await reviewer.goto(origin);
+  await reviewer.locator('.others summary').click();
+  await reviewer.locator('[data-a=demo][data-id=zhou]').click();
+  await reviewer.locator(pending).click();
+  await reviewer.locator('dialog [data-a=accept]').click();
+  await reviewer.locator('dialog .footer .primary').click();
+  await reviewer.locator('dialog.drawer .tag.done').waitFor();
+  assert.match(await reviewer.locator('.taskDetail').innerText(),/已验收成果/);
   const result=await state();
   assert(result.tasks.filter(t=>[direct,review].includes(t.id)).every(t=>t.status==='done'));
   const history=id=>result.events.filter(e=>e.task===id&&e.kind!=='input').map(e=>e.kind).reverse();
   assert.deepEqual(history(direct),['output','complete']);
-  assert.deepEqual(history(review),['output','return','output','accept']);
+  assert.deepEqual(history(review),['output','return','output','reviewHandoff','accept']);
   assert.deepEqual(errors,[]);
 });

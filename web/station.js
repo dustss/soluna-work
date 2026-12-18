@@ -61,6 +61,10 @@ function finalized(e){return e?.kind==='output'&&S.events.some(a=>a.source===e.i
 function planOf(id){return S.plans.find(p=>p.task===id)||{}}
 function reviewerOf(t){return t.mode==='publisher'?t.creator:t.reviewer}
 function canReview(t){return t.status==='review'&&reviewerOf(t)===me.id&&t.owner!==me.id}
+function canHandoffReviewer(t){
+  if(t?.status==='review')return me.manager||t.creator===me.id&&t.owner===me.id&&!t.visibility;
+  return open(t)&&t.pendingReviewer&&S.direct&&me.manager;
+}
 function materialFrom(id){return S.adoptions.filter(a=>a.task===id)}
 function neededBy(t){return S.links.filter(l=>l.src===t.id&&l.kind==='before'&&open(task(l.dst))&&!adopted(l))}
 function adopted(l){return materialFrom(l.dst).some(a=>eventOf(a.output)?.task===l.src)}
@@ -195,13 +199,15 @@ function journalRow(e,latest=false){
   const criteria=snapshot?.criteria.join('\n');
   return `<div class="event${latest?' latestResult':''}">${avatar(e.actor)}<div class="grow"><b>${nameOf(e.actor)}</b> ${labels[e.kind]} <small>${when(e.at)}</small>
     ${e.target&&['thanks','recognize','comment','help','dispatch'].includes(e.kind)?'<p>给 '+nameOf(e.target)+'</p>':''}<p>${pretty(e.body)}</p>${files(e)}
-    ${snapshot?`<details class="snapshot"><summary>当次交付依据</summary><p>${snapshot.mode==='none'?'无需验收':nameOf(snapshot.reviewer)+' 验收'} · ${deadlines.passed(snapshot.due,e.at)?'逾期提交':'按时提交'}<br>${esc(snapshot.deliverable)}${criteria===snapshot.deliverable?'':'<br>'+esc(criteria)}</p>
+    ${snapshot?`<details class="snapshot"><summary>当次交付依据</summary><p>${snapshot.mode==='none'?'无需验收':'提交时的验收人 '+nameOf(snapshot.reviewer)} · ${deadlines.passed(snapshot.due,e.at)?'逾期提交':'按时提交'}<br>${esc(snapshot.deliverable)}${criteria===snapshot.deliverable?'':'<br>'+esc(criteria)}</p>
     ${snapshot.sources.map(id=>eventOf(id)?btn('查看输入 #'+id,'task',eventOf(id).task,'tiny'):'<small>输入 #'+esc(id)+' 暂不可用</small>').join('')}</details>`:''}</div></div>`;
 }
 function detail(id){
   const t=task(id);if(!t)return notify(S.more?'请先加载更早的记录':'任务不存在或已废弃');
   cur=t.id;
-  const events=S.events.filter(e=>e.task===cur),owner=t.owner===me.id,editable=canManageTable()||!t.pendingReviewer&&open(t)&&(me.manager||owner&&t.creator===me.id);
+  const events=S.events.filter(e=>e.task===cur),owner=t.owner===me.id;
+  const canHandoff=canHandoffReviewer(t);
+  const editable=canManageTable()||me.manager&&canHandoff||!t.pendingReviewer&&open(t)&&(me.manager||owner&&t.creator===me.id);
   const canUpdate=open(t)&&mine(t),canLink=open(t)&&(me.manager||owner);
   const out=events.find(e=>e.kind==='output'),inputEvent=events.find(e=>e.kind==='input');
   const acceptedAt=events.find(e=>e.kind==='accept'),reviewLate=t.reviewDue&&(acceptedAt?.at||S.now).slice(0,16)>t.reviewDue;
@@ -217,9 +223,9 @@ function detail(id){
     <div class="facts"><div>负责人<b>${nameOf(t.owner)}</b></div><div>${t.mode==='self'?'清单自验':'验收人'}<b>${t.mode==='none'?'无需验收':t.mode==='unconfirmed'?'待指定':nameOf(t.reviewer)}</b></div><div>提交截止<b class="${late(t)?'urgent':''}">${dueLabel(t.due)}</b></div></div>
     ${t.due!==t.originalDue?'<p>原定截止 '+deadlines.day(t.originalDue)+'</p>':''}
     ${t.reviewDue?'<p class="'+(reviewLate?'urgent':'')+'">验收期限 '+when(t.reviewDue)+(reviewLate?' · 验收超时':'')+'</p>':''}
-    ${t.pendingReviewer?'<div class="warnbox">验收人待交接。原验收人已保留，可先更新进展。提交前请发布人核对新验收人。'+
-      (me.manager&&me.id===t.creator&&open(t)?btn('交接验收','handoffReviewer',t.id,'outline'):'')+'</div>':''}
+    ${t.pendingReviewer?'<div class="warnbox">验收人待交接，请管理员指定新验收人。</div>':''}
     ${t.mode==='unconfirmed'?'<div class="warnbox">请发布人或主管编辑任务，指定验收人。</div>':''}
+    ${canHandoff?'<div class="wrap reviewActions">'+btn('更换验收人','handoffReviewer',t.id,'outline','Pencil')+'</div>':''}
     ${out?`<h3>${t.status==='doing'?'上次提交 · 已退回':t.mode==='none'?'已归档成果':acceptedAt?'已验收成果':'待验收成果'}</h3>${journalRow(out,true)}${review?'<div class="wrap reviewActions">'+review+'</div>':''}`:''}
     ${canUpdate?updateForm(t):''}
     <section class="taskBrief">

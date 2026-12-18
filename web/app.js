@@ -7,7 +7,7 @@ const ico=(title,a,n,id='')=>`<button type="button" aria-label="${title}" title=
 const logo='<div class="logo"><img src="/station.svg" alt=""><span>任务驿站<small>QUEST STATION</small></span></div>';
 const historicalRequests={help:'历史求助',commit:'历史承诺',dispatch:'历史资源安排',extension:'历史延期说明',resolve:'已处理',reject:'已退回',withdraw:'已撤回'};
 const labels={...historicalRequests,report:'总结汇报',grant:'授权自验',relation:'调整关联',adopt:'采用成果',impact:'上游延期',handoff:'任务交接',available:'输入已到位',input:'发起任务',edit:'调整任务',progress:'更新进展',material:'提供材料',output:'提交成果',accept:'验收通过',return:'退回补充',comment:'讨论',decision:'记录决定',thanks:'感谢',recognize:'认可贡献',question:'提出问题'};
-Object.assign(labels,{complete:'直接完成',delete:'废弃任务',restore:'恢复任务',visibility:'调整可见范围'});
+Object.assign(labels,{complete:'直接完成',delete:'废弃任务',restore:'恢复任务',visibility:'调整可见范围',reviewHandoff:'更换验收人'});
 const stages={doing:'进行中',review:'待验收',done:'已完成',discarded:'已废弃'};
 const personOf=id=>S.people.find(p=>p.id===+id)||{name:'未指定',id:0};
 const preferred=p=>p.nickname||p.name;
@@ -76,7 +76,7 @@ async function refresh(quiet=false,followLink=false){
   if(quiet&&homeSession&&document.activeElement?.matches('#homeTalk textarea:focus'))return;
   const previousId=S?.events[0]?.id||0;
   const recent=quiet&&S?.me===r.me?r.events.filter(e=>e.id>previousId&&e.actor!==r.me&&e.target===r.me&&
-    (['accept','recognize','thanks','adopt'].includes(e.kind)||e.kind==='output'&&r.tasks.some(t=>t.id===e.task&&t.status==='review'&&t.reviewer===r.me))):[];
+    (['accept','recognize','thanks','adopt'].includes(e.kind)||['output','reviewHandoff'].includes(e.kind)&&r.tasks.some(t=>t.id===e.task&&t.status==='review'&&t.reviewer===r.me))):[];
   S=r;stateReceivedAt=Date.now();me=personOf(r.me);if(S.accepting!==undefined)canApply=S.accepting;render();
   if(typeof S.wecomMatched==='boolean'){
     pop('企微身份核对',S.wecomMatched?'企微身份与当前账号匹配。你仍在使用账号密码登录。':
@@ -85,7 +85,7 @@ async function refresh(quiet=false,followLink=false){
   if(recent.length>1)notify('收到 '+recent.length+' 条新反馈，可在工作消息中查看');
   if(recent.length===1){
     const e=recent[0],who=preferred(personOf(e.actor)),where='「'+task(e.task).title+'」';
-    const feedback={output:who+'已提交'+where+'，请验收',accept:where+'已通过验收，成果已归档',adopt:who+'将你的成果用于'+where,
+    const feedback={output:who+'已提交'+where+'，请验收',reviewHandoff:where+'已转交给你验收',accept:where+'已通过验收，成果已归档',adopt:who+'将你的成果用于'+where,
       thanks:who+'在'+where+'中向你致谢',recognize:who+'在'+where+'中'+(eventOf(e.source)?.kind==='question'?'采纳了你的问题':'认可了你的协作')};
     notify(feedback[e.kind]);
   }
@@ -93,7 +93,10 @@ async function refresh(quiet=false,followLink=false){
 window.addEventListener('hashchange',()=>{
   if(S&&!dialog.open&&!saving)refresh(false,true).catch(e=>notify(e.message));
 });
-function alerts(){return S.events.filter(e=>e.actor!==me.id&&!historicalRequests[e.kind]&&e.target===me.id)}
+function alerts(){
+  return S.events.filter(e=>e.actor!==me.id&&!historicalRequests[e.kind]&&e.target===me.id&&
+    (!['output','reviewHandoff'].includes(e.kind)||task(e.task)?.reviewer===me.id));
+}
 function render(){
   const log=$('#homeTalk .turns');
   if(log&&homeSession)homeSession.scrollTop=log.scrollTop;
@@ -249,13 +252,18 @@ async function act(a,id){
     }
     case 'handoffReviewer':{
       const t=task(id);
-      if(!t?.pendingReviewer||!S.direct||t.creator!==me.id||!me.manager)return;
-      const rows=S.people.filter(p=>p.active&&p.id!==t.owner);
-      if(!rows.length)return notify('请先同步另一位可用的企微同事。');
-      return form(a,'交接验收','<p>原验收人 '+nameOf(t.reviewer)+' 将保留在历史记录里。交接不会授予管理员权限。</p>'+
-        sel('新验收人','reviewer',option('','请明确选择同事')+peopleOptions(null,rows))+
-        '<label class="check"><input name="confirmed" type="checkbox" required>已核对新验收人的站内编号，确认此次交接</label>',
+      if(!canHandoffReviewer(t))return;
+      const rows=S.people.filter(p=>p.active&&p.id!==t.owner&&p.id!==t.reviewer);
+      if(!rows.length)return notify('当前没有其他可选的验收人。');
+      form(a,'更换验收人','<p>原验收人 '+nameOf(t.reviewer)+'</p>'+
+        (t.status==='review'?'<p>已提交的成果会转交给新验收人。</p>':'')+
+        sel('新验收人','reviewer',option('','请选择同事')+peopleOptions(null,rows))+
+        '<label class="check"><input name="confirmed" type="checkbox" required>确认交给所选同事验收</label>',
         {task:t.id,previous:t.reviewer,version:t.version},'确认交接');
+      const f=dialog.querySelector('form');
+      f.elements.reviewer.required=true;
+      f.returnToList=!cur;
+      return;
     }
     case 'wecomLogin':return location.assign('/auth/wecom');
     case 'wecomCheck':{
@@ -318,7 +326,10 @@ async function act(a,id){
     case 'search':if(taskTableActive())return $('#taskSearch').select();return form('search','搜索任务和协作记录',input('任务、姓名或讨论关键词','search',search,'search',false),{},'搜索');
     case 'clearTaskSearch':search='';break;
     case 'history':historyAll=true;return refresh();
-    case 'edit':return canManageTable()?tableEditor(task(id)):compose(task(id));
+    case 'edit':{
+      const t=task(id);if(!t)return;
+      return me.manager&&(taskTableActive()||editBasicsOnly(t))?tableEditor(t):compose(t);
+    }
     case 'visibility':return editAudience(task(id));
     case 'deleteTask':return confirmTaskDelete(+id);
     case 'discarded':if(!me.manager)return;close();page='tasks';resetTaskFilters();tab='discarded';search='#'+id;window.scrollTo(0,0);break;
@@ -372,7 +383,7 @@ document.addEventListener('submit',async e=>{
   e.preventDefault();if(saving)return;
   const f=e.target,fd=new FormData(f),a=f.dataset.action,err=f.querySelector('.error');
   const p={...Object.fromEntries(fd),...(f.meta||{}),action:a};
-  const success={goal:'目标已新增',editGoal:'目标已更新',deleteGoal:'目标已删除',meetingDelete:'会议事项已删除',visibility:'可见范围已保存',plan:'个人安排已保存，交付日期不变',adopt:'已采用，原作者可以看到这次使用',create:'任务已发布',accept:'验收通过，成果已归档',output:'成果已提交，等待验收',progress:'进展已更新'};
+  const success={goal:'目标已新增',editGoal:'目标已更新',deleteGoal:'目标已删除',meetingDelete:'会议事项已删除',visibility:'可见范围已保存',plan:'个人安排已保存，交付日期不变',adopt:'已采用，原作者可以看到这次使用',create:'任务已发布',accept:'验收通过，成果已归档',output:'成果已提交，等待验收',progress:'进展已更新',handoffReviewer:'验收人已更新'};
   if(me?.manager&&fd.has('audienceMode')){
     p.visibility=readAudience(f);
     delete p.audienceMode;delete p.viewPeople;delete p.viewDepartments;

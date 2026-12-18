@@ -156,13 +156,15 @@ document.addEventListener('input',e=>{
     updateTaskTable();
   }
 });
+function editBasicsOnly(t){
+  return t&&(!open(t)||t.pendingReviewer||t.mode==='self'&&t.creator!==me.id);
+}
 function tableEditor(t=null){
-  const basic=t&&(!open(t)||t.pendingReviewer||t.mode==='self'&&t.creator!==me.id);
-  if(basic){
-    const note=t.pendingReviewer?'原验收人待交接。可先修改基本信息，交接请由发布人进入任务详情处理。':
-      open(t)?'自验约定由发布人管理。':'原交付内容、负责人和验收记录保持不变。';
+  if(editBasicsOnly(t)){
+    const note=t.pendingReviewer?'原验收人待交接。':open(t)?'自验约定由发布人管理。':'';
+    const reviewer=canHandoffReviewer(t)?btn('更换验收人','handoffReviewer',t.id,'outline','Pencil'):'';
     form('editBasics','编辑任务 · #'+t.id,
-      `<div class="taskNote">${status(t)}<p>${note}</p></div>`+
+      `<div class="taskNote">${status(t)}${reviewer}${note?'<p>'+note+'</p>':''}</div>`+
       input('任务名称','title',t.title)+area('任务目标','brief',t.brief)+sel('优先级','priority',priorityOptions(t.priority)),
       {version:t.version},'保存变更');
   }else{

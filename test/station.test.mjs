@@ -44,7 +44,11 @@ test('新建任务只需合并的交付要求、指定验收人和提交截止�
   assert.equal(first.reviewDue,null);
   const edited={...form,task:id,version:first.version,reviewer:3,requirements:'出库清单，按型号列明数量'};
   assert.throws(()=>go(4,'edit',edited),/只有发布人/);
-  go(2,'edit',edited);
+  go(4,'edit',{...form,task:id,version:first.version,reviewer:3});
+  assert.equal(task(id).reviewer,3);
+  assert.equal(task(id).criteria,first.criteria);
+  assert.throws(()=>go(4,'edit',{...form,task:id,version:task(id).version,reviewer:null}),/取消验收/);
+  go(2,'edit',{...edited,version:task(id).version});
   assert.equal(task(id).reviewer,3);
   assert.equal(task(id).mode,'assigned');
   assert.equal(task(id).reviewDue,null);
@@ -191,7 +195,7 @@ test('无验收人时提交即完成，保留交付约束、文件和可采用�
   assert.ok(saveKnowledge(s,user(1),{asUser:1,confirmed:true,title:'核对方式',body:'逐一复核',output:event.id}).id);
 });
 
-test('勾选须指定验收人，未勾选无验收时间，验收变更仅限发布人并防止绕过原约定',t=>{
+test('勾选须指定验收人，取消验收由发布人处理',t=>{
   const {go,task,create,spec,view,submit,out}=fixture(t);
   assert.throws(()=>create({needsReview:true,reviewer:null,mode:'assigned'}),/验收人/);
   assert.throws(()=>create({needsReview:true,reviewer:null,mode:'publisher'}),/验收人/);
@@ -221,6 +225,40 @@ test('勾选须指定验收人，未勾选无验收时间，验收变更仅限�
   submit(id);
   assert.equal(task(id).status,'done');
   assert.deepEqual(view(1).submissions.map(r=>r.reviewer),[3,null]);
+});
+
+test('待验收成果可交接给另一位同事，保留交付快照并按当前验收人授权',t=>{
+  const {s,go,task,create,submit,out,view}=fixture(t);
+  s.run("INSERT INTO people(id,name,login,team,password) VALUES(5,'成员5','u5','组','')");
+  const id=create({reviewer:3,mode:'assigned',fileRequired:true,visibility:{mode:'related'}});
+  submit(id,{restricted:true},[{filename:'交付清单.txt',bytes:42,key:'handoff-file'}]);
+  const before=task(id),original=out(id),snapshot=view(1).submissions[0];
+  const transfer={task:id,previous:3,version:before.version,reviewer:5,confirmed:true};
+  for(const change of [{version:1},{previous:4},{reviewer:1},{reviewer:3},{reviewer:8},{confirmed:false}]){
+    assert.throws(()=>go(4,'handoffReviewer',{...transfer,...change}));
+  }
+  assert.throws(()=>go(1,'handoffReviewer',transfer),e=>e.status===403);
+  assert.throws(()=>go(3,'handoffReviewer',transfer),e=>e.status===403);
+  assert.equal(view(5).tasks.length,0);
+  go(4,'handoffReviewer',transfer);
+  assert.throws(()=>go(4,'handoffReviewer',transfer),e=>e.status===409);
+  assert.equal(task(id).reviewer,5);
+  assert.equal(task(id).status,'review');
+  assert.equal(task(id).submitted,before.submitted);
+  assert.deepEqual(out(id),original);
+  assert.deepEqual(view(5).submissions[0],snapshot);
+  assert.equal(view(5).files[0].event,original.id);
+  assert.equal(view(3).tasks.length,0);
+  assert(view(5).events.some(e=>e.kind==='reviewHandoff'&&e.source===original.id&&e.target===5));
+  const decision={task:id,source:original.id,body:'补齐签字'};
+  assert.throws(()=>go(3,'accept',decision));
+  assert.throws(()=>go(3,'return',decision));
+  go(5,'return',decision);
+  submit(id,{},[{filename:'更新清单.txt',bytes:12,key:'handoff-followup'}]);
+  assert.throws(()=>go(5,'accept',decision),e=>e.status===409);
+  go(5,'accept',{task:id,source:out(id).id});
+  assert.equal(task(id).status,'done');
+  assert.throws(()=>go(4,'handoffReviewer',{...transfer,version:task(id).version,previous:5,reviewer:3}));
 });
 
 test('已完成清单包含两种流程，已验收清单只包含实际验收的任务',t=>{
@@ -257,7 +295,7 @@ test('本人验收必须有发布人明确授权、低风险、上级和完整�
 test('亲审限制、文件约定、退回改版、计时和旧版重复审核',t=>{
   const {go,task,create,submit,spec,out,accept,view}=fixture(t);
   const id=create({fileRequired:true});
-  assert.throws(()=>go(4,'edit',{...spec,mode:'assigned',reviewer:4,version:1,task:id}));
+  assert.throws(()=>go(4,'edit',{...spec,mode:'assigned',reviewer:4,fileRequired:false,version:1,task:id}));
   assert.throws(()=>submit(id,{onsite:true}));
   const file=[{filename:'清单.pdf',bytes:15,key:'v1'}];
   submit(id,{body:'',restricted:true},file);

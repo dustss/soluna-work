@@ -141,10 +141,12 @@ export function publish(s,me,p,who,attach,{workflowDue}={}){
     requireThat(t.reviewer===reviewer&&helpers.length===t.helpers.length&&helpers.every(id=>t.helpers.includes(id)),
       '受限任务请由管理员调整参与人员');
   }
-  // Administrative scheduling must never give another manager a route around the original review.
+  // A manager may assign a reviewer without removing another publisher's review requirement.
   if(creator!==uid&&t.mode!=='unconfirmed'){
-    requireThat(['mode','risk','reviewer','criteria','deliverable','reviewDue','fileRequired'].every(k=>k==='fileRequired'?!!t[k]===data[k]:t[k]===data[k]),
-      '只有发布人可以更改验收约定或自验授权');
+    const sameTerms=['risk','criteria','deliverable','reviewDue','fileRequired'].every(k=>k==='fileRequired'?!!t[k]===data[k]:t[k]===data[k]);
+    const sameReview=t.mode===mode&&t.reviewer===reviewer;
+    const assignsReviewer=admin&&t.mode!=='self'&&['publisher','assigned'].includes(mode);
+    requireThat(sameTerms&&(sameReview||assignsReviewer),'只有发布人可以修改验收要求、取消验收或调整自验授权');
   }
   const person=id=>get("SELECT coalesce(nullif(nickname,''),name) n FROM people WHERE id=?",id)?.n||'#'+id;
   const diff=changes(t,data,person);
