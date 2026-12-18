@@ -347,3 +347,48 @@ dialog .inside h1{overflow-wrap:anywhere}
  .taskUpdate .btn,.taskLinks .btn{min-height:40px}
  .taskUpdate textarea{font-size:16px}
 }
+
+/* Keep task tools inside 全部任务, at the same level as the list. */
+.viewSwitch{display:inline-flex;flex-shrink:0;background:#eef3ef;border-radius:10px;padding:4px;gap:2px}
+.viewSwitch button{font-size:13px;font-weight:500;line-height:1.3;color:#586e63;border-radius:7px;min-height:32px;padding:6px 13px;white-space:nowrap;text-align:center}
+.viewSwitch button:hover{color:var(--green);background:#f7faf7}
+.viewSwitch button[aria-pressed=true]{background:white;color:var(--green);font-weight:650;box-shadow:0 1px 4px #193b3020}
+header [data-a=create]{white-space:nowrap;flex-shrink:0;min-height:38px}
+.pageSearch{display:flex;align-items:center;position:relative;width:min(410px,100%);margin-bottom:18px}
+.pageSearch .ic{position:absolute;left:13px;width:17px;color:var(--muted)}
+.pageSearch input{width:100%;min-width:0;padding:9px 12px 9px 39px}
+.goalCard h2{overflow-wrap:anywhere;min-width:0;flex:1 1 220px}
+.goalCard h2 .ic{flex-shrink:0;color:var(--green)}
+.goalCard .goal p{white-space:pre-wrap;overflow-wrap:anywhere}
+.goalCard .goal small{display:block;margin-top:8px;overflow-wrap:anywhere}
+.goalTools{display:flex;gap:4px}
+.goalTools .btn.ghost{padding:7px 10px}
+.goalTools .urgent:hover{background:#fff0ea}
+form[data-action=deleteGoal] .primary{background:#b33f30}
+form[data-action=deleteGoal] .warnbox{margin:0;overflow-wrap:anywhere}
+.draftBody .pageSearch{margin:0}
+#entries button,.accountWho{text-align:left}
+.outputList .between{flex-wrap:wrap}
+.outputList .focusLink{overflow-wrap:anywhere;min-width:0;text-align:left}
+@media(min-width:881px) and (max-width:1150px){
+  header:has(.viewSwitch){gap:8px;padding-inline:14px}
+  header:has(.viewSwitch)>b{display:none}
+  header .viewSwitch button{padding-inline:9px}
+  header .taskSearch{min-width:120px;flex-shrink:1}
+}
+@media(max-width:880px){
+  header:has(.viewSwitch){height:auto;min-height:58px;flex-wrap:wrap;padding-block:7px 10px;gap:5px 7px}
+  header .viewSwitch{order:1;flex-basis:100%}
+  .viewSwitch button{flex:1;min-height:36px}
+  .main .body:has(.wfPage),.main .body:has(.gantt){padding-bottom:calc(80px + env(safe-area-inset-bottom))}
+  .main .ganttCard{max-height:max(330px,calc(100dvh - 308px - env(safe-area-inset-bottom)))}
+}
+@media(max-width:630px){
+  .libraryTabs{display:flex;flex-basis:100%}
+  .viewSwitch button{font-size:13px;padding-inline:6px}
+  .goalCard .goal{padding:14px}
+  .goalCard h2{flex-basis:145px}
+  .goalTools{margin-left:auto}
+  .goalTools .btn.ghost{padding:6px}
+  .pageSearch{width:100%;margin-bottom:12px}
+}

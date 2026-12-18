@@ -1,5 +1,3 @@
-.libraryNav.btn{justify-content:flex-start;color:#526c61;gap:12px;padding-left:15px;font-size:14px}
-.libraryNav.btn .ic{width:18px;height:18px}
 .talkNav.btn{margin:13px 0 6px;min-height:42px;background:#254e47;color:#f0fcf3;justify-content:flex-start;padding-left:15px;gap:12px;font-size:14px;border:1px solid #e1f6dc24}
 .talkNav.btn .ic{color:#ffda97;width:18px;height:18px}.talkNav.btn:hover{background:#32645a}
 .refine,.draftHeading,.sampleLine{display:flex;align-items:center;gap:8px}

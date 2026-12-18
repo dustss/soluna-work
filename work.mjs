@@ -78,8 +78,9 @@ export function state(s,me,demo,history=false){
   return {me:id,demo,now:stamp(),tasks,more:tasks.length<s.get('SELECT count(*) n FROM '+table).n,
     taskDepartments:groups.filter(d=>me.manager||d.mine),
     ...(me.manager?{trash}:{}),
-    goals:s.all(`SELECT g.*,count(t.id) total,count(t.finished) done FROM goals g
-      LEFT JOIN task_goals tg ON tg.goal=g.id LEFT JOIN ${table} t ON t.id=tg.task GROUP BY g.id`),
+    goals:s.all(`SELECT g.*,count(t.id) total,count(t.finished) done${me.manager?',count(tg.task) linked':''}
+      FROM goals g LEFT JOIN task_goals tg ON tg.goal=g.id LEFT JOIN ${table} t ON t.id=tg.task
+      GROUP BY g.id ORDER BY g.id`),
     links,plans,adoptions:s.all('SELECT * FROM live_adoptions WHERE task IN ('+subset+')').filter(a=>!hiddenEvents.has(a.output)),
     submissions:s.all('SELECT event,snapshot FROM submissions WHERE event IN (SELECT id FROM events WHERE task IN ('+subset+'))').map(r=>{
       const receipt={event:r.event,...JSON.parse(r.snapshot)};
@@ -93,6 +94,44 @@ export function state(s,me,demo,history=false){
     focus:plans.filter(p=>p.day===today()).map(p=>p.task),
     reviews:s.all('SELECT * FROM reviews WHERE person=? ORDER BY day DESC LIMIT 7',id),
     last:s.get('SELECT last FROM reads WHERE person=?',id)?.last||0};
+}
+function changeGoal(s,me,p,who){
+  requireThat(me.manager&&!p.dialogue,'仅管理员可以维护经营目标');
+  const {get,run}=s;
+  let current;
+  if(p.action!=='goal'){
+    check(Number.isSafeInteger(p.goal)&&p.goal>0,'请选择经营目标');
+    current=get('SELECT * FROM goals WHERE id=?',p.goal);
+    requireThat(current&&['name','metric','owner'].every(k=>current[k]===p.previous?.[k]),
+      '目标已变更或删除，请刷新后再操作。',409);
+  }
+  if(p.action==='deleteGoal'){
+    requireThat(p.confirmed===true,'请先确认删除目标');
+    const linked=get('SELECT count(*) n FROM task_goals WHERE goal=?',p.goal).n;
+    requireThat(linked===p.linked,'关联任务数量已变化，请刷新后重新确认。',409);
+    // Preserve tasks (including discarded ones), original messages and receipts.
+    // Only detach links, including the legacy single-goal fields.
+    run('UPDATE tasks SET version=version+1 WHERE id IN (SELECT task FROM task_goals WHERE goal=?)',p.goal);
+    run('DELETE FROM task_goals WHERE goal=?',p.goal);
+    run('UPDATE tasks SET goal=NULL WHERE goal=?',p.goal);
+    run('UPDATE conversations SET goal=NULL WHERE goal=?',p.goal);
+    run('DELETE FROM goals WHERE id=?',p.goal);
+    // SQLite would otherwise reuse the last deleted id in a stale task draft.
+    run(`INSERT INTO meta(name,value) VALUES('lastDeletedGoal',?)
+      ON CONFLICT(name) DO UPDATE SET value=max(CAST(value AS INTEGER),CAST(excluded.value AS INTEGER))`,p.goal);
+    return {};
+  }
+  const name=str(p,'name',80),metric=str(p,'metric',500);
+  const requested=Number(p.owner??current?.owner??me.id);
+  const owner=current?.owner===requested?requested:who(requested).id;
+  if(current){
+    run('UPDATE goals SET name=?,metric=?,owner=? WHERE id=?',name,metric,owner,current.id);
+    return {goal:current.id};
+  }
+  const id=get(`SELECT 1+max(coalesce((SELECT max(id) FROM goals),0),
+    coalesce((SELECT CAST(value AS INTEGER) FROM meta WHERE name='lastDeletedGoal'),0)) id`).id;
+  run('INSERT INTO goals(id,name,metric,owner) VALUES(?,?,?,?)',id,name,metric,owner);
+  return {goal:id};
 }
 export function act(s,me,p,files=[],demo=false,uploads=[]){
   const {get,run,all,event,insert}=s;
@@ -126,9 +165,7 @@ export function act(s,me,p,files=[],demo=false,uploads=[]){
     check(!/[\p{Cc}\p{Cf}]/u.test(nickname),'请使用可显示的称呼');
     run('UPDATE people SET nickname=?,skills=?,intro=?,interests=?,habits=? WHERE id=?',nickname,...['skills','intro','interests','habits'].map(k=>str(p,k,300,false)),uid);return {};
   }
-  if(kind==='goal'){
-    requireThat(admin);insert('INSERT INTO goals(name,metric,owner) VALUES(?,?,?)',str(p,'name',80),str(p,'metric',500),uid);return {};
-  }
+  if(['goal','editGoal','deleteGoal'].includes(kind))return changeGoal(s,me,p,who);
   if(kind==='evening'){
     run('INSERT OR REPLACE INTO reviews VALUES(?,?,?,?)',today(),uid,text(1000,false),stamp());return {};
   }

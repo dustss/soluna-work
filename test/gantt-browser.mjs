@@ -61,7 +61,7 @@ test('全员进行中任务甘特图使用创建和提交截止时间，且仅�
   page.on('console',m=>{if(m.type()==='error'&&m.text().includes('Content Security Policy'))errors.push(m.text())});
   const loc=s=>page.locator(s),click=s=>loc(s).click();
   const row=id=>loc('.ganttRow[data-id="'+id+'"]');
-  const link='nav [data-id=gantt]';
+  const link='header [data-a=taskView][data-id=gantt]';
   await page.goto(origin+'/#gantt');
   await click('[data-a=demo][data-id=chen]');
   await row(timed).waitFor();
@@ -97,8 +97,10 @@ test('全员进行中任务甘特图使用创建和提交截止时间，且仅�
   await loc('#taskSearch').fill('#'+timed);
   await click(link);
   assert.deepEqual(await actual(),expected.map(t=>t.id));
-  await click('nav [data-id=manage]');
-  await click('main [data-id=gantt]');
+  assert.equal(await loc('nav [data-id=manage],aside [data-id=gantt]').count(),0);
+  await click('header [data-a=taskView][data-id=tasks]');
+  assert.equal(await loc('#taskSearch').inputValue(),'#'+timed);
+  await click(link);
   await row(timed).waitFor();
   for(const width of [1024,881,768,390,320]){
     await page.setViewportSize({width,height:810});
@@ -129,7 +131,8 @@ test('全员进行中任务甘特图使用创建和提交截止时间，且仅�
   assert.equal(await loc(link+',.gantt').count(),0);
   await click('header [data-a=demoRoles]');
   await click('dialog [data-id=chen]');
-  await loc(link).waitFor();
+  await click('nav [data-id=tasks]');
+  await click(link);
   await page.route('**/api/state**',async route=>{
     const response=await route.fetch(),data=await response.json();
     await route.fulfill({response,json:{...data,tasks:data.tasks.filter(t=>t.status!=='doing')}});

@@ -87,6 +87,8 @@ test('我的驿站从唯一入口建任务，更新进展，保留输入并隔�
     assert.equal(await loc('.personal [data-a=progressTalk]').count(),4);
     for(const w of [390,320,360,412,540,768,881,1090,1440]){
       await size(w);await screen('home-'+w);
+      assert.equal(await loc('aside [data-a=create]').count(),w<=880?1:0);
+      assert.equal(await loc('header [data-a=create]').count(),w<=880?0:1);
     }
     await size(390);
     await screen('home-full',true);

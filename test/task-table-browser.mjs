@@ -83,7 +83,7 @@ test('全员共享桌面表格，管理员在全部任务中连续操作，窄�
     await page.keyboard.press('Escape');
     await waitClose();
     await search.fill('');
-    await click('.stationActions [data-a=create]');
+    await click('header [data-a=create]');
     await loc('form[data-action=create]').waitFor();
     const due=loc('dialog input[name=due]');
     const first=deadlines.earliest((await getState()).now);

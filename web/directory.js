@@ -1,4 +1,4 @@
-// Shared read-only address book. Only employee management has platform role controls.
+// One address book with independent permissions for sync and role changes.
 const wecomBook=(()=>{
   const dept=id=>S.departments.find(d=>d.id===id);
   const departmentName=id=>dept(id)?.name||'企微部门 #'+id;
@@ -93,12 +93,13 @@ const wecomBook=(()=>{
       <span>${info} · ${when(last.at)}同步 · 新增 ${last.added} 人 · 移除 ${last.archived} 人${warning}${skipped}</span></div>`;
   }
   let groups,management;
-  function page(manage=false){
+  function page(){
+    const manage=!!me.manager&&!!S.accounts;
     const nav=navigation();
     groups=nav.groups;management=manage;
-    const sync=manage&&S.canAssign?btn('同步企微成员','syncDirectory','','primary','RefreshCw'):'';
+    const sync=manage&&S.canSync?btn('同步企业微信','syncDirectory','','primary','RefreshCw'):'';
     const active=S.directory.filter(r=>personOf(r.id).active).length;
-    const heading=title(manage?'企微成员':'团队成员',`企业微信 · ${S.directory.length} 人 · ${S.departments.length} 个部门`+
+    const heading=title('团队成员',`企业微信 · ${S.directory.length} 人 · ${S.departments.length} 个部门`+
       (manage&&active!==S.directory.length?' · 可接任务 '+active+' 人':''),sync);
     return heading+(manage?summary():'')+`<div class="wxBook ${!S.departments.length?'wxFlat':''}">
       <section class="card wxTree"><h2>${ic('ListTree')}组织架构</h2><ul>${nav.tree}</ul></section>

@@ -366,6 +366,31 @@ test('Revoked session while directory is read is rejected without partial writes
   assert.equal(count(s,'wx_sync'),0);
   assert.equal(count(s,'people'),3);
 });
+test('管理员可同步，不能授权，读取企微期间被撤权时取消整批写入',async t=>{
+  const {s,go,build,session,person}=await setup(t);await go();
+  const opts=two(),w=build('direct',opts);
+  session(w,1,'owner-session','owner');
+  const {id}=await resolve(w,w.begin(''),'new');
+  session(w,id,'ordinary','new');
+  assert(!w.identity.view(person(id),'ordinary').canSync);
+  const role={action:'directRole',confirmed:true,person:id,manager:true,revision:0};
+  const change=p=>s.tx(()=>w.identity.manage(person(1),'owner-session',p));
+  change(role);
+  await assert.rejects(w.identity.synchronize('ordinary'));
+  session(w,id,'manager-session','new');
+  const manager=w.identity.view(person(id),'manager-session');
+  assert(manager.canSync&&!manager.canAssign);
+  assert.throws(()=>w.identity.manage(person(id),'manager-session',{...role,manager:false,revision:1}));
+  await w.identity.synchronize('manager-session');
+  assert.equal(count(s,'wx_sync'),1);
+  opts.hook=()=>{
+    delete opts.hook;
+    change({...role,manager:false,revision:1});
+  };
+  await assert.rejects(w.identity.synchronize('manager-session'));
+  assert.equal(person(id).manager,0);
+  assert.equal(count(s,'wx_sync'),1);
+});
 async function serve(t,s,opts=two()){
   const probe=createServer();probe.listen(0,'127.0.0.1');await once(probe,'listening');
   const port=probe.address().port;probe.close();await once(probe,'close');
@@ -429,7 +454,10 @@ test('Production-style startup and HTTP policy block legacy, ordinary, password 
   assert.equal((await http('/api/account',role,owner)).code,200);
   assert.equal((await http('/api/state',null,peer)).code,401);
   const elevated=await login('new');
-  assert.equal((await http('/api/account',sync,elevated)).code,403);
+  const manager=(await http('/api/state',null,elevated)).data;
+  assert(manager.canSync&&!manager.canAssign);
+  assert.equal((await http('/api/account',sync,elevated)).code,200);
+  assert.equal((await http('/api/account',{...sync,confirmed:false},elevated)).code,403);
   assert.equal((await http('/api/account',{...role,person:1,manager:false},elevated)).code,403);
   assert.equal(await login('unknown'),undefined);
 });
@@ -467,7 +495,8 @@ if(process.env.STATION_TEST_PLAYWRIGHT)test('Offline Chrome: PC owner sync and m
         assert.equal(await page.locator('[data-a=nav][data-id=accounts]').count(),0);
         assert.equal(s.get('SELECT signed FROM wx_directory WHERE person=4').signed,1);
       }else{
-        await page.locator('[data-a=nav][data-id=accounts]').click();
+        assert.equal(await page.locator('[data-a=nav][data-id=accounts]').count(),0);
+        await page.locator('[data-a=nav][data-id=team]').click();
         await page.locator('[data-a=syncDirectory]').click();
         await page.getByText(/同步完成，新增 0/).waitFor();
         assert.equal(await page.locator('.accountRow').count(),2);
@@ -828,13 +857,19 @@ test('部门漏读、ID 对不上、上级异常、状态矛盾或授权变化�
   await assert.rejects(sync());assert.equal(snapshot(),before);
 });
 if(process.env.STATION_TEST_PLAYWRIGHT)test('企微通讯录桌面与手机展示相同部门与人数，资料只读、支持搜索和部门筛选',async t=>{
-  const {s,sync,opts}=await fullRoster(t);
+  const {s,sync,opts,w,person}=await fullRoster(t);
   await sync();
   const {port}=await serve(t,s,opts);
   const {chromium}=createRequire(import.meta.url)(process.env.STATION_TEST_PLAYWRIGHT);
   const browser=await chromium.launch({headless:true,executablePath:process.env.STATION_TEST_BROWSER});
   try{
-    for(const mobile of [false,true]){
+    for(const role of ['owner','employee','manager']){
+      const mobile=role!=='owner';
+      if(role==='manager'){
+        const member=s.get("SELECT id FROM people WHERE name='周宁'");
+        s.tx(()=>w.identity.manage(person(1),'trusted',{action:'directRole',confirmed:true,
+          person:member.id,manager:true,revision:0}));
+      }
       const ctx=await browser.newContext({offline:true,serviceWorkers:'block',
         viewport:{width:mobile?390:1350,height:850},userAgent:mobile?'Mobile wxwork':'Chrome'});
       const page=await ctx.newPage();page.setDefaultTimeout(7500);
@@ -859,10 +894,20 @@ if(process.env.STATION_TEST_PLAYWRIGHT)test('企微通讯录桌面与手机展�
       if(!mobile)await page.locator('[data-a=wecomLogin]').click();
       await page.locator('[data-a=profile]:visible').first().waitFor();
       if(mobile)await page.locator('[data-a=menu]').click();
-      await page.locator(mobile?'[data-a=nav][data-id=team]':'[data-a=nav][data-id=accounts]').click();
+      await page.locator('[data-a=nav][data-id=team]').click();
       await page.locator('#wxLookup').waitFor();
       assert.equal(await page.locator('.wxRow').count(),4);
-      assert.equal(await page.locator('[data-a=syncDirectory]').count(),mobile?0:1);
+      const syncButton=page.locator('[data-a=syncDirectory]');
+      assert.equal(await syncButton.count(),role==='employee'?0:1);
+      if(role==='manager'){
+        assert.equal(await page.locator('[data-a=directRole]').count(),0);
+        await image('mobile-manager');
+        await syncButton.click();
+        await page.getByText(/同步完成，新增 0/).waitFor();
+        assert.deepEqual(errors,[]);
+        await ctx.close();
+        continue;
+      }
       await image(mobile?'mobile-team':'desktop-roster');
       if(mobile){
         for(const width of [320,360,390,430]){

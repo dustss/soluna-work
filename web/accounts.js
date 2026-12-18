@@ -86,7 +86,7 @@ function directAccounts(){
     return title('切换前核对',detail)+
       (S.canPrepareDirect?btn('核对本人企微身份','prepareDirect','','primary','ShieldCheck'):'');
   }
-  return wecomBook.page(true);
+  return wecomBook.page();
 }
 function accounts(){
   if(S.direct||S.preparing)return directAccounts();
@@ -98,7 +98,7 @@ function accounts(){
   }
   const active=S.people.filter(p=>p.active),pending=active.filter(p=>S.wecomTeam?!acct(p.id)?.linked:acct(p.id)?.expires);
   const status=S.wecomTeam?`已关联企微 ${active.length-pending.length} 人 · 待关联 ${pending.length} 人`:`已改密 ${active.length-pending.length} 人 · 待改密 ${pending.length} 人`;
-  const heading=title('员工管理',`共 ${S.accounts.length} 人 · ${status} · 已停用 ${S.accounts.length-active.length} 人`,
+  const heading=title('团队成员',`共 ${S.accounts.length} 人 · ${status} · 已停用 ${S.accounts.length-active.length} 人`,
     '<div class="staffButtons">'+btn('导入企微员工','staffImport','','outline','FileUp')+btn('新增员工','member','','primary','UserRoundPlus')+'</div>');
   const options=`<div class="filters">${tabs.map(([key,label,n])=>btn(label+' '+n,'accountTab',key,key===accountTab?'chosen':'')).join('')}</div>`;
   const setting=S.wecomTeam?'':btn(S.accepting?'注册已开启':'注册已关闭','registrationSetting','','ghost','Settings');
@@ -121,7 +121,7 @@ function accounts(){
       const kind=t.primary?'主管理员':p.manager?'管理员':'成员';
       const tools=S.wecomTeam?wecomTools(p,t):me.id===p.id?btn('修改密码','password','','ghost','KeyRound'):!canManage(p)?'<small>受保护</small>':
         p.active?btn('编辑','editAccount',p.id,'ghost')+btn('重置密码','reset',p.id,'outline','KeyRound')+btn('停用','disable',p.id,'ghost urgent'):btn('恢复账号','enable',p.id,'outline');
-      return `<div class="accountRow" data-person="${p.id}" data-mode="${!p.active?'off':(S.wecomTeam?!t.linked:t.expires)?'pending':'active'}">${avatar(p.id)}<div class="accountWho"><b>${esc(p.name)}${me.id===p.id?'（我）':''}</b><small>${esc(p.team||'未填写部门')} · ${kind}</small></div>
+      return `<div class="accountRow" data-person="${p.id}" data-mode="${!p.active?'off':(S.wecomTeam?!t.linked:t.expires)?'pending':'active'}">${avatar(p.id)}<button type="button" class="accountWho" data-a="profile" data-id="${p.id}"><b>${esc(p.name)}${me.id===p.id?'（我）':''}</b><small>${esc(p.team||'未填写部门')} · ${kind}</small></button>
         <span class="accountPhone">${esc(t.login)}</span><span class="tag ${badge[0]}">${badge[1]}</span><div class="accountTools">${tools}</div></div>`;
     }).join('')+'<div class="empty" id="staffEmpty" hidden>未找到匹配的员工</div>';
   }

@@ -43,7 +43,7 @@ test('管理员任务编排、模板派发、周期设置与员工权限',async 
   const wf=(a,id)=>'[data-a=wf-'+a+']'+(id?'[data-id="'+id+'"]':'');
   const field=name=>loc('dialog [name="'+name+'"]');
   const node=(id,part='.wfCard')=>'[data-node="'+id+'"] '+part;
-  const nav='nav [data-id=workflows]';
+  const nav='header [data-a=taskView][data-id=workflows]';
   const drag=async (from,to)=>{
     const a=await loc(from).boundingBox(),b=typeof to==='string'?await loc(to).boundingBox():to;
     await page.mouse.move(a.x+a.width/2,a.y+a.height/2);

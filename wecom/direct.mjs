@@ -34,13 +34,23 @@ export function directIdentity(s,{stage,primary,scope,grant,directory,memberId,c
     const b=find(proof.realm,proof.member);
     return b?.person===primary&&b.active===1&&b.manager===1&&b.version===proof.bindingVersion;
   };
-  const ownerSession=(sid,g)=>g?.agent&&s.get(`SELECT b.member,b.version FROM wx_session w
+  const managerSession=(sid,g)=>g?.agent&&s.get(`SELECT p.id,b.member,b.version FROM wx_session w
     JOIN sessions a ON w.digest=a.digest JOIN people p ON p.id=a.person
     JOIN wx_binding b ON b.person=p.id AND b.member=w.member
-    WHERE a.digest=? AND a.expires>? AND p.active=1 AND p.manager=1 AND p.id=?
+    WHERE a.digest=? AND a.expires>? AND p.active=1 AND p.manager=1
       AND w.scope=? AND b.realm=?
       AND (? OR NOT EXISTS(SELECT 1 FROM employee_sessions WHERE digest=a.digest))
-      AND NOT EXISTS(SELECT 1 FROM temporary_passwords WHERE person=p.id)`,sid,Date.now(),primary,scope,realm(g),+directInUse(s));
+      AND NOT EXISTS(SELECT 1 FROM temporary_passwords WHERE person=p.id)`,sid,Date.now(),scope,realm(g),+directInUse(s));
+  const ownerSession=(sid,g)=>{
+    const session=managerSession(sid,g);
+    return session?.id===primary?session:null;
+  };
+  // A sync may be started by any active WeCom administrator. Cutover and
+  // role changes still require the configured primary account.
+  const syncSession=(sid,g)=>{
+    const session=direct&&liveOwner(g)&&managerSession(sid,g);
+    return session&&lookup(session.member,g)===session.id?session:null;
+  };
   function prepare(sid){
     const g=grant(),b=ownerSession(sid,g);
     must(!direct&&b);
@@ -118,8 +128,9 @@ export function directIdentity(s,{stage,primary,scope,grant,directory,memberId,c
   async function synchronize(sid,initial=false){
     const g=grant(),p=pin(s);
     must(!syncing&&direct&&g?.agent);
+    const actor=initial?null:syncSession(sid,g);
     if(initial)must(armed&&p.phase==='armed'&&pending(p.sid));
-    else requireThat(liveOwner(g)&&ownerSession(sid,g));
+    else requireThat(actor);
     syncing=true;
     try{
       const epoch=loginGeneration;
@@ -133,7 +144,10 @@ export function directIdentity(s,{stage,primary,scope,grant,directory,memberId,c
           must(data.explicit===2&&data.roots===0&&data.rows.length===2&&data.nodes.length===0);
           must(pin(s).phase==='armed'&&pending(p.sid));
           activate();
-        }else requireThat(liveOwner(now)&&ownerSession(sid,now));
+        }else{
+          const current=syncSession(sid,now);
+          requireThat(current?.id===actor.id&&current.member===actor.member&&current.version===actor.version);
+        }
         const result=applyRoster(s,{realm:realm(g),memberId,primary,owner:p.member,cache:cache(now)},data);
         must(liveOwner(now)&&!s.get('PRAGMA foreign_key_check'));
         return result;
@@ -157,6 +171,7 @@ export function directIdentity(s,{stage,primary,scope,grant,directory,memberId,c
     const counts=s.get('SELECT count(*) archived FROM wx_directory WHERE status=5');
     return {...data,...counts,lastSync:last&&{at:last.at,...JSON.parse(last.result)},
       applications:[],accounts:people.map(p=>({...p,primary:p.id===primary})),
+      canSync:syncSession(sid,grant())?.id===me.id,
       canAssign:me.id===primary&&!!ownerSession(sid,grant())};
   }
   function manage(me,sid,p){

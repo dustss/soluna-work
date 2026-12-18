@@ -20,30 +20,41 @@ function demoGate(){
 }
 function stationShell(views){
   const unread=alerts().filter(e=>e.id>S.last).length;
-  const queue=S.tasks.filter(t=>t.status==='review'&&t.reviewer===me.id).length;
   const links=[
     ['home','House','我的驿站'],['tasks','ListChecks','全部任务'],['goals','Target','经营目标'],
-    ['outputs','FolderOpen','成果库'],['team','Users','团队成员'],
-    ...(me.manager?[['manage','SlidersHorizontal','管理中心',queue],['gantt','CalendarDays','任务甘特图'],
-      ['workflows','GitBranch','任务编排'],['minutes','NotebookPen','会议事项']]:[]),
-    ...(S.accounts?[['accounts','ShieldCheck','员工管理',S.applications.length]]:[])
+    ['outputs','FolderOpen',S.draftEnabled?'成果与知识':'成果库'],['team','Users','团队成员',S.applications?.length],
+    ...(me.manager?[['minutes','NotebookPen','会议事项']]:[])
   ];
-  if(!views[page]||!links.some(n=>n[0]===page))page='home';
-  const pageTitle=links.find(n=>n[0]===page)[2];
-  const link=([p,i,l,count])=>`<button type="button" data-a="nav" data-id="${p}" ${page===p?'class="active" aria-current="page"':''}>${ic(i)}<span>${l}</span>${count?'<em>'+count+'</em>':''}</button>`;
-  document.title=pageTitle+' · 任务驿站';
+  const taskViews=me.manager?{tasks:'任务列表',gantt:'甘特图',workflows:'任务编排'}:{};
+  if(!views[page]||!links.some(n=>n[0]===page)&&!taskViews[page])page='home';
+  const selected=taskViews[page]?'tasks':page;
+  const pageTitle=links.find(n=>n[0]===selected)[2];
+  const link=([p,i,l,count])=>`<button type="button" data-a="nav" data-id="${p}" ${selected===p?'class="active" aria-current="page"':''}>${ic(i)}<span>${l}</span>${count?'<em>'+count+'</em>':''}</button>`;
+  const viewsMenu=taskViews[page]?`<div class="viewSwitch" role="group" aria-label="任务视图">${Object.entries(taskViews).map(([id,label])=>
+    `<button type="button" data-a="taskView" data-id="${id}" aria-pressed="${id===page}">${label}</button>`).join('')}</div>`:'';
+  const create=btn('新建任务','create','','primary','Plus');
+  document.title=(taskViews[page]&&page!=='tasks'?taskViews[page]:pageTitle)+' · 任务驿站';
   app.innerHTML=`<div class="shell"><aside>${logo}
-    <nav class="stationActions" aria-label="常用操作">${links.slice(0,2).map(link).join('')}${btn('新建任务','create','','primary','Plus')}</nav>
-    <nav class="stationPages" aria-label="其他页面">${links.slice(2).map(n=>(n[0]==='manage'?'<small>管理</small>':'')+link(n)).join('')}</nav>
-    ${S.draftEnabled?btn('工作对话','talkHub','','talkNav','MessagesSquare')+btn('知识库','knowledge','','libraryNav','BookOpen'):''}
+    <nav class="stationActions" aria-label="常用操作">${links.slice(0,2).map(link).join('')}</nav>
+    <nav class="stationPages" aria-label="其他页面">${links.slice(2).map(link).join('')}</nav>
+    ${S.draftEnabled?btn('工作对话','talkHub','','talkNav','MessagesSquare'):''}
     <div class="railbottom">
     <button class="profile" data-a="profile" data-id="${me.id}">${avatar(me.id)}<span>${nameOf(me.id)}<small>${S.direct?'站内 #'+me.id:esc(me.team)} · ${me.manager?'管理员':'成员'}</small></span>${ic('ChevronsUpDown')}</button></div></aside>
-    <div class="main"><header>${ico('菜单','menu','Menu')}<b>${pageTitle}</b>
+    <div class="main"><header>${ico('菜单','menu','Menu')}<b>${pageTitle}</b>${viewsMenu}
       ${S.demo?btn('本机演示','demoRoles','','localTag'):''}<div class="grow"></div>
       ${taskTableActive()?taskSearchBox():'<button type="button" class="quickSearch" aria-label="搜索任务和成果" data-a="search">'+ic('Search')+'<span>搜索任务、成果</span><kbd>/</kbd></button>'}
+      ${create}
       <div class="notice">${ico('工作消息','inbox','Bell')}${unread?'<i></i>':''}</div>
       <button type="button" aria-label="${S.direct?'企业微信资料':'个人说明书'}" class="mepic" data-a="profile" data-id="${me.id}">${avatar(me.id)}</button></header>
       <main class="body">${views[page]()}</main></div></div>`;
+  placeCreateButton();
+}
+function placeCreateButton(){
+  const button=$('.shell [data-a=create]');
+  if(!button)return;
+  button.hidden=desktopTasks.matches&&!['home','tasks','workflows','gantt'].includes(page);
+  if(desktopTasks.matches)$('header .notice').before(button);
+  else $('.stationActions').append(button);
 }
 function eventOf(id){return S.events.find(e=>e.id===id)}
 function finalized(e){return e?.kind==='output'&&S.events.some(a=>a.source===e.id&&a.task===e.task&&['accept','complete'].includes(a.kind))}
@@ -132,37 +143,10 @@ function home(){
     <div class="cols homeBoard"><div class="stack">
     ${personalPanel(roleFilter==='all'?groups:board())}
     ${S.draftEnabled?'<section class="card" id="homeTalk" aria-label="工作对话"></section>':''}</div><div class="stack">
-    ${panel('等我回应 <small class="num">'+review.length+'</small>',attention(review),me.manager?btn('管理中心','nav','manage','ghost','ArrowUpRight'):ic('Inbox','faded'),'responses'+(review.length?'':' isEmpty'))}
+    ${panel('等我回应 <small class="num">'+review.length+'</small>',attention(review),ic('Inbox','faded'),'responses'+(review.length?'':' isEmpty'))}
     ${feed.length?panel('协作动态',feed.map(item).join(''),btn('消息','inbox','','ghost','ChevronRight'),'activity'):''}</div></div>`;
 }
 
-function downstream(id){
-  const seen=new Set([id]);
-  for(const start of seen)for(const l of S.links)
-    if(l.src===start&&l.kind!=='related'&&task(l.dst)?.status!=='done')seen.add(l.dst);
-  seen.delete(id);
-  return Array.from(seen,task).filter(Boolean);
-}
-function manage(){
-  const review=S.tasks.filter(canReview);
-  const risky=S.tasks.filter(t=>open(t)&&(late(t)||t.due.startsWith(date())||waiting(t).length)||
-    t.status==='review'&&t.reviewDue&&t.reviewDue<S.now.slice(0,16));
-  const roots=[...new Set(S.links.filter(l=>l.kind==='before'&&!adopted(l)).map(l=>l.src))]
-    .map(id=>({t:task(id),affected:downstream(id)})).filter(v=>v.t).sort((a,b)=>b.affected.length-a.affected.length);
-  const impacts=roots.map(({t,affected})=>`<article class="entry"><button class="focusLink" data-a="task" data-id="${t.id}"><b>${esc(t.title)}</b> ${ic('ArrowUpRight')}</button>
-    <p>${nameOf(t.owner)} · ${status(t)} · ${affected.length?'影响 '+affected.length+' 项后续工作':'暂未关联后续工作'}</p>
-    ${affected.map(n=>btn(n.title+' · '+dueLabel(n.due),'task',n.id,'tiny','GitBranch')).join('')}</article>`).join('');
-  const tools=btn('任务甘特图','nav','gantt','outline','CalendarDays')+btn('会议事项','nav','minutes','primary','NotebookPen');
-  return title('管理中心','查看任务进展、依赖和验收情况。','<div class="wrap">'+tools+'</div>')+registrationNotice()+
-    `<div class="cols"><div class="stack">${panel('任务依赖',impacts||empty('暂无未采用的必需输入'))}
-    ${panel('需要关注的工作',rows(risky))}</div><div class="stack">${panel('等我验收',attention(review))}
-    ${panel('成员安排',S.people.filter(p=>p.active).map(p=>{
-      const ts=S.tasks.filter(t=>t.owner===p.id&&open(t));
-      return `<button class="feedrow" data-a="filter" data-id="${p.id}">${avatar(p.id)}<div><b>${nameOf(p.id)}</b> · ${ts.length} 项待推进
-        <p>${ts.length?'最早截止 '+dueLabel(ts.map(t=>t.due).sort()[0]):'暂无待推进的主责任务'}</p>
-        </div>${ic('ChevronRight')}</button>`;
-    }).join(''))}</div></div>`;
-}
 function resultItem(e){
   const final=e.kind==='output',uses=S.adoptions.filter(a=>a.output===e.id);
   return `<article class="entry"><div class="between"><button class="focusLink" data-a="task" data-id="${e.task}"><b>${esc(task(e.task)?.title)}</b> ${ic('ArrowUpRight')}</button>
@@ -172,14 +156,18 @@ function resultItem(e){
     ${uses.map(a=>btn(task(a.task)?.title||'查看历史任务','task',a.task,'tiny','GitBranch')).join('')}</article>`;
 }
 function outputs(){
-  const personal=tab==='mine';
+  const personal=tab==='mine',knowledge=S.draftEnabled&&tab==='knowledge';
+  const tabs=[['all','成果与材料'],['mine','我的成果']];
+  if(S.draftEnabled)tabs.push(['knowledge','知识库']);
+  const filters=`<div class="viewSwitch libraryTabs" role="group" aria-label="资料分类">${tabs.map(([id,label])=>
+    `<button type="button" data-a="tab" data-id="${id}" aria-pressed="${tab===id}">${label}</button>`).join('')}</div>`;
+  const heading=title(S.draftEnabled?'成果与知识':'成果库',
+    S.draftEnabled?'查找已交付的成果，或整理成团队可复用的知识。':'查看已归档的成果与任务材料。',filters);
+  if(knowledge)return heading+knowledgeLibrary();
   const goods=S.events.filter(e=>personal?e.actor===me.id&&finalized(e):
     finalized(e)||e.kind==='material'||e.kind==='input'&&S.files.some(f=>f.event===e.id));
-  const filters='<div class="filters">'+btn('全部成果与材料','tab','all',personal?'':'chosen')+
-    btn('我的成果','tab','mine',personal?'chosen':'')+'</div>';
-  const heading=title('成果库','保留原件和作者，把已归档的版本用作新任务的输入。',filters);
   const list=panel((personal?'我的成果':'成果与材料')+' <small>'+goods.length+'</small>',
-    (goods.map(resultItem).join('')||empty('完成后，成果会按实际提交人归档','FolderCheck'))+more());
+    (goods.map(resultItem).join('')||empty('完成后，成果会按实际提交人归档','FolderCheck'))+more(),'','outputList');
   if(!personal)return heading+list;
   const receipts=S.events.filter(e=>e.kind==='adopt'&&e.target===me.id);
   return heading+`<div class="cols">${list}${panel('采用记录',receipts.map(item).join('')||

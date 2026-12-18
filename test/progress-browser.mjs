@@ -153,7 +153,7 @@ test('手机进展与附件、交付、拆分、关联和桌面验收，阻塞�
 
   await page.setViewportSize({width:1440,height:900});
   await role('chen');
-  await click('nav [data-id=manage]');
+  assert.equal(await loc('[data-a=nav][data-id=manage]').count(),0);
   await loc('.body').waitFor();
   assert.doesNotMatch(await loc('.body').innerText(),/协作与延期|等待协助|求助待处理|延期申请/);
   await click('nav [data-id=tasks]');

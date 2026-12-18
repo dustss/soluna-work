@@ -12,8 +12,9 @@ function profileTasksButton(id){
   return me.manager||id===me.id?btn('查看任务','filter',id,'outline'):'';
 }
 desktopTasks.addEventListener('change',()=>{
-  if(!S||page!=='tasks')return;
-  render();
+  if(!S)return;
+  if(page==='tasks')render();
+  else placeCreateButton();
 });
 function rememberTaskTable(){
   const list=$('.taskScroll'),field=$('#taskSearch');

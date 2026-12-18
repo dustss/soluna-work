@@ -47,23 +47,32 @@ async function request(path,body,signal){
   if(res.status===401){login(obj.demo,obj.accepting,'',{direct:obj.direct,wecom:obj.wecom,wecomOnly:obj.wecomOnly,wecomPair:obj.wecomPair,adminLogin:obj.adminLogin});return null}
   if(!res.ok)throw Object.assign(Error(obj.error||'请求未完成'),{status:res.status});return obj;
 }
-async function refresh(quiet=false){
+async function refresh(quiet=false,followLink=false){
   const n=++seq;
-  const flows=page==='workflows'||!S&&location.hash==='#workflows';
-  const all=historyAll||page==='tasks'||!S&&location.hash==='#tasks'||flows;
+  const route=!S||followLink;
+  const hash=location.hash.slice(1);
+  const target=route?hash:page;
+  const flows=target==='workflows';
+  const all=historyAll||['tasks','goals','outputs','knowledge'].includes(target)||flows;
   const r=await request('state?history='+(all?'all':'recent')+(flows?'&workflows=1':'')+'&v='+(quiet&&S?encodeURIComponent(S.ver):''));
   if(!r||r.same||seq!==n||quiet&&(dialog.open||saving||workflowPage.busy()))return;
-  if(!S&&r.workflows&&location.hash==='#workflows')page='workflows';
   const manager=!!r.people.find(p=>p.id===r.me)?.manager;
-  if(!S&&location.hash==='#gantt'&&manager)page='gantt';
-  if(!S&&location.hash==='#tasks')page='tasks';
-  if(!S){if(r.meetings&&location.hash==='#minutes')page='minutes';if(r.accounts&&location.hash==='#employees')page='accounts'}
-  if((S&&(S.me!==r.me||!!me.manager!==manager))||(['accounts','manage','minutes'].includes(page)&&!r.accounts&&!r.demo)){
+  if(route){
+    resetTaskFilters();
+    page=['tasks','goals','team','outputs'].includes(hash)?hash:'home';
+    if(hash==='employees')page='team';
+    if(hash==='knowledge'&&r.draftEnabled){page='outputs';tab='knowledge'}
+    if(hash==='minutes'&&r.meetings)page='minutes';
+    if(hash==='gantt'&&manager)page='gantt';
+    if(hash==='workflows'&&r.workflows)page='workflows';
+    if(followLink)window.scrollTo(0,0);
+  }
+  if((S&&(S.me!==r.me||!!me.manager!==manager))||page==='minutes'&&!r.meetings){
     workflowPage.reset();
     close();page='home';mode='all';resetTaskFilters();historyAll=false;resetMinutes();resetBoard();
   }
   // Leave the keyboard and IME alone while a member is writing on the dashboard.
-  if(quiet&&document.activeElement?.id==='wxLookup')return;
+  if(quiet&&document.activeElement?.matches('#wxLookup,#goalSearch,#findEntry'))return;
   if(quiet&&homeSession&&document.activeElement?.matches('#homeTalk textarea:focus'))return;
   const previousId=S?.events[0]?.id||0;
   const recent=quiet&&S?.me===r.me?r.events.filter(e=>e.id>previousId&&e.actor!==r.me&&e.target===r.me&&
@@ -81,14 +90,20 @@ async function refresh(quiet=false){
     notify(feedback[e.kind]);
   }
 }
+window.addEventListener('hashchange',()=>{
+  if(S&&!dialog.open&&!saving)refresh(false,true).catch(e=>notify(e.message));
+});
 function alerts(){return S.events.filter(e=>e.actor!==me.id&&!historicalRequests[e.kind]&&e.target===me.id)}
 function render(){
   const log=$('#homeTalk .turns');
   if(log&&homeSession)homeSession.scrollTop=log.scrollTop;
   const restoreTable=rememberTaskTable(),ganttTop=$('.ganttScroll')?.scrollTop;
-  stationShell({home,manage,accounts,minutes:minutesPage,tasks:taskList,team,goals,outputs,workflows:workflowPage.view,
+  stationShell({home,minutes:minutesPage,tasks:taskList,team,goals,outputs,workflows:workflowPage.view,
     gantt:typeof ganttPage!=='undefined'&&ganttPage.view});
+  const hash=page==='outputs'&&tab==='knowledge'?'knowledge':page;
+  if(location.hash.slice(1)!==hash&&(location.hash||page!=='home'))history.replaceState(null,'','#'+hash);
   if(page==='gantt')ganttPage.mount(ganttTop);
+  if(page==='outputs'&&tab==='knowledge')mountKnowledge();
   mountHomeTalk();
   if(page==='workflows')workflowPage.mount();
   restoreTable?.();
@@ -124,12 +139,53 @@ function taskFilters(){
 }
 function more(){return S.more?`<div class="foot">${btn('加载更早的记录','history','','outline','Archive')}</div>`:''}
 function goals(){
-  return title('经营目标','让每份交付都能找到对应的目标。',me.manager?btn('添加目标','goal','','primary','Plus'):'')+`<div class="stack">${S.goals.map(g=>{
-    const ts=S.tasks.filter(t=>t.goals.includes(g.id)),n=g.done;
-    return panel(ic('Target')+esc(g.name),`<div class="goal"><p>${esc(g.metric)}</p><progress value="${n}" max="${g.total||1}"></progress><small>${n} / ${g.total} 项关联工作已完成 · ${nameOf(g.owner)} 负责</small></div>`+(ts.length?rows(ts):''))
-  }).join('')||empty('等待主管设定经营目标','Target')}${more()}</div>`
+  const query=$('#goalSearch')?.value||'';
+  const add=me.manager?btn('新增目标','goal','','primary','Plus'):'';
+  return title('经营目标',`共 ${S.goals.length} 项目标，进度按你可见的关联任务统计。`,add)+
+    `<label class="pageSearch">${ic('Search')}<input id="goalSearch" type="search" value="${esc(query)}"
+      placeholder="搜索目标名称、衡量方式或负责人" aria-label="搜索经营目标"></label>
+    <div class="stack" id="goalResults">${goalResults(query)}</div>`;
+}
+function goalResults(query){
+  const term=query.trim().toLowerCase();
+  const list=S.goals.filter(g=>[g.name,g.metric,fullName(personOf(g.owner))].some(v=>v?.toLowerCase().includes(term)));
+  if(!list.length)return empty(term?'没有匹配的经营目标':me.manager?'还没有经营目标，点「新增目标」开始。':'暂无经营目标','Target');
+  return list.reverse().map(g=>{
+    const ts=S.tasks.filter(t=>t.goals.includes(g.id));
+    const tools=me.manager?'<div class="goalTools">'+btn('编辑','editGoal',g.id,'ghost','Pencil')+
+      btn('删除','deleteGoal',g.id,'ghost urgent')+'</div>':'';
+    const total=g.total?`已完成 ${g.done} / ${g.total} 项任务`:'暂无关联任务';
+    const progress=g.total?`<progress aria-label="任务完成进度" value="${g.done}" max="${g.total}"></progress>`:'';
+    return panel(ic('Target')+esc(g.name),`<div class="goal"><p>${esc(g.metric)}</p>${progress}
+      <small>${nameOf(g.owner)} 负责 · ${total}</small></div>`+(ts.length?rows(ts):''),tools,'goalCard');
+  }).join('')+more();
+}
+document.addEventListener('input',e=>{
+  if(e.target.id==='goalSearch')$('#goalResults').innerHTML=goalResults(e.target.value);
+});
+function goalForm(action,id){
+  if(!me.manager)return;
+  const g=action==='goal'?null:S.goals.find(g=>g.id===+id);
+  if(action!=='goal'&&!g)return notify('目标已变更，请刷新后重试。');
+  const meta=g?{goal:g.id,previous:{name:g.name,metric:g.metric,owner:g.owner}}:{};
+  if(action==='deleteGoal'){
+    const count=g.linked?`将解除与 ${g.linked} 项任务的关联${g.linked>g.total?'（含已废弃任务）':''}。`:'';
+    return form(action,'删除经营目标',`<div class="warnbox"><b>确认删除「${esc(g.name)}」？</b>
+      <p>${count}任务、成果和历史记录都会保留。删除后无法撤销。</p></div>`,
+      {...meta,linked:g.linked,confirmed:true},'确认删除');
+  }
+  const owner=g?.owner??me.id,old=personOf(owner);
+  const options=(!old.active?option(owner,fullName(old)+'（已停用）',owner):'')+peopleOptions(owner);
+  form(action,g?'编辑经营目标':'新增经营目标',
+    input('目标名称','name',g?.name)+sel('负责人','owner',options)+
+    area('预期客户价值与衡量方式','metric',g?.metric),meta,g?'保存修改':'新增目标');
+  const f=dialog.querySelector('form');
+  f.elements.namedItem('name').maxLength=80;
+  f.elements.metric.maxLength=500;
+  f.afterSave=()=>{if($('#goalSearch'))$('#goalSearch').value=''};
 }
 function team(){
+  if(S.accounts)return accounts();
   if(S.direct)return wecomBook.page();
   return title('团队成员','按专长、兴趣与协作习惯认识同事。',me.manager&&!S.direct&&!S.preparing?btn('添加成员','member','','primary','UserRoundPlus'):'')+`<div class="people">${S.people.filter(p=>p.active).map(p=>`<button class="card bio" data-a="profile" data-id="${p.id}">${avatar(p.id)}<h2>${nameOf(p.id)}</h2><p>${p.nickname?esc(p.name)+' · ':''}${esc(p.team)} · ${p.manager?'管理员':'成员'}</p><div>${tags(p.skills)}</div><p>${esc(p.intro||'尚未填写个人说明')}</p></button>`).join('')}</div>`;
 }
@@ -180,14 +236,15 @@ async function act(a,id){
   }
   switch(a){
     case 'syncDirectory':{
-      if(!S?.canAssign||saving)return;
+      if(!S?.canSync||saving)return;
       saving=true;
       const button=app.querySelector('[data-a="syncDirectory"]');
+      const label=button?.innerHTML;
       if(button){button.disabled=true;button.textContent='同步中…'}
       try{
         const r=await request('account',{action:'syncDirectory',confirmed:true});
         if(r){await refresh();notify(`同步完成，新增 ${r.added} 人，移除 ${r.archived} 人，${r.full?'全员':'可见范围'}共 ${r.total} 人`)}
-      }finally{saving=false;if(button){button.disabled=false;button.textContent='同步企微成员'}}
+      }finally{saving=false;if(button?.isConnected){button.disabled=false;button.innerHTML=label}}
       return;
     }
     case 'handoffReviewer':{
@@ -210,7 +267,7 @@ async function act(a,id){
     case 'signup':return signup();
     case 'backLogin':return login(localDemo,canApply,id);
     case 'forgot':return pop('忘记密码', '<p>请当面联系公司管理员核对身份，申请临时密码。用手机号和临时密码登录后，按提示设置新密码。临时密码 24 小时有效。</p><div class="foot">'+btn('知道了','close','','primary wide')+'</div>');
-    case 'registrations':close();page='accounts';accountTab='requests';window.scrollTo(0,0);break;
+    case 'registrations':close();page='team';accountTab='requests';window.scrollTo(0,0);break;
     case 'staffImport':if(S?.accounts)return openStaffImport();return;
     case 'accountTab':accountTab=id;break;
     case 'copyTemporary':{
@@ -228,7 +285,15 @@ async function act(a,id){
       await request('logout',{});
       if(S?.wecomOnly)pauseAutoLogin();
       return refresh();
-    case 'nav':close();if(id==='accounts')accountTab=S.applications?.length?'requests':'users';page=id;resetTaskFilters();window.scrollTo(0,0);if(id==='workflows')return refresh();break;
+    case 'nav':
+      close();
+      if(id==='team')accountTab=S.applications?.length?'requests':'users';
+      page=id;resetTaskFilters();window.scrollTo(0,0);break;
+    case 'taskView':
+      if(!me.manager||!['tasks','gantt','workflows'].includes(id))return;
+      page=id;window.scrollTo(0,0);
+      if(id==='workflows')return refresh();
+      break;
     case 'profile':return profile(+id);
     case 'task':
       if(!task(id)&&S.more){historyAll=true;await refresh()}
@@ -271,14 +336,14 @@ async function act(a,id){
     case 'openTalk':return openTalk(id);
     case 'talkHub':return talkHub();
     case 'newTalk':return talkHub('new');
-    case 'knowledge':return knowledgeLibrary();
+    case 'knowledge':close();page='outputs';tab='knowledge';window.scrollTo(0,0);break;
     case 'addKnowledge':return knowledgeEditor();
     case 'fromOutput':{
       const ev=eventOf(+id),t=task(ev.task);
       return knowledgeEditor(null,{title:t.title,body:ev.body,output:ev.id,sources:[{kind:'task',id:t.id,title:t.title+' · 成果 #'+ev.id}]});
     }
     case 'readKnowledge':return readKnowledge(id);
-    case 'goal':return form('goal','新增经营目标',input('目标名称','name')+area('预期客户价值与衡量方式','metric'));
+    case 'goal':case 'editGoal':case 'deleteGoal':return goalForm(a,id);
     case 'focus':await request('action',{action:a,task:+id,on:!S.focus.includes(+id)});return refresh();
     case 'password':return form(a,'修改密码',input('原密码','current','','password')+passwordFields());
     case 'editBio':if(S.direct)return;return form('profile','编辑个人说明书',input('欢迎同事称呼我为','nickname',me.nickname,'text',false,'例如 小林、Alice，留空则显示姓名')+area('个人介绍','intro',me.intro,false)+input('擅长的事 · 用顿号分隔','skills',me.skills,'text',false)+area('偏好的协作方式','habits',me.habits,false)+input('兴趣爱好','interests',me.interests,'text',false));
@@ -287,7 +352,7 @@ async function act(a,id){
     default:return;
   }
   render();
-  if(page==='tasks'&&S.more)await refresh();
+  if(['tasks','goals','outputs'].includes(page)&&S.more)await refresh();
 }
 document.addEventListener('click',e=>{
   if($('aside.shown')&&!dialog.open&&!e.target.closest('aside')&&!e.target.closest('[data-a=menu]')){$('aside').classList.remove('shown');return}
@@ -307,7 +372,7 @@ document.addEventListener('submit',async e=>{
   e.preventDefault();if(saving)return;
   const f=e.target,fd=new FormData(f),a=f.dataset.action,err=f.querySelector('.error');
   const p={...Object.fromEntries(fd),...(f.meta||{}),action:a};
-  const success={visibility:'可见范围已保存',plan:'个人安排已保存，交付日期不变',adopt:'已采用，原作者可以看到这次使用',create:'任务已发布',accept:'验收通过，成果已归档',output:'成果已提交，等待验收',progress:'进展已更新'};
+  const success={goal:'目标已新增',editGoal:'目标已更新',deleteGoal:'目标已删除',visibility:'可见范围已保存',plan:'个人安排已保存，交付日期不变',adopt:'已采用，原作者可以看到这次使用',create:'任务已发布',accept:'验收通过，成果已归档',output:'成果已提交，等待验收',progress:'进展已更新'};
   if(me?.manager&&fd.has('audienceMode')){
     p.visibility=readAudience(f);
     delete p.audienceMode;delete p.viewPeople;delete p.viewDepartments;
@@ -352,6 +417,9 @@ document.addEventListener('submit',async e=>{
     if(a==='plan'&&reopen)detail(reopen);
     if(completed)celebrate();else notify(r.created?'已发布 '+r.created+' 项任务':success[a]||'已保存');
   }catch(ex){
+    if((a==='editGoal'||a==='deleteGoal')&&ex.status===409){
+      try{await refresh()}catch{}
+    }
     if(f.returnToList&&ex.status===409){
       // Keep typed changes available for copying while refreshing the list behind the form.
       try{await refresh();ex.message='任务已更新。请关闭此窗口，在最新列表中重新操作。'}catch{}

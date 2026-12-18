@@ -365,19 +365,30 @@ function conversationForm(host,saved=null,draft=null){
   renderTalk();
 }
 
-async function knowledgeLibrary(){
-  const r=await request('knowledge');if(!r)return;
-  wideTalk(talkHeader('团队知识库')+`<div class="draftBody"><div class="refine">
-    <input type="search" id="findEntry" placeholder="按标题或摘要查找" aria-label="查找知识">
-    ${btn('新建条目','addKnowledge','','primary','Plus')}</div>
-    <p>已发布的知识全员可见。工作对话可以直接引用这些资料。</p>
-    <div class="threadList" id="entries"></div></div>`);
-  const box=$('#findEntry');
-  box.oninput=()=>{
-    $('#entries').innerHTML=r.list.filter(x=>(x.title+x.excerpt).toLowerCase().includes(box.value.trim().toLowerCase())).map(x=>
-      `<button data-a="readKnowledge" data-id="${x.id}"><span><small>${nameOf(x.editor)} · ${when(x.updated)} · v${x.revision}</small><b>${esc(x.title)}</b><small>${esc(x.excerpt)}</small></span>${ic('ChevronRight')}</button>`
-    ).join('')||empty('暂无匹配条目。也可以在对话中把有用的结论整理成知识。','BookOpen');
-  };box.oninput();
+function knowledgeLibrary(){
+  const query=$('#findEntry')?.value||'';
+  return panel('团队知识库',`<div class="draftBody">
+    <label class="pageSearch">${ic('Search')}<input type="search" id="findEntry" value="${esc(query)}"
+      placeholder="按标题或摘要查找" aria-label="查找知识"></label>
+    <div class="threadList" id="entries" aria-live="polite">正在加载知识条目…</div></div>`,
+    btn('新建条目','addKnowledge','','primary','Plus'));
+}
+async function mountKnowledge(){
+  const box=$('#findEntry'),entries=$('#entries');
+  if(!box)return;
+  try{
+    const r=await request('knowledge');
+    if(!r||!box.isConnected)return;
+    box.oninput=()=>{
+      const term=box.value.trim().toLowerCase();
+      entries.innerHTML=r.list.filter(x=>(x.title+x.excerpt).toLowerCase().includes(term)).map(x=>
+        `<button data-a="readKnowledge" data-id="${x.id}"><span><small>${nameOf(x.editor)} · ${when(x.updated)} · v${x.revision}</small><b>${esc(x.title)}</b><small>${esc(x.excerpt)}</small></span>${ic('ChevronRight')}</button>`
+      ).join('')||empty(term?'没有匹配的知识条目。':'暂无知识条目，可以新建条目或从成果整理。','BookOpen');
+    };
+    box.oninput();
+  }catch(error){
+    if(box.isConnected)entries.textContent=error.message;
+  }
 }
 async function readKnowledge(key){
   const [id,version]=key.split('-').map(Number);
@@ -431,6 +442,7 @@ function knowledgeEditor(article=null,draft=null){
       const r=await request('knowledge',{title:f.elements.entryTitle.value,body:f.elements.entryBody.value,asUser:me.id,confirmed:true,
         origin:draft?.origin,output:draft?.output,id:article?.id,revision:article?.revision});
       if(!r)return;
+      if($('#findEntry')){$('#findEntry').value='';render()}
       await readKnowledge(String(r.id));notify('知识条目已保存');
     }catch(ex){f.querySelector('.error').textContent=ex.message}
     finally{saving=false;e.submitter.disabled=false}
