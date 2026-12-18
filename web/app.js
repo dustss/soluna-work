@@ -25,8 +25,9 @@ const date=()=>S.now.slice(0,10),short=v=>v?.slice(5,16).replace('T',' ')||'';
 const when=v=>v?.startsWith(date())?'今天 '+v.slice(11,16):short(v);
 function dueLabel(value){
   const day=deadlines.day(value);
-  if(day===date())return '今天';
-  return day.slice(0,4)===date().slice(0,4)?day.slice(5):day;
+  if(!day)return '待定';
+  const label=day===date()?'今天':day===deadlines.next(date())?'明天':day.slice(0,4)===date().slice(0,4)?day.slice(5):day;
+  return label+' '+deadlines.at(value).slice(11,16);
 }
 const open=t=>t?.status==='doing',mine=t=>t.owner===me.id||t.helpers.includes(me.id),late=t=>open(t)&&deadlines.passed(t.due,S.now);
 const status=t=>`<span class="tag ${t.status}">${stages[t.status]}</span>`;
@@ -35,11 +36,22 @@ const empty=(label,icon='CircleCheck',extra='')=>`<div class="empty">${ic(icon)}
 const panel=(label,body,side='',cls='')=>`<section class="card ${cls}"><div class="between cardtop"><h2>${label}</h2>${side}</div>${body}</section>`;
 const item=(e)=>`<button class="feedrow" data-a="task" data-id="${e.task}">${avatar(e.actor)}<div><b>${nameOf(e.actor)}</b> ${labels[e.kind]}<p>${esc(task(e.task)?.title)}</p><small>${when(e.at)}</small></div></button>`;
 const notify=msg=>{let el=$('#toast');(dialog.open?dialog:document.body).append(el);el.textContent=msg;el.hidden=false;clearTimeout(timer);timer=setTimeout(()=>el.hidden=true,3500)};
-function close(){document.body.append($('#toast'));dialog.close();dialog.className='';dialog.innerHTML='';cur=0}
+function close(restore=true){
+  const origin=taskOrigin;taskOrigin=null;
+  document.body.append($('#toast'));dialog.close();dialog.className='';dialog.innerHTML='';cur=0;
+  document.querySelector('.activeTask')?.classList.remove('activeTask');
+  if(restore)returnToRow(origin);
+}
 function show(html,drawer=false){
-  document.body.append($('#toast'));dialog.className=drawer?'drawer':'';
+  document.body.append($('#toast'));
+  const dock=drawer&&desktopTasks.matches&&['home','tasks'].includes(page);
+  if(dialog.open&&dock!==dialog.classList.contains('docked'))dialog.close();
+  dialog.className=drawer?'drawer'+(dock?' docked':''):'';
   dialog.innerHTML=html;
-  if(!dialog.open)dialog.showModal();dialog.scrollTop=0;
+  if(!dialog.open){if(dock)dialog.show();else dialog.showModal()}
+  dialog.scrollTop=0;
+  document.querySelector('.activeTask')?.classList.remove('activeTask');
+  if(dock)app.querySelector(`tr[data-task="${cur}"],.workItem[data-id="${cur}"]`)?.closest('tr,.workRow')?.classList.add('activeTask');
 }
 async function request(path,body,signal){
   const res=await fetch('/api/'+path,{signal,method:body?'POST':'GET',headers:{'X-Soluna':'1',...(body instanceof FormData?{}:{'Content-Type':'application/json'})},body:body instanceof FormData?body:body?JSON.stringify(body):undefined});
@@ -96,7 +108,7 @@ async function refresh(quiet=false,followLink=false){
   const previousId=S?.events[0]?.id||0;
   const recent=quiet&&S?.me===r.me?r.events.filter(e=>e.id>previousId&&e.actor!==r.me&&e.target===r.me&&
     (['accept','recognize','thanks','adopt'].includes(e.kind)||['output','reviewHandoff'].includes(e.kind)&&r.tasks.some(t=>t.id===e.task&&t.status==='review'&&t.reviewer===r.me))):[];
-  S=r;stateReceivedAt=Date.now();me=personOf(r.me);if(S.accepting!==undefined)canApply=S.accepting;render();
+  S=r;stateReceivedAt=Date.now();me=personOf(r.me);workNotes.sync();if(S.accepting!==undefined)canApply=S.accepting;render();
   if(entry==='new')compose();
   if(entry==='talk'){
     if(S.draftEnabled)talkHub();
@@ -146,9 +158,9 @@ function rows(ts,plan=false){
     const marked=S.focus.includes(t.id),last=S.events.find(e=>e.task===t.id&&['progress','material','return','output'].includes(e.kind));
     return `<article class="row">${plan&&open(t)?ico(marked?'移出今日':'加入今日','focus','Star',t.id).replace('class="icon"','class="icon '+(marked?'gold':'')+'"'):avatar(t.owner)}
     <button class="rowbody" data-a="task" data-id="${t.id}"><div class="rowtitle">${t.visibility?ic('Lock','taskLock'):''}${t.priority===1&&open(t)?ic('Flag','urgent'):''}${esc(t.title)}</div>
-    <p>${!plan?nameOf(t.owner)+' · ':''}${esc(last?.body||t.brief)}</p></button>
+    <p>${!plan?nameOf(t.owner)+' · ':''}${esc(last?.body||t.brief)}</p>${page==='tasks'&&taskNext(t)?'<small class="nextLine">'+taskNext(t)+'</small>':''}</button>
     <button class="due ${late(t)?'urgent':''}" data-a="task" data-id="${t.id}">${status(t)}<small>${t.status==='done'?when(t.finished):dueLabel(t.due)}${late(t)?' 已超期':''}</small></button>
-    ${ico('查看任务','task','ChevronRight',t.id)}</article>`;
+    ${ico('查看任务','task','ChevronRight',t.id)}${page==='tasks'&&open(t)&&mine(t)?'<div class="mobileRowActions">'+quickButtons(t)+'</div>':''}</article>`;
   }).join('');
 }
 function attention(review){
@@ -158,7 +170,7 @@ function taskInTab(t,key){
   switch(key){
     case 'all':return t.status!=='discarded';
     case 'due':return open(t)&&t.due.slice(0,10)<=date();
-    case 'reviewMe':return t.status==='review'&&t.reviewer===me.id;
+    case 'reviewMe':return canReview(t);
     case 'active':return open(t);
     case 'dayDone':return t.owner===me.id&&t.status==='done'&&t.finished.startsWith(date());
     default:return t.status===key;
@@ -349,7 +361,15 @@ async function act(a,id){
     case 'link':return linkForm(+id);
     case 'unlink':return removeLink(+id);
     case 'tab':tab=id;if(taskTableActive())return updateTaskTable();break;
-    case 'stat':page='tasks';resetTaskFilters('assigned');tab=id;break;
+    case 'stat':page='tasks';resetTaskFilters(id==='reviewMe'?'mine':'assigned');tab=id;window.scrollTo(0,0);break;
+    case 'myScope':{
+      page='tasks';resetTaskFilters(id==='reviewMe'?'mine':id);
+      if(id==='reviewMe')tab='reviewMe';
+      if(id==='assigned')tab='doing';
+      window.scrollTo(0,0);
+      if($('.taskScroll'))$('.taskScroll').scrollTop=0;
+      break;
+    }
     case 'filter':
       if(+id!==me.id&&!me.manager)return;
       close();page='tasks';resetTaskFilters(+id===me.id?'mine':'company',+id===me.id?0:+id);break;
@@ -368,11 +388,10 @@ async function act(a,id){
     case 'split':return newTask(+id);
     case 'create':
       if(canManageTable())return tableEditor();
-      return page==='workflows'||!S.draftEnabled?compose():talkHub('create');
-    case 'progressTalk':
-      if(!open(task(id))||!mine(task(id)))return notify('这项任务已不能更新，请刷新后查看。');
-      if(S.draftEnabled)return homeSession.focus('progress',+id);
-      return manualProgress(task(id));
+      return compose();
+    case 'talkCreate':return talkHub('create');
+    case 'progressTalk':return openQuick(task(id),'progress');
+    case 'finishTask':return openQuick(task(id),'output');
     case 'talks':return conversationHistory(+id);
     case 'openTalk':return openTalk(id);
     case 'talkHub':return talkHub();
@@ -399,10 +418,23 @@ document.addEventListener('click',e=>{
   if($('aside.shown')&&!dialog.open&&!e.target.closest('aside')&&!e.target.closest('[data-a=menu]')){$('aside').classList.remove('shown');return}
   const b=e.target.closest('[data-a]');if(!b||saving)return;
   if(b.closest('aside'))b.closest('aside').classList.remove('shown');
+  if(!dialog.contains(b)){
+    if(dialog.classList.contains('docked'))close(false);
+    if(['task','progressTalk','finishTask'].includes(b.dataset.a))rememberRow(b);
+  }
   act(b.dataset.a,b.dataset.id).catch(e=>notify(e.message))
 });
 document.addEventListener('keydown',e=>{
-  if(!S||saving||dialog.open||e.ctrlKey||e.metaKey||e.altKey||e.target.matches('input,select,textarea'))return;
+  if(e.isComposing||e.keyCode===229||!S||saving)return;
+  if(dialog.open){
+    if(e.key==='Escape'&&dialog.classList.contains('docked')){e.preventDefault();close();return}
+    if(e.key==='Enter'&&(e.ctrlKey||e.metaKey)&&!e.altKey&&!e.shiftKey&&dialog.contains(e.target)){
+      const f=e.target.closest('form.taskUpdate,form[data-action=create]'),submit=f?.querySelector('button[type=submit],.footer .primary');
+      if(submit&&!submit.disabled){e.preventDefault();f.requestSubmit(submit)}
+    }
+    return;
+  }
+  if(e.ctrlKey||e.metaKey||e.altKey||e.target.matches('input,select,textarea'))return;
   if(e.key==='/'){e.preventDefault();act('search','')}
   if(e.key==='Escape')$('aside')?.classList.remove('shown');
 });
@@ -413,6 +445,10 @@ document.addEventListener('submit',async e=>{
   if(a==='meetingText'||a==='meetingTextSave')return submitMeetingText(f,a,err);
   const fd=new FormData(f);
   const p={...Object.fromEntries(fd),...(f.meta||{}),action:a};
+  if(f.simple&&a==='create'){
+    p.brief=p.brief.trim()||p.title.trim();
+    p.requirements=p.requirements.trim()||p.title.trim();
+  }
   const success={goal:'目标已新增',editGoal:'目标已更新',deleteGoal:'目标已删除',meetingDelete:'会议事项已删除',visibility:'可见范围已保存',plan:'个人安排已保存，交付日期不变',adopt:'已采用，原作者可以看到这次使用',create:'任务已发布',accept:'验收通过，成果已归档',output:'成果已提交，等待验收',progress:'进展已更新',handoffReviewer:'验收人已更新'};
   if(me?.manager&&fd.has('audienceMode')){
     p.visibility=readAudience(f);
@@ -446,14 +482,19 @@ document.addEventListener('submit',async e=>{
     for(const file of f.attachments||fd.getAll('files'))if(file.size)body.append('files',file);
     const r=await request('action',body);if(!r)return;
     if(a==='meetingPublish'||a==='meetingNew'||a==='meetingRevise')resetMinutes();
-    const reopen=cur;
+    const reopen=cur,origin=taskOrigin;
     f.afterSave?.();
-    close();await refresh();
+    close();
+    try{await refresh()}catch{return notify('已保存，列表刷新失败，请刷新后查看。')}
     const completed=a==='output'&&task(p.task)?.status==='done';
-    if(f.returnHome)return completed?celebrate():notify(success[a]||'已保存');
+    if(f.returnHome){
+      returnToRow(origin);
+      if(a==='output'&&task(p.task)?.status==='review')return notify('已提交，等'+preferred(personOf(task(p.task).reviewer))+'验收');
+      return completed?celebrate():notify(success[a]||'已保存');
+    }
     if(f.returnToList&&canManageTable())return tableSaved(r,a);
     if(f.resumeTalk){await openTalk(f.resumeTalk);if(completed)celebrate();else notify(success[a]||'已保存');return}
-    if(r.task&&task(r.task))detail(r.task);
+    if(r.task&&task(r.task)){taskOrigin=origin;detail(r.task)}
     if(r.meeting)openMinute(r.meeting);
     if(a==='plan'&&reopen)detail(reopen);
     if(completed)celebrate();else notify(r.created?'已发布 '+r.created+' 项任务':success[a]||'已保存');

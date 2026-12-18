@@ -206,8 +206,10 @@ function compose(t=null,parent=null,goal=null,wide=false){
     }
   }
   f.addEventListener('change',sync);sync();
+  if(!fixedPeople)ownerPicker(f);
+  if(!t&&!parents.length&&!goal)fastCreate(f);
 }
-// Share one text box and file selection. Switching to a result never submits it.
+// Drafts are independent. Switching never publishes or silently copies a progress note.
 function updateForm(t,lockedMode=''){
   const canSubmit=t.owner===me.id&&!t.pendingReviewer&&t.mode!=='unconfirmed';
   const heading=lockedMode?'':canSubmit?
@@ -220,6 +222,7 @@ function updateForm(t,lockedMode=''){
     <div class="resultHint" hidden></div>
     ${checks?'<fieldset class="checkList" hidden disabled><legend>逐项确认</legend>'+checks+'</fieldset>':''}
     <textarea name="body" rows="3"></textarea>
+    <div class="draftTools"><small role="status"></small><button type="button" class="btn ghost reuseProgress" hidden>带入上次进展</button></div>
     <div class="selectedFiles" aria-live="polite" hidden></div>
     <label class="check" hidden><input type="checkbox" name="restricted">附件仅任务相关成员与管理者可见</label>
     <div class="error" role="alert"></div>
@@ -228,14 +231,39 @@ function updateForm(t,lockedMode=''){
       <button class="btn primary" type="submit"></button>
     </div></div></form>`;
 }
-function bindUpdate(t,mode='progress'){
+function bindUpdate(t,mode='progress',persist=true){
   const f=dialog.querySelector('.taskUpdate'),el=f.elements,submit=f.querySelector('[type=submit]');
   const list=f.querySelector('.selectedFiles'),hint=f.querySelector('.resultHint'),error=f.querySelector('.error');
   const checks=f.querySelector('.checkList'),self=t.mode==='self',direct=t.mode==='none';
   f.meta={task:t.id,version:t.version};
+  const info=f.querySelector('.draftTools small'),reuse=f.querySelector('.reuseProgress');
+  const existing=S.events.find(e=>e.task===t.id&&e.kind==='progress'&&e.body?.trim());
+  const modes=new Map();
   f.attachments=[];
+  const remember=()=>{
+    if(!persist||!f.dataset.action)return;
+    const text=el.body.value;
+    workNotes.put(t,f.dataset.action,text,!!f.attachments.length);
+    info.textContent=(text?'草稿已保留在本页':'')+(f.attachments.length?' · 关闭后需重选附件':'');
+    reuse.hidden=f.dataset.action!=='output'||!existing||!!text;
+  };
+  el.body.oninput=remember;
+  reuse.onclick=()=>{
+    if(!existing||el.body.value||saving)return;
+    el.body.value=existing.body;
+    remember();el.body.focus();
+  };
   f.setMode=action=>{
     const result=action==='output',missing=result?blockers(t):[];
+    if(result&&!finishName(t)||f.dataset.action===action)return;
+    if(f.dataset.action)modes.set(f.dataset.action,{files:f.attachments,restricted:el.restricted.checked});
+    const saved=modes.get(action),draft=persist?workNotes.read(t,action):{text:''};
+    f.attachments=saved?.files||[];
+    el.restricted.checked=saved?.restricted||false;
+    el.body.value=draft.text;
+    info.textContent=(draft.text?'已恢复草稿':'')+(draft.attached?(f.attachments.length?' · 关闭后需重选附件':' · 请重新添加附件'):'');
+    reuse.hidden=!persist||!result||!existing||!!draft.text;
+    draw();
     f.dataset.action=action;
     for(const b of f.querySelectorAll('.updateModes button'))b.setAttribute('aria-pressed',String(b.dataset.a===action));
     el.body.setAttribute('aria-label',result?'成果说明':'进展说明');
@@ -246,6 +274,7 @@ function bindUpdate(t,mode='progress'){
     hint.classList.toggle('warning',!!missing.length);
     hint.innerHTML=missing.length?missing.map(esc).join(' · '):result?
       (direct?'无需验收，提交成果后直接完成':self?'按实际结果确认，完成后直接归档':'提交后将通知 '+nameOf(t.reviewer)+' 验收')+(t.fileRequired?' · 必须添加交付附件':''):'';
+    if(missing.length)hint.insertAdjacentHTML('beforeend',blockerLinks(t));
     submit.disabled=!!missing.length;
     submit.textContent=result?direct?'提交并完成':self?'确认完成':'提交验收':'保存进展';
     error.textContent='';
@@ -264,29 +293,30 @@ function bindUpdate(t,mode='progress'){
     }
     if(files.some(file=>!file.size)){error.textContent='本次选择含空文件，请重新选择。';return}
     f.attachments=files;
-    draw();
+    draw();remember();
   };
   list.onclick=e=>{
     const b=e.target.closest('[data-remove-file]');if(!b||saving)return;
     f.attachments.splice(+b.dataset.removeFile,1);
-    draw();
+    draw();remember();
   };
   f.onsubmit=e=>{
     const output=f.dataset.action==='output';
-    if(el.body.value.length>el.body.maxLength)error.textContent='内容太长，最多可填写 '+el.body.maxLength+' 个字符。';
+    if(output&&blockers(t).length)error.textContent='请先完成前置要求。';
+    else if(el.body.value.length>el.body.maxLength)error.textContent='内容太长，最多可填写 '+el.body.maxLength+' 个字符。';
     else if(output&&t.fileRequired&&!f.attachments.length)error.textContent='请添加约定的交付附件。';
     else if(!el.body.value.trim()&&!f.attachments.length&&!(output&&self))
       error.textContent=output?'请填写成果说明或添加交付附件。':'请填写进展或添加附件。';
     else return;
     e.preventDefault();e.stopPropagation();
   };
-  draw();
+  if(persist)f.afterSave=()=>workNotes.put(t,f.dataset.action,'');
   f.setMode(mode);
 }
 function confirmUpdate(t,action){
   show(`<div class="dialogtop"><h2>${labels[action]}</h2><div class="grow"></div>${ico('关闭','close','X')}</div>
     <div class="inside">${updateForm(t,action)}</div>`);
-  bindUpdate(t,action);
+  bindUpdate(t,action,false);
 }
 function planForm(id){
   const t=task(id),day=planOf(id).day||'';

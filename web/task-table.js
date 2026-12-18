@@ -79,14 +79,14 @@ document.addEventListener('change',e=>{
 function taskList(){
   const scope=taskScope(),{tabs,body}=taskResults(scope);
   if(!taskTableActive())return `<section class="card taskList" aria-label="全部任务">
-    <div class="taskListToolbar">${scope.controls}
+    <div class="taskListToolbar">${taskShortcuts()}${scope.controls}
       ${search?btn('清除搜索 · '+search,'clearTaskSearch','','outline taskQuery','X'):''}
       <div class="taskListFilters" role="group" aria-label="任务状态">${tabs}</div>
     </div>${body}</section>`;
   return `<section class="card taskPanel" aria-label="全部任务">
+    <div class="scopeBar">${taskShortcuts()}${scope.controls}</div>
     <div class="taskToolbar">
       <div class="boardTabs" id="taskTabs">${tabs}</div>
-      ${scope.controls}
     </div>
     <div class="taskScroll">${body}</div></section>`;
 }
@@ -130,10 +130,12 @@ function taskTableRow(t,progress){
   const id=t.id,overdue=late(t);
   const priority=['','紧急','常规','较低'][t.priority];
   const reviewLate=t.status==='review'&&t.reviewDue&&t.reviewDue<S.now.slice(0,16);
-  const due=dueLabel(t.due);
+  const due=dueLabel(t.due),next=taskNext(t);
+  const quick=quickButtons(t);
+  const main=quick||btn(canReview(t)?'处理验收':t.creator===me.id&&open(t)?'跟进':'查看','task',id,'ghost');
   return `<tr data-task="${id}">
     <td><button type="button" class="taskSubject" data-a="task" data-id="${id}" title="${esc(t.title)}">
-      <b>${t.visibility?ic('Lock','taskLock'):''}${esc(t.title)}</b><small>#${id}　${esc(progress)}</small>
+      <b>${t.visibility?ic('Lock','taskLock'):''}${esc(t.title)}</b><small>#${id}　${next?'<span class="nextLine">'+next+' · </span>':''}${esc(progress)}</small>
     </button></td>
     <td><div class="taskPerson" title="${esc(fullName(personOf(t.owner)))}">${avatar(t.owner)}<span>${nameOf(t.owner)}</span></div></td>
     <td class="taskReviewer" title="${t.mode==='none'?'无需验收':esc(fullName(personOf(t.reviewer)))}">${t.mode==='none'?'无需验收':t.pendingReviewer?'<span class="warning">待交接</span>':t.mode==='unconfirmed'?'待指定':t.mode==='self'?'自验':nameOf(t.reviewer)}</td>
@@ -142,12 +144,13 @@ function taskTableRow(t,progress){
       ${overdue?'<small>已逾期</small>':reviewLate?'<small class="urgent">验收逾期</small>':t.finished?'<small>'+when(t.finished)+' 完成</small>':''}</td>
     <td>${status(t)}</td>
     <td><div class="taskActions" role="group" aria-label="${esc(t.title)}">
-      ${btn('查看','task',id,'ghost')}${me.manager?btn('编辑','edit',id,'ghost')+btn('删除','deleteTask',id,'removeTask'):''}
+      ${main}${me.manager?'<div class="manageActions">'+btn('编辑','edit',id,'ghost')+btn('删除','deleteTask',id,'removeTask')+'</div>':''}
     </div></td></tr>`;
 }
 function updateTaskTable(){
   const {tabs,body}=taskResults();
   $('#taskTabs').innerHTML=tabs;
+  $('.scopeBar .personalScopes').outerHTML=taskShortcuts();
   const container=$('.taskScroll');
   container.innerHTML=body;
   container.scrollTop=0;

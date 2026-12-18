@@ -94,7 +94,7 @@ test('首页在桌面和手机统一显示指派任务和协作任务，保留�
   const arrange=personal.locator('[data-a=arrange]');
   assert.equal(await arrange.count(),0);
   assert.equal(await personal.locator('.workFoot,.move').count(),0);
-  await personal.locator('[data-a=create]').click();
+  await page.locator('header [data-a=create]').click();
   await page.locator('dialog form[data-action=create]').waitFor();
   await page.keyboard.press('Escape');
   await page.setViewportSize({width:1440,height:900});
@@ -130,9 +130,9 @@ test('首页在桌面和手机统一显示指派任务和协作任务，保留�
   await page.keyboard.press('Escape');
   await personal.locator('[data-a=boardTab][data-id=checking]').click();
   assert.equal(await row(ids.helperReview).count(),1);
-  assert.equal(await row(ids.review).count(),1);
-  assert.match(await row(ids.review).innerText(),/待你验收/);
-  assert.equal(await row(ids.overlap).count(),1);
+  assert.equal(await row(ids.review).count(),0);
+  assert.equal(await row(ids.overlap).count(),0);
+  assert.equal(Number(await page.locator('.tripStats [data-id=reviewMe] b').innerText()),await responses.locator('.attention').count());
   assert.equal(await responses.locator('.attention[data-id="'+ids.overlap+'"]').count(),1);
   await row(ids.helperReview).click();
   assert.equal(await page.locator('dialog [data-a=accept], dialog [data-a=return]').count(),0);
@@ -144,7 +144,7 @@ test('首页在桌面和手机统一显示指派任务和协作任务，保留�
   assert.equal(await api({action:'accept',task:ids.helperReview,source:ids.helperOutput}),403);
   assert.equal(await api({action:'progress',task:ids.creator,body:'尝试更新'}),403);
 
-  await row(ids.overlap).click();
+  await responses.locator('.attention[data-id="'+ids.overlap+'"]').click();
   await page.locator('dialog [data-a=return]').click();
   await page.locator('dialog form[data-action=return] [name=body]').fill('请补充核对结果');
   await page.locator('dialog form[data-action=return] .footer .primary').click();

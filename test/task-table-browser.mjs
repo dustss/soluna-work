@@ -54,7 +54,7 @@ test('全员共享桌面表格，管理员在全部任务中连续操作，窄�
     await page.goto(origin);
     await click('[data-a=demo][data-id=chen]');
     await loc('.tripStats').waitFor();
-    assert.deepEqual(await loc('.tripStats button').evaluateAll(list=>list.map(b=>b.dataset.id)),['doing','review','dayDone']);
+    assert.deepEqual(await loc('.tripStats button').evaluateAll(list=>list.map(b=>b.dataset.id)),['doing','reviewMe','dayDone']);
     await click(nav);
     await row(1).waitFor();
     assert.equal(await loc('tbody tr').count(),10);
@@ -78,7 +78,7 @@ test('全员共享桌面表格，管理员在全部任务中连续操作，窄�
     await search.fill('仓库已完成');
     assert.equal(await loc('tbody tr').count(),1);
     await search.fill('#2');
-    await action(2,'查看');
+    await row(2).locator('.taskSubject').click();
     await loc('dialog.drawer').waitFor();
     await page.keyboard.press('Escape');
     await waitClose();
@@ -104,6 +104,7 @@ test('全员共享桌面表格，管理员在全部任务中连续操作，窄�
     assert.equal(await due.inputValue(),chosen);
     assert.equal(await loc('dialog [name=reviewDue],dialog [name=criteria],dialog [name=deliverable]').count(),0);
     await loc('dialog [name=title]').fill('核对海外样品出库清单');
+    await click('dialog .extraTerms summary');
     await loc('dialog [name=brief]').fill('确认每种颜色的可发数量');
     const requirements='出库清单\n数量和型号一致';
     await loc('dialog [name=requirements]').fill(requirements);
@@ -127,8 +128,8 @@ test('全员共享桌面表格，管理员在全部任务中连续操作，窄�
     assert.equal(created.reviewer,4);
     assert.equal(created.reviewDue,null);
     assert.equal(await row(11).locator('td.taskDeadline').getAttribute('title'),chosen);
-    assert.doesNotMatch(await row(11).locator('td.taskDeadline').innerText(),/\d\d:\d\d/);
-    await action(1,'查看');
+    assert.match(await row(11).locator('td.taskDeadline').innerText(),/19:00/);
+    await row(1).locator('.taskSubject').click();
     assert.equal(await loc('dialog [data-a=extension],dialog [name=proposed]').count(),0);
     await loc('dialog form[data-action=progress]').waitFor();
     await click('dialog [data-a=output]');
@@ -197,7 +198,7 @@ test('全员共享桌面表格，管理员在全部任务中连续操作，窄�
     await screen('tasks-delete-related');
     await submit();
     await row(8).waitFor({state:'hidden'});
-    await action(3,'查看');
+    await row(3).locator('.taskSubject').click();
     await loc('dialog.drawer').waitFor();
     await page.keyboard.press('Escape');
     assert.equal(await loc('[data-a=toggleView]').count(),0);
@@ -273,7 +274,7 @@ test('全员共享桌面表格，管理员在全部任务中连续操作，窄�
     await page.reload();
     await click('header [data-a=menu]');
     await click('aside [data-a=nav][data-id=home]');
-    await click('#homeTalk [data-a=create]');
+    await click('#homeTalk [data-a=talkCreate]');
     await click('#manualDraft');
     assert.equal(await due.inputValue(),'2027-12-31');
     await page.clock.fastForward(21000);
@@ -289,14 +290,14 @@ test('全员共享桌面表格，管理员在全部任务中连续操作，窄�
         deliverable:'清单',criteria:'逐项核对',helpers:[],inputs:[],warnings:[]
       }]
     }}));
-    await click('#homeTalk [data-a=create]');
+    await click('#homeTalk [data-a=talkCreate]');
     assert.equal(await dialog.count(),0);
     await loc('#homeTalk [name=words]').fill('复核数量');
     await click('#homeTalk .draftGo');
     await click('#reviewTasks');
     assert.equal(await due.getAttribute('type'),'date');
     assert.equal(await due.inputValue(),'2028-01-01');
-    assert.doesNotMatch(await loc('.cardDigest').innerText(),/\d\d:\d\d/);
+    assert.match(await loc('.cardDigest').innerText(),/19:00/);
     await due.fill('2028-01-03');
     assert.match(await loc('.cardDigest').innerText(),/01-03/);
     assert.deepEqual(errors,[]);

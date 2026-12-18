@@ -135,6 +135,13 @@ function manualProgress(t,text=''){
 }
 function bindShortcuts(session,f,update,draft){
   const field=f.elements.words,placeholder=field.placeholder;
+  const pending=session.pending??=new Map();
+  const switchTarget=(next)=>{
+    if(next===target)return;
+    if(field.value)pending.set(target,field.value);else pending.delete(target);
+    target=next;field.value=pending.get(next)||'';
+    pending.delete(next);update();
+  };
   const picker=f.querySelector('.taskPicker select'),tag=f.querySelector('.talkTarget');
   const manual=f.querySelector('#manualDraft');
   let target=draft?.target||null;
@@ -159,10 +166,9 @@ function bindShortcuts(session,f,update,draft){
   session.focus=(kind,taskId)=>{
     if(f.getAttribute('aria-busy')==='true')return notify('正在整理上一条消息');
     if(kind){
+      switchTarget(taskId||null);
       let text=field.value;
       if(text==='新建任务：')text='';
-      if(kind==='progress')text=text.replace(/^新建任务：/,'');
-      target=taskId||null;
       if(kind==='create'&&!text.startsWith('新建任务'))text='新建任务：'+text;
       field.value=text;
       session.syncTasks();
@@ -173,7 +179,7 @@ function bindShortcuts(session,f,update,draft){
     f.querySelector('.wordBox').scrollIntoView({block:'nearest'});
   };
   picker.onchange=()=>{if(picker.value)session.focus('progress',+picker.value)};
-  tag.querySelector('button').onclick=()=>{target=null;session.syncTasks();session.focus()};
+  tag.querySelector('button').onclick=()=>{switchTarget(null);session.syncTasks();session.focus()};
   session.message=()=>{
     const text=field.value;
     if(target){
@@ -194,7 +200,7 @@ function bindShortcuts(session,f,update,draft){
     const form=dialog.querySelector('form');
     form.returnHome=true;
     form.afterSave=()=>{
-      target=null;field.value='';update();session.syncTasks();
+      field.value='';switchTarget(null);update();session.syncTasks();
     };
   };
   session.syncTasks();
@@ -277,7 +283,7 @@ function conversationForm(host,saved=null,draft=null){
         <div class="talkTarget" hidden><b></b>${ico('取消关联任务','clearTarget','X')}</div>
         <textarea name="words" aria-label="工作对话" maxlength="8000" rows="2" placeholder="${esc(placeholder)}"></textarea>
         <div class="between">
-        ${btn('新建任务','create','','talkCreate','Plus')}
+        ${btn('新建任务','talkCreate','','talkCreate','Plus')}
         <label class="taskPicker">${ic('Hash')}更新进展<select aria-label="选择要更新进展的任务"></select></label>
         <button class="btn primary draftGo" type="submit">${ic('Send')}发送</button></div>
       </div>
@@ -345,6 +351,10 @@ function conversationForm(host,saved=null,draft=null){
         if(!r||ctrl.signal.aborted||session!==homeSession)return;
         dialogue=r.dialogue;
         if(r.applied)r.receipt={action:'progress',at:stationNow(),result:r.applied};
+        if(session.draft().target&&session.pending?.has(null)){
+          draft={text:session.pending.get(null),target:null};
+          session.pending.delete(null);
+        }
         turns.push({input:{text:message.text,answers:[]},proposal:r,at:S.now});renderTalk();
         if(r.applied){
           notify('进展已记录'+(r.minutes?' · '+r.minutes+' 分钟':''));

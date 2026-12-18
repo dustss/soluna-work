@@ -92,6 +92,7 @@ const hasWecomSessions=!!s.get("SELECT 1 FROM sqlite_master WHERE type='table' A
 const types={'/directory.js':'text/javascript','/staff.js':'text/javascript','/staff.css':'text/css','/':'text/html','/station.js':'text/javascript','/minutes.js':'text/javascript','/forms.js':'text/javascript',
   '/entries.js':'text/javascript','/deadlines.js':'text/javascript','/task-table.js':'text/javascript','/task-table.css':'text/css',
   '/gantt.js':'text/javascript','/gantt.css':'text/css',
+  '/quick.js':'text/javascript','/quick.css':'text/css',
   '/workflows.js':'text/javascript','/flow-canvas.js':'text/javascript','/workflows.css':'text/css',
   '/conversation.js':'text/javascript','/office.js':'text/javascript','/draft.js':'text/javascript','/draft.css':'text/css',
   '/station.svg':'image/svg+xml','/station.css':'text/css','/style.css':'text/css','/accounts.js':'text/javascript','/app.js':'text/javascript','/icons.svg':'image/svg+xml','/LICENSE-lucide.txt':'text/plain'};

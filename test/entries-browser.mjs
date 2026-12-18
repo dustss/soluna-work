@@ -54,6 +54,7 @@ test('员工手机派任务，电脑接单并记录进度，发起人通过待�
   const form=sender.locator('dialog form[data-action=create]');
   const title='核对明天发货的样品箱数';
   assert.equal(await form.locator('[name=owner]').inputValue(),'1');
+  await form.locator('.extraTerms summary').click();
   for(const [name,value] of Object.entries({title,brief:'给销售确认出库数量',requirements:'列出应发和实发箱数',due:today(1)}))
     await form.locator('[name='+name+']').fill(value);
   await form.locator('[name=owner]').selectOption('3');

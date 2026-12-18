@@ -106,7 +106,8 @@ test('手机进展与附件、交付、拆分、关联和桌面验收，阻塞�
   await files.setInputFiles(textFile('duplicate.txt'));
   await click('dialog [data-remove-file="1"]');
   await click('dialog [data-a=output]');
-  assert.equal(await box.inputValue(),delay);
+  assert.equal(await box.inputValue(),'');
+  assert.equal(await dialog.locator('[data-remove-file]').count(),0);
   await click('dialog [data-a=progress]');
   assert.equal(await box.inputValue(),delay);
   assert.equal(await dialog.locator('[data-remove-file]').count(),1);

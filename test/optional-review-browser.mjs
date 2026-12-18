@@ -48,6 +48,7 @@ test('可选验收 · 直接完成、验收退回和待验收成果交接',async
   const state=()=>page.evaluate(async()=>await (await fetch('/api/state?history=all')).json());
   const create=async (title,review)=>{
     await click('header [data-a=create]');
+    await click('dialog .extraTerms summary');
     for(const [key,value] of Object.entries({title,brief:'安排本周样品发货',requirements:'样品清单\n核对各型号的数量'}))
       await loc('dialog [name='+key+']').fill(value);
     await loc('dialog [name=owner]').selectOption('1');

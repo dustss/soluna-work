@@ -1,0 +1,194 @@
+// Only loopback and an isolated demo store. No real account, clipboard or messaging.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {createRequire} from 'node:module';
+import {createServer} from 'node:net';
+import {spawn} from 'node:child_process';
+import {once} from 'node:events';
+import {join} from 'node:path';
+import {tmpdir} from 'node:os';
+import {mkdtempSync,rmSync} from 'node:fs';
+import {seed} from '../demo.mjs';
+import {openStore,today} from '../db.mjs';
+
+test('双端快捷操作、草稿隔离、真实截止时间、必交附件、角色筛选及连续办理',async t=>{
+  const {chromium}=createRequire(import.meta.url)(process.env.STATION_TEST_PLAYWRIGHT||'playwright');
+  const dir=mkdtempSync(join(tmpdir(),'station-quick-'));
+  t.after(()=>rmSync(dir,{recursive:true,force:true}));
+  const store=openStore(dir,true);
+  try{
+    seed(store);
+    store.tx(()=>{
+      store.run('UPDATE tasks SET due=? WHERE id=2',today()+'T17:30');
+      for(const [i,title] of ['整理收货台账','确认发货批次','更新配件库存','清点样品余量','核实外箱标签','复查物流单号'].entries()){
+        store.createTask({title,owner:1,priority:2,brief:'给销售确认出库数量',criteria:'列出实发数量',fileRequired:i===0,
+          due:today()},2);
+      }
+    });
+  }finally{store.db.close()}
+  const probe=createServer().listen(0,'127.0.0.1');
+  await once(probe,'listening');
+  const port=probe.address().port;
+  await new Promise(resolve=>probe.close(resolve));
+  const origin='http://127.0.0.1:'+port;
+  const app=spawn(process.execPath,['--disable-warning=ExperimentalWarning','server.mjs','--demo','--drafts'],{
+    cwd:join(import.meta.dirname,'..'),env:{WORK_DIR:dir,PORT:String(port),SITE_ORIGIN:origin},stdio:['ignore','pipe','inherit']});
+  t.after(async()=>{if(app.exitCode===null){app.kill();await once(app,'exit')}});
+  await Promise.race([once(app.stdout,'data'),once(app,'exit').then(()=>{throw Error('local startup failed')})]);
+  const browser=await chromium.launch({headless:true,executablePath:process.env.STATION_TEST_BROWSER});
+  t.after(()=>browser.close());
+  const errors=[];
+  const phone=await browser.newPage({viewport:{width:390,height:844},hasTouch:true,isMobile:true,locale:'zh-CN'});
+  const pc=await browser.newPage({viewport:{width:1366,height:768},locale:'zh-CN'});
+  const go=(p,id)=>p.goto(origin+'/?entry='+id);
+  for(const p of [phone,pc]){
+    p.setDefaultTimeout(5000);
+    p.on('pageerror',e=>errors.push(e.message));
+    await p.route('**/*',r=>new URL(r.request().url()).origin===origin?r.continue():r.abort());
+    await go(p,'today');
+    await p.locator('[data-a=demo][data-id=lin]').click();
+    await p.locator('.personal').waitFor();
+  }
+  const capture=async(p,name)=>{
+    await p.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));
+    const overflow=await p.evaluate(()=>[document.documentElement,...document.querySelectorAll(
+      'header,.taskScroll,dialog[open],.ownerLookup,.workRow,.quickInside,.taskListToolbar,.taskUpdate,.scopeBar,.personalScopes,.qheader,.taskActions,.workActions,.dateChoices')]
+      .filter(el=>el.clientWidth&&el.scrollWidth>el.clientWidth+1).map(el=>[el.className,el.scrollWidth,el.clientWidth]));
+    if(process.env.STATION_PREVIEW_DIR)await p.screenshot({path:join(process.env.STATION_PREVIEW_DIR,'quick-'+name+'.png'),animations:'disabled'});
+    assert.deepEqual(overflow,[],name);
+  };
+  const close=async p=>{await p.locator('dialog .dialogtop [data-a=close]').click();await p.locator('dialog[open]').waitFor({state:'hidden'})};
+  const body=p=>p.locator('dialog [name=body]');
+  const action=(p,name,id)=>p.locator('[data-a='+name+'][data-id="'+id+'"]').first().click();
+  const note=(p,id)=>action(p,'progressTalk',id);
+  const finish=(p,id)=>action(p,'finishTask',id);
+  const state=p=>p.evaluate(async()=>await (await fetch('/api/state?history=all')).json());
+  const create=p=>p.locator('header [data-a=create]').click();
+  const submit=p=>p.locator('dialog .taskUpdate button[type=submit]').click();
+  const done=p=>p.locator('dialog[open]').waitFor({state:'hidden'});
+  const preview=async(p,name)=>{await p.locator('#toast').waitFor({state:'hidden'});await capture(p,name)};
+  try{
+    assert.equal(await phone.locator('.workRow').count(),10);
+    await capture(phone,'home');
+    await phone.evaluate(()=>scrollTo(0,720));
+    assert((await phone.locator('header [data-a=create]').boundingBox()).y<80);
+    await create(phone);
+    await capture(phone,'new');
+    const f=phone.locator('dialog form[data-action=create]');
+    assert.equal(await f.locator('[name=owner]').inputValue(),'1');
+    assert.equal(await f.locator('[name=needsReview]').isChecked(),false);
+    await f.locator('[name=title]').fill('联系物流确认签收');
+    await f.locator('.dateChoices button').last().click();
+    await f.locator('.footer .primary').click();
+    await phone.locator('dialog .taskDetail').waitFor();
+    const created=(await state(phone)).tasks.find(t=>t.title==='联系物流确认签收');
+    assert.equal(created.owner,1);assert.equal(created.due,today(2));
+    assert.equal(created.brief,created.title);assert.equal(created.criteria,created.title);assert.equal(created.mode,'none');
+    await close(phone);
+    await create(phone);
+    await f.locator('.findOwner').click();
+    await f.locator('[type=search]').fill('仓储');
+    await capture(phone,'owner');
+    await f.locator('[data-owner="3"]').click();
+    assert.equal(await f.locator('[name=owner]').inputValue(),'3');
+    await f.locator('.myself').click();
+    assert.equal(await f.locator('[name=owner]').inputValue(),'1');
+    await close(phone);
+    await phone.evaluate(()=>scrollTo(0,0));
+    assert.match(await phone.locator('.workItem[data-id="2"]').innerText(),/17:30/);
+    await note(phone,2);
+    assert.equal(await phone.evaluate(()=>scrollY),0);
+    await body(phone).fill('样品还有两箱待核对');
+    await preview(phone,'note');
+    await phone.locator('dialog [data-a=output]').click();
+    assert.equal(await body(phone).inputValue(),'');
+    await body(phone).fill('交付草稿');
+    await close(phone);
+    await note(phone,4);assert.equal(await body(phone).inputValue(),'');
+    await body(phone).fill('第二项草稿');await close(phone);
+    await phone.reload();
+    await finish(phone,2);
+    assert.equal(await body(phone).inputValue(),'交付草稿');
+    await phone.locator('dialog [data-a=progress]').click();
+    assert.equal(await body(phone).inputValue(),'样品还有两箱待核对');
+    await close(phone);
+    await finish(phone,3);
+    assert(await phone.locator('dialog [type=submit]').isDisabled());
+    await phone.locator('.resultHint [data-a=task]').click();
+    await phone.locator('.taskDetail').waitFor();await close(phone);
+    await finish(phone,11);
+    await body(phone).fill('已确认数量');
+    await submit(phone);
+    assert.match(await phone.locator('.taskUpdate .error').innerText(),/约定的交付附件/);
+    await close(phone);
+    await note(phone,12);
+    await body(phone).fill('核对完第一批 10 件');
+    await submit(phone);await done(phone);
+    await finish(phone,12);
+    await phone.locator('dialog .reuseProgress').click();
+    assert.equal(await body(phone).inputValue(),'核对完第一批 10 件');
+    await capture(phone,'finish');
+    await submit(phone);await done(phone);
+    assert.equal((await state(phone)).tasks.find(t=>t.id===12).status,'done');
+    await action(phone,'stat','reviewMe');
+    assert.equal(await phone.locator('.taskList .rowbody').count(),1);
+    await preview(phone,'review');
+    await action(phone,'myScope','assigned');
+    assert.equal(await phone.locator('#taskScope').inputValue(),'assigned');
+    assert.equal(await phone.locator('[data-a=tab][aria-pressed=true]').getAttribute('data-id'),'doing');
+    await capture(phone,'list');
+    for(const width of [320,360,390,430]){
+      await phone.setViewportSize({width,height:780});await capture(phone,'list-'+width);
+      await create(phone);await capture(phone,'new-'+width);await close(phone);
+    }
+    await go(pc,'doing');
+    await pc.locator('.taskTable').waitFor();
+    await capture(pc,'desktop');
+    await note(pc,2);await body(pc).fill('电脑记录初稿');
+    await capture(pc,'desktop-note');
+    await note(pc,4);assert.equal(await body(pc).inputValue(),'');
+    await note(pc,2);assert.equal(await body(pc).inputValue(),'电脑记录初稿');
+    await pc.keyboard.press('Escape');
+    await pc.locator('#taskSearch').fill('确认');
+    await note(pc,2);
+    await body(pc).dispatchEvent('keydown',{key:'Enter',ctrlKey:true,isComposing:true});
+    assert(await body(pc).isVisible());
+    await pc.keyboard.press('Control+Enter');await done(pc);
+    assert.equal(await pc.locator('#taskSearch').inputValue(),'确认');
+    assert.equal((await state(pc)).events.filter(e=>e.body==='电脑记录初稿').length,1);
+    await pc.locator('#taskSearch').fill('');
+    await note(pc,2);assert.equal(await body(pc).inputValue(),'');
+    for(const width of [881,1024,1200,1366,1440]){
+      await pc.setViewportSize({width,height:800});await capture(pc,'desktop-'+width);
+    }
+    await close(pc);
+    await pc.locator('.taskScroll').evaluate(el=>el.scrollTop=200);
+    await note(pc,14);
+    const position=await pc.locator('.taskScroll').evaluate(el=>el.scrollTop);
+    await body(pc).fill('第二批已清点');await submit(pc);await done(pc);
+    assert((await pc.locator('.taskScroll').evaluate(el=>el.scrollTop))>0);
+    assert(position>0);
+    await finish(pc,2);
+    await body(pc).fill('应发十箱，实发十箱');
+    await submit(pc);await done(pc);
+    assert.equal((await state(pc)).tasks.find(t=>t.id===2).status,'review');
+    await go(pc,'today');await create(pc);
+    await capture(pc,'desktop-new');await close(pc);
+    await note(pc,4);await body(pc).fill('仅供本人查看的草稿');await close(pc);
+    await pc.locator('header [data-a=demoRoles]').click();
+    await pc.locator('dialog [data-id=chen]').click();
+    await pc.locator('.welcome').filter({hasText:'陈川'}).waitFor();
+    assert(!await pc.evaluate(()=>JSON.stringify(sessionStorage).includes('仅供本人查看的草稿')));
+    await pc.locator('nav [data-id=tasks]').click();
+    await pc.locator('tr[data-task="1"] .taskSubject').click();
+    await pc.locator('dialog .taskDetail').waitFor();
+    for(const width of [881,1024,1366]){
+      await pc.setViewportSize({width,height:800});await capture(pc,'manager-'+width);
+    }
+    assert.deepEqual(errors,[]);
+  }catch(e){
+    console.error(errors);
+    if(process.env.STATION_PREVIEW_DIR)for(const [p,name] of [[phone,'phone'],[pc,'pc']])await p.screenshot({path:join(process.env.STATION_PREVIEW_DIR,'quick-failed-'+name+'.png')});
+    throw e;
+  }
+});

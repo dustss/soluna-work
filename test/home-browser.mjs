@@ -90,7 +90,7 @@ test('我的驿站从唯一入口建任务，更新进展，保留输入并隔�
       assert.equal(await loc('aside [data-a=create]').count(),0);
       assert.equal(await loc('.stationActions').isHidden(),mobile);
       assert.equal(await loc('[data-a=create]:visible').count(),1);
-      assert.equal(await loc('header [data-a=create]').isVisible(),!mobile);
+      assert.equal(await loc('header [data-a=create]').isVisible(),true);
       assert.equal(await loc('.personal [data-a=arrange]').count(),mobile?0:1);
       if(mobile){
         const tools=await chat.locator('.wordBox .between > *').evaluateAll(els=>els.map(el=>{
@@ -112,7 +112,7 @@ test('我的驿站从唯一入口建任务，更新进展，保留输入并隔�
     assert(await loc('aside').isHidden());
     await click('header [data-a=menu]');
     await click('aside [data-id=home]');
-    await click('#homeTalk [data-a=create]');
+    await click('#homeTalk [data-a=talkCreate]');
     assert.equal(await words.inputValue(),'新建任务：');
     assert(await words.evaluate(el=>el===document.activeElement));
     await words.fill('新建任务：明天我整理寄样清单，标明型号、数量，请陈川验收。');
@@ -147,7 +147,7 @@ test('我的驿站从唯一入口建任务，更新进展，保留输入并隔�
     const created=(await state()).tasks.find(t=>t.title==='整理寄样清单');
     assert.equal(created.status,'doing');
     assert.equal(created.reviewer,2);
-    await click('.rowProgress[data-id="'+created.id+'"]');
+    await picker.selectOption(String(created.id));
     assert.match(await target.innerText(),/整理寄样清单/);
     const progress='今天已核对 8 箱，还差 2 箱。';
     await words.fill(progress);
@@ -166,8 +166,8 @@ test('我的驿站从唯一入口建任务，更新进展，保留输入并隔�
     await picker.selectOption('2');
     assert.match(await target.innerText(),/灰色样品/);
     await words.fill('库存还差两箱，预计延期 1 天。');
-    await click('#homeTalk [data-a=create]');
-    assert.equal(await words.inputValue(),'新建任务：库存还差两箱，预计延期 1 天。');
+    await click('#homeTalk [data-a=talkCreate]');
+    assert.equal(await words.inputValue(),'新建任务：');
     assert(await target.isHidden());
     await picker.selectOption('2');
     assert.equal(await words.inputValue(),'库存还差两箱，预计延期 1 天。');
@@ -225,13 +225,15 @@ test('我的驿站从唯一入口建任务，更新进展，保留输入并隔�
     await chat.locator('.error').waitFor();
     assert.equal(await words.inputValue(),'重试输入');
     await picker.selectOption('2');
+    assert.equal(await words.inputValue(),'');
+    await words.fill('只属于任务二');
     await click('#manualDraft');
-    assert.equal(await loc('dialog [name=body]').inputValue(),'重试输入');
+    assert.equal(await loc('dialog [name=body]').inputValue(),'只属于任务二');
     await loc('dialog [name=body]').fill('再次人工复核，数量相符。');
     await click('dialog .taskUpdate [type=submit]');
     await closed();
     await loc('.workItem[data-id="2"] .recentProgress').filter({hasText:'再次人工复核'}).waitFor();
-    assert.equal(await words.inputValue(),'');
+    assert.equal(await words.inputValue(),'重试输入');
     assert.equal(await chat.locator('.error').textContent(),'');
     assert.equal(await target.isVisible(),false);
     await words.fill('不要带到另一个账号');
@@ -250,12 +252,12 @@ test('我的驿站从唯一入口建任务，更新进展，保留输入并隔�
     await words.waitFor();
     assert(await picker.isHidden());
     await screen('home-empty');
-    await click('#homeTalk [data-a=create]');
+    await click('#homeTalk [data-a=talkCreate]');
     await words.fill('新建任务：核对下周到货数量');
     await size(881);
     await loc('header [data-a=create]').waitFor();
     await size(320);
-    await chat.locator('[data-a=create]').waitFor();
+    await chat.locator('[data-a=talkCreate]').waitFor();
     assert.equal(await words.inputValue(),'新建任务：核对下周到货数量');
     await click('#manualDraft');
     assert.equal(await loc('dialog [name=brief]').inputValue(),'核对下周到货数量');
