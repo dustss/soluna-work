@@ -29,12 +29,13 @@ test('负责人、协作人与独立验收职责在桌面和手机均可使用',
       const review=create('角色测试独立验收任务',3,1,[]);
       const helperReview=create('角色测试协作人待验收任务',3,2,[1]);
       const overlap=create('角色测试协作兼验收任务',3,1,[1]);
+      const unrelated=create('角色测试其他成员任务',3,2,[]);
       const submit=id=>{
         const user=store.get('SELECT * FROM people WHERE id=3');
         act(store,user,{action:'output',task:id,version:1,body:'已核对并提交'});
         return store.get("SELECT id FROM events WHERE task=? AND kind='output'",id).id;
       };
-      ids={own,helper,creator,review,helperReview,overlap,output:submit(review),helperOutput:submit(helperReview),overlapOutput:submit(overlap)};
+      ids={own,helper,creator,review,helperReview,overlap,unrelated,output:submit(review),helperOutput:submit(helperReview),overlapOutput:submit(overlap)};
     });
   }finally{store.db.close()}
 
@@ -124,8 +125,24 @@ test('负责人、协作人与独立验收职责在桌面和手机均可使用',
   assert.equal(state.tasks.find(task=>task.id===ids.overlap).status,'doing');
   assert(state.events.some(event=>event.task===ids.overlap&&event.kind==='return'&&event.actor===1&&event.source===ids.overlapOutput));
 
-  await page.locator('header [data-a=menu]').click();
-  await page.locator('nav [data-a=nav][data-id=tasks]').click();
-  assert.equal(await page.locator('.rowbody[data-id="'+ids.creator+'"]').count(),1);
+  const allTasks=page.locator('.stationActions [data-id=tasks]');
+  const scope=page.locator('#person');
+  const listed=id=>page.locator('.taskList .rowbody[data-id="'+id+'"]');
+  await allTasks.click();
+  assert.equal(await scope.inputValue(),'related');
+  for(const id of [ids.own,ids.helper,ids.creator,ids.review])assert.equal(await listed(id).count(),1);
+  assert.equal(await listed(ids.unrelated).count(),0);
+  await page.locator('header [data-a=search]').click();
+  await page.locator('dialog input[name=search]').fill('角色测试其他成员任务');
+  await page.getByRole('button',{name:'搜索',exact:true}).click();
+  await page.locator('.taskQuery').waitFor();
+  assert.equal(await scope.inputValue(),'related');
+  assert.equal(await listed(ids.unrelated).count(),0);
+  await scope.selectOption('0');
+  assert.equal(await listed(ids.unrelated).count(),1);
+  await page.locator('.stationActions [data-id=home]').click();
+  await allTasks.click();
+  assert.equal(await scope.inputValue(),'related');
+  assert.equal(await listed(ids.unrelated).count(),0);
   assert.deepEqual(errors,[]);
 });

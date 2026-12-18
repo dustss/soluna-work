@@ -67,7 +67,7 @@ function taskResults(){
       <th class="taskDeadline" scope="col">提交截止</th><th class="taskStatus" scope="col">状态</th>
       <th class="taskActions" scope="col">操作</th></tr></thead>
     <tbody>${list.map(t=>taskTableRow(t,latest.get(t.id)||t.brief)).join('')}</tbody>
-  </table>`:empty(filtered?'没有匹配的任务':'暂无任务，点击右上角「新建任务」开始派发','ListChecks',
+  </table>`:empty(filtered?'没有匹配的任务':'暂无任务','ListChecks',
     filtered?btn('清除筛选','clearTaskFilters','','outline'):'');
   return {tabs,body:body+more()};
 }

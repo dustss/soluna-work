@@ -66,13 +66,3 @@ aside{overflow-y:auto}
 .profile>span:nth-child(2){min-width:0;overflow-wrap:anywhere}
 .avatar{overflow:hidden}
 aside .avatar{flex-shrink:0}
-@media(max-width:630px){
-  header:has(.viewToggle) [data-a="create"]{width:33px;font-size:0;gap:0;padding:0}
-  header:has(.viewToggle) [data-a="search"]{display:none}
-  header .viewToggle{font-size:12px;gap:4px;padding:5px 8px}
-  header:has(.viewToggle){gap:4px;padding-left:4px}
-}
-@media(max-width:360px){
-  header:has(.viewToggle)>b{font-size:12px}
-  header .viewToggle .ic{display:none}
-}

@@ -30,17 +30,20 @@ function stationShell(views){
   ];
   if(!views[page]||!links.some(n=>n[0]===page))page='home';
   const toggle=S.canSwitch?btn(S.employeeView?'返回管理视角':'切换员工视角','toggleView','',S.employeeView?'viewToggle asStaff':'viewToggle outline',S.employeeView?'ShieldCheck':'UserRound'):'';
-  document.title=links.find(n=>n[0]===page)[2]+' · 任务驿站';
-  app.innerHTML=`<div class="shell"><aside>${logo}<nav aria-label="主导航">${links.map(([p,i,l,count])=>`${p==='home'?'<small>工作空间</small>':p==='manage'?'<small>管理</small>':''}
-    <button data-a="nav" data-id="${p}" ${page===p?'class="active" aria-current="page"':''}>${ic(i)}${l}${count?'<em>'+count+'</em>':''}</button>`).join('')}</nav>
+  const pageTitle=links.find(n=>n[0]===page)[2];
+  const link=([p,i,l,count])=>`<button type="button" data-a="nav" data-id="${p}" ${page===p?'class="active" aria-current="page"':''}>${ic(i)}<span>${l}</span>${count?'<em>'+count+'</em>':''}</button>`;
+  document.title=pageTitle+' · 任务驿站';
+  app.innerHTML=`<div class="shell"><aside>${logo}
+    <nav class="stationActions" aria-label="常用操作">${links.slice(0,2).map(link).join('')}${btn('新建任务','create','','primary','Plus')}</nav>
+    <nav class="stationPages" aria-label="其他页面">${links.slice(2).map(n=>(n[0]==='manage'?'<small>管理</small>':'')+link(n)).join('')}</nav>
     ${S.draftEnabled?btn('工作对话','talkHub','','talkNav','MessagesSquare')+btn('知识库','knowledge','','libraryNav','BookOpen'):''}
     <div class="railbottom">
     <button class="profile" data-a="profile" data-id="${me.id}">${avatar(me.id)}<span>${nameOf(me.id)}<small>${S.direct?'站内 #'+me.id:esc(me.team)} · ${me.manager?'管理员':'成员'}</small></span>${ic('ChevronsUpDown')}</button></div></aside>
-    <div class="main"><header>${ico('菜单','menu','Menu')}<b>${links.find(n=>n[0]===page)[2]}</b>
+    <div class="main"><header>${ico('菜单','menu','Menu')}<b>${pageTitle}</b>
       ${S.demo?btn('本机演示','demoRoles','','localTag'):''}<div class="grow"></div>
-      ${toggle}${taskTableActive()?taskSearchBox():'<button class="quickSearch" aria-label="搜索任务和成果" data-a="search">'+ic('Search')+'<span>搜索任务、成果</span><kbd>/</kbd></button>'}
-      <div class="notice">${ico('工作消息','inbox','Bell')}${unread?'<i></i>':''}</div>${btn('新建任务','create','','primary','Plus')}
-      <button aria-label="个人说明书" class="mepic" data-a="profile" data-id="${me.id}">${avatar(me.id)}</button></header>
+      ${toggle}${taskTableActive()?taskSearchBox():'<button type="button" class="quickSearch" aria-label="搜索任务和成果" data-a="search">'+ic('Search')+'<span>搜索任务、成果</span><kbd>/</kbd></button>'}
+      <div class="notice">${ico('工作消息','inbox','Bell')}${unread?'<i></i>':''}</div>
+      <button type="button" aria-label="个人说明书" class="mepic" data-a="profile" data-id="${me.id}">${avatar(me.id)}</button></header>
       <main class="body">${views[page]()}</main></div></div>`;
 }
 function eventOf(id){return S.events.find(e=>e.id===id)}
@@ -103,28 +106,11 @@ function personalRows(list){
 }
 function personalPanel(groups){
   const tabs=Object.entries({today:'今日推进',later:'后续安排',checking:'待验收',done:'已完成'}).map(([k,n])=>
-    `<button data-a="boardTab" data-id="${k}" class="${k===boardTab?'current':''}">${n} ${groups[k].length?'<small>'+groups[k].length+'</small>':''}</button>`).join('');
+    `<button type="button" data-a="boardTab" data-id="${k}" class="${k===boardTab?'current':''}" aria-pressed="${k===boardTab}">${n} ${groups[k].length?'<small>'+groups[k].length+'</small>':''}</button>`).join('');
   const filter=`<select aria-label="参与身份" id="roleFilter">${Object.entries({all:'全部',owner:'负责人',helper:'协作人'}).map(([k,n])=>option(k,n,roleFilter)).join('')}</select>`;
+  const sort=boardTab==='today'&&roleFilter==='all'&&groups.today.length>1?`<div class="workFoot">${btn(arranging?'完成排序':'调整顺序','arrange','','ghost',arranging?'Check':'ChevronsUpDown')}</div>`:'';
   return panel('我的任务',`<div class="boardTabs">${tabs}</div>${personalRows(groups[boardTab])}${boardTab==='done'?more():''}
-    <div class="workFoot">${btn('添加任务','create','','ghost','Plus')}${boardTab==='today'&&roleFilter==='all'&&groups.today.length>1?btn(arranging?'完成排序':'调整顺序','arrange','','ghost',arranging?'Check':'ChevronsUpDown'):''}</div>`,filter,'personal');
-}
-function dailyRecap(done){
-  const today=S.events.filter(e=>e.at.startsWith(date())&&e.actor===me.id);
-  const count=kind=>today.filter(e=>e.kind===kind).length;
-  const minutes=today.reduce((n,e)=>n+e.minutes,0);
-  const saved=S.reviews.find(r=>r.day===date())?.note;
-  const record=e=>`<button class="recapRow" data-a="task" data-id="${e.task}">
-    <span><small>${esc(labels[e.kind]||'任务动态')}</small>${esc(task(e.task)?.title)}</span>
-    <time>${esc(e.at.slice(11,16))}</time>
-    ${e.body?'<p>'+esc(e.body)+'</p>':''}</button>`;
-  const records=today.slice(0,3).map(record).join('')+(today.length>3?
-    `<details><summary>其余 ${today.length-3} 条记录</summary>${today.slice(3).map(record).join('')}</details>`:'');
-  return panel('今日回顾',`<div class="recap">
-    <div class="recapStats"><span>进展 ${count('progress')} 次</span><span>提交 ${count('output')} 份</span><span>已完成 ${done} 份</span>${minutes?'<span>'+minutes+' 分钟</span>':''}</div>
-    ${saved?'<div class="recapNote"><small>'+ic('Lock')+'仅自己可见</small><p>'+esc(saved)+'</p></div>':''}
-    ${records||'<p>今天的进展和成果会自动汇总在这里。</p>'}
-    <div class="recapActions">${S.draftEnabled?btn('整理今日汇报','myReport','','ghost','Sparkles'):''}
-    ${btn(saved?'修改备注':'留给明天','evening','','ghost','NotebookPen')}</div></div>`,ic('Sunset','faded'),'reviewCard');
+    ${sort}`,filter,'personal');
 }
 function home(){
   const review=S.tasks.filter(canReview);
@@ -134,23 +120,20 @@ function home(){
   const feed=S.events.filter(e=>e.actor!==me.id&&task(e.task)&&(me.manager||mine(task(e.task))||e.target===me.id)).slice(0,5);
   const hour=+S.now.slice(11,13);
   const greeting=hour<6?'夜深了':hour<12?'早上好':hour<18?'下午好':'晚上好';
-  const summary=due?`今天有 ${due} 项到期或逾期${review.length?'，还有 '+review.length+' 项等你验收':'，记得留好交付时间'}。`:
-    active.length?`今天有 ${active.length} 项安排，按自己的节奏出发吧。`:'歇歇脚，再出发。';
   const onboarding=!S.direct&&!S.preparing&&me.manager&&!S.tasks.length&&!S.goals.length&&S.accounts;
   const stats=[['doing','Compass','进行中',active.length+groups.later.length],['review','Hourglass','待验收',groups.checking.length],['dayDone','CircleCheck','今日完成',done.length]];
   return `<section class="hero">
     <div class="welcome"><h1>${greeting}，${nameOf(me.id)}！</h1>
       <div class="dateLine">${ic('CalendarDays')} ${+date().slice(5,7)} 月 ${+date().slice(8)} 日　星期${'日一二三四五六'[new Date(date()).getUTCDay()]}</div>
-      <p>${summary}</p></div>
+      ${due?`<p class="dueSummary">${ic('Clock3')}${due} 项今天到期或已逾期</p>`:''}</div>
     <div class="tripStats">${stats.map(([k,i,l,n])=>`<button data-a="stat" data-id="${k}"><span>${ic(i)}${l}</span><b>${n}</b></button>`).join('')}</div></section>
     ${registrationNotice()}
-    ${onboarding?`<div class="guide"><b>开始团队协作</b>${btn('添加成员','member','','outline','UserRoundPlus')}${btn('设定目标','goal','','outline','Target')}${btn('发起首个任务','create','','primary','Plus')}</div>`:''}
-    <div class="cols"><div class="stack">
-    ${S.draftEnabled?'<section class="card" id="homeTalk" aria-label="工作对话"></section>':''}
-    ${personalPanel(roleFilter==='all'?groups:board())}</div><div class="stack">
-    ${dailyRecap(done.length)}
-    ${panel('等我回应 <small class="num">'+review.length+'</small>',attention(review),me.manager?btn('管理中心','nav','manage','ghost','ArrowUpRight'):ic('Inbox','faded'),'responses')}
-    ${panel('协作动态',feed.length?feed.map(item).join(''):empty('同事的交付和反馈会出现在这里','MessagesSquare'),btn('消息','inbox','','ghost','ChevronRight'),'activity')}</div></div>`;
+    ${onboarding?`<div class="guide"><b>开始团队协作</b>${btn('添加成员','member','','outline','UserRoundPlus')}${btn('设定目标','goal','','outline','Target')}</div>`:''}
+    <div class="cols homeBoard"><div class="stack">
+    ${personalPanel(roleFilter==='all'?groups:board())}
+    ${S.draftEnabled?'<section class="card" id="homeTalk" aria-label="工作对话"></section>':''}</div><div class="stack">
+    ${panel('等我回应 <small class="num">'+review.length+'</small>',attention(review),me.manager?btn('管理中心','nav','manage','ghost','ArrowUpRight'):ic('Inbox','faded'),'responses'+(review.length?'':' isEmpty'))}
+    ${feed.length?panel('协作动态',feed.map(item).join(''),btn('消息','inbox','','ghost','ChevronRight'),'activity'):''}</div></div>`;
 }
 
 function downstream(id){

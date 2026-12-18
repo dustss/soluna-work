@@ -9,7 +9,7 @@ function signPage(action,content,button,link=''){
 const backToLogin=()=>btn('返回登录','backLogin','','ghost','ArrowLeft');
 function login(demo=false,accepting=false,loginValue='',methods=loginMethods){
   workflowPage.reset();
-  close();S=me=null;seq++;historyAll=false;page='home';search='';person=0;tab=mode='all';resetBoard();
+  close();S=me=null;seq++;historyAll=false;page='home';search='';person=null;tab=mode='all';resetBoard();
   localDemo=demo;canApply=accepting;resetMinutes();document.title='登录 · 任务驿站';
   if(demo)return signPage('demo',demoGate(),'');
   loginMethods=methods;

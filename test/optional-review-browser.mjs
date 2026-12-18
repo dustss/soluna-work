@@ -47,7 +47,7 @@ test('可选验收 · 负责人直接完成或通知验收人，退回后重新�
   };
   const state=()=>page.evaluate(async()=>await (await fetch('/api/state?history=all')).json());
   const create=async (title,review)=>{
-    await click('header [data-a=create]');
+    await click('.stationActions [data-a=create]');
     for(const [key,value] of Object.entries({title,brief:'安排本周样品发货',requirements:'样品清单\n核对各型号的数量'}))
       await loc('dialog [name='+key+']').fill(value);
     await loc('dialog [name=owner]').selectOption('1');

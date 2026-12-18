@@ -83,7 +83,7 @@ test('PC 管理员在全部任务中连续操作，员工和窄屏沿用原列�
     await page.keyboard.press('Escape');
     await waitClose();
     await search.fill('');
-    await click('header [data-a=create]');
+    await click('.stationActions [data-a=create]');
     await loc('form[data-action=create]').waitFor();
     const due=loc('dialog input[name=due]');
     const first=deadlines.earliest((await getState()).now);
@@ -268,7 +268,7 @@ test('PC 管理员在全部任务中连续操作，员工和窄屏沿用原列�
       await route.fulfill({response,json:{...state,now:'2027-12-31T18:59:40'}});
     });
     await page.reload();
-    await click('header [data-a=create]');
+    await click('.stationActions [data-a=create]');
     await click('#manualDraft');
     assert.equal(await due.inputValue(),'2027-12-31');
     await page.clock.fastForward(21000);
@@ -284,7 +284,7 @@ test('PC 管理员在全部任务中连续操作，员工和窄屏沿用原列�
         deliverable:'清单',criteria:'逐项核对',helpers:[],inputs:[],warnings:[]
       }]
     }}));
-    await click('header [data-a=create]');
+    await click('.stationActions [data-a=create]');
     assert.equal(await dialog.count(),0);
     await loc('#homeTalk [name=words]').fill('复核数量');
     await click('#homeTalk .draftGo');

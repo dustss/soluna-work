@@ -46,7 +46,7 @@ function speak(turn,details=false,current=false,origin=null){
     p.artifact?officePreview(p.artifact,origin):(verbatim?'':'<div class="rawTurn">'+esc(body)+'</div>')+changeTable(values||{...p.changes,target:p.target,date:p.date,minutes:p.minutes});
   const targets=receipt?.result.tasks||(p.taskId?[p.taskId]:[]);
   const topic=items?'任务草稿':p.scope==='daily'?'今日总结':p.engine||actionNames(p.action);
-  const saved=receipt&&({publishDrafts:'任务已发布',progress:'进展已记录',evening:'今日回顾已保存 · 仅自己可见'}[receipt.action]||actionNames(receipt.action)+'已保存');
+  const saved=receipt&&({publishDrafts:'任务已发布',progress:'进展已记录',evening:'总结已保存 · 仅自己可见'}[receipt.action]||actionNames(receipt.action)+'已保存');
   const heading=receipt?ic('CircleCheck')+' '+esc(saved)+' · '+when(receipt.at):
     ic('Sparkles')+' '+esc(topic)+((details||p.artifact)&&turn.at?' · '+when(turn.at):'');
   return `<div class="bubble human"><div class="rawTurn">${esc(i.text)}</div>${(i.answers||[]).map(a=>'<small>'+esc(a.question)+'</small><div class="rawTurn">'+esc(a.answer)+'</div>').join('')}</div>
@@ -110,7 +110,7 @@ function mountHomeTalk(){
 function showTalkHome(){
   if(dialog.open)close();
   if(page!=='home'){
-    page='home';person=0;search='';tab='all';
+    page='home';person=null;search='';tab='all';
     render();
     window.scrollTo(0,0);
   }
@@ -133,19 +133,13 @@ function manualProgress(t,text=''){
   form.elements.body.value=text;
   form.returnHome=true;
 }
-const recapPrompt='帮我总结今天的工作，列出已交付、遗留问题和明天的重点。';
-function homeShortcuts(){
-  return `<div class="talkShortcuts">
-    ${btn('新建任务','create','','ghost','Plus')}
-    <label class="taskPicker">${ic('Hash')}更新进展<select aria-label="选择要更新进展的任务"></select></label>
-    ${btn('总结今天','myReport','','ghost','Sunset')}
-  </div>`;
-}
 function bindShortcuts(session,f,update,draft){
   const field=f.elements.words,placeholder=field.placeholder;
   const picker=f.querySelector('.taskPicker select'),tag=f.querySelector('.talkTarget');
   const manual=f.querySelector('#manualDraft');
   let target=draft?.target||null;
+  const syncManual=()=>{manual.hidden=!target&&!field.value.startsWith('新建任务')};
+  field.addEventListener('input',syncManual);
   session.draft=()=>({text:field.value,target});
   session.syncTasks=()=>{
     const choices=S.tasks.filter(t=>open(t)&&mine(t));
@@ -159,24 +153,20 @@ function bindShortcuts(session,f,update,draft){
       tag.querySelector('b').textContent='#'+target+' '+(t?.title||'任务已不可更新，请重新选择');
     }
     manual.textContent=target?'手动更新':'手动填写';
+    syncManual();
     field.placeholder=target?'这项任务有什么新进展？也可以说遇到的困难。':placeholder;
   };
   session.focus=(kind,taskId)=>{
     if(f.getAttribute('aria-busy')==='true')return notify('正在整理上一条消息');
     if(kind){
       let text=field.value;
-      if(text===recapPrompt||text==='新建任务：')text='';
+      if(text==='新建任务：')text='';
       if(kind==='progress')text=text.replace(/^新建任务：/,'');
-      if(kind==='daily'&&text.trim()){
-        notify('输入框里还有内容，请先发送或清空。');
-      }else{
-        target=taskId||null;
-        if(kind==='create'&&!text.startsWith('新建任务'))text='新建任务：'+text;
-        if(kind==='daily')text=recapPrompt;
-        field.value=text;
-        session.syncTasks();
-        update();
-      }
+      target=taskId||null;
+      if(kind==='create'&&!text.startsWith('新建任务'))text='新建任务：'+text;
+      field.value=text;
+      session.syncTasks();
+      update();
     }
     field.focus({preventScroll:true});
     field.setSelectionRange(field.value.length,field.value.length);
@@ -190,7 +180,7 @@ function bindShortcuts(session,f,update,draft){
       if(!open(task(target))||!mine(task(target)))throw Error('任务已不可更新，请重新选择。');
       return {text:'#'+target+' '+text,hint:null};
     }
-    return {text,hint:text===recapPrompt?'daily':text.startsWith('新建任务')?'create':null};
+    return {text,hint:text.startsWith('新建任务')?'create':null};
   };
   manual.onclick=()=>{
     if(target){
@@ -199,7 +189,7 @@ function bindShortcuts(session,f,update,draft){
     }else{
       compose();
       const brief=field.value.replace(/^新建任务[：:]\s*/,'');
-      if(brief&&brief.length<=3000&&brief!==recapPrompt)dialog.querySelector('[name=brief]').value=brief;
+      if(brief&&brief.length<=3000)dialog.querySelector('[name=brief]').value=brief;
     }
     const form=dialog.querySelector('form');
     form.returnHome=true;
@@ -222,25 +212,21 @@ function checkAction(t,a){
   return '';
 }
 function confirmTalk(t,plan,dialogue,resume){
-  const a=t?plan.action:'evening';
-  cur=t?.id||0;
-  if(t&&plan.version!==t.version)return notify('任务已有更新，请在对话里重新整理。');
+  const a=plan.action;
+  cur=t.id;
+  if(plan.version!==t.version)return notify('任务已有更新，请在对话里重新整理。');
   if(a==='edit')compose({...t,...plan.changes});
   else if(a==='output'||a==='progress')confirmUpdate(t,a);
   else if(a==='plan')planForm(cur);
   else if(a==='report')form('report','提交任务汇报',area('全员可见的汇报内容','body',plan.body),{},'写入任务');
-  else if(a==='evening'){
-    const prior=S.reviews.find(r=>r.day===date())?.note;
-    form('evening','保存今日总结',(prior?disclosure('今天已有备注，保存后将替换', '<div class="rawTurn">'+esc(prior)+'</div>',true):'')+
-      area('仅自己可见 · 最多 1000 字','body',plan.body),{},'保存至今日回顾');
-  }else eventForm(a,['accept','return'].includes(a)?S.events.find(e=>e.task===cur&&e.kind==='output')?.id:0);
+  else eventForm(a,['accept','return'].includes(a)?S.events.find(e=>e.task===cur&&e.kind==='output')?.id:0);
   const f=dialog.querySelector('form');
   if(!f||f.dataset.action!==a)return;
   f.meta.dialogue=dialogue;
   if(resume)f.resumeTalk=dialogue.id;
-  if(['report','evening'].includes(a)){
+  if(a==='report'){
     f.elements.body.rows=12;
-    f.elements.body.maxLength=a==='evening'?1000:6000;
+    f.elements.body.maxLength=6000;
   }
   for(const [key,v] of Object.entries({body:plan.body,target:plan.target,minutes:plan.minutes,day:plan.date})){
     const el=f.elements.namedItem(key);
@@ -249,7 +235,7 @@ function confirmTalk(t,plan,dialogue,resume){
     if(key==='day')el.oninput();
     if(key==='body'&&el.closest('details'))el.closest('details').open=true;
   }
-  if(a==='evening'||a==='plan')return;
+  if(a==='plan')return;
   const note=document.createElement('p');note.className='draftTopic';
   note.textContent='即将写入「'+t.title+'」。正式内容全员可见，原始对话限任务发起人、负责人和指定协作人。';
   f.querySelector('.fields').prepend(note);
@@ -264,23 +250,24 @@ function conversationForm(host,saved=null,draft=null){
   let dialogue=saved?{id:saved.id,revision:saved.revision,request:crypto.randomUUID()}:null;
   const prompts=['公司目前有哪些卡点？','画一张任务状态分布图','导出未完成任务到 Excel'];
   function renderTalk(){
-    const last=turns.at(-1)?.proposal,plan=last&&!last.receipt&&last.action!=='answer'?last:null;
+    const last=turns.at(-1)?.proposal;
     const daily=last?.scope==='daily'||!last?.scope&&saved?.kind==='daily';
-    const t=plan&&!daily&&!plan.items?task(plan.taskId||id):null;
-    const reason=plan&&!plan.items&&!daily?(t?checkAction(t,plan.action):'请先加载任务，再核对本次操作。'):'';
-    const goOn=plan&&!reason&&!plan.questions?.length&&plan.body;
+    const plan=last&&!daily&&!last.receipt&&last.action!=='answer'?last:null;
+    const t=plan&&!plan.items?task(plan.taskId||id):null;
+    const reason=plan&&!plan.items?(t?checkAction(t,plan.action):'请先加载任务，再核对本次操作。'):'';
+    const goOn=t&&!reason&&!plan.questions?.length&&plan.body;
     const placeholder=last?.questions?.length?'直接补充缺少的信息，可以一次回答多个问题':
       turns.length?'继续追问、补充进展，或聊下一件事':'说说要做的事，或哪项任务有了新进展…';
     const actions=last?`<div class="wrap nextActions">
       ${plan?.items?'<button class="btn primary" id="reviewTasks" type="button">'+(plan.questions.length?'手动补全草稿':'核对并发布 '+plan.items.length+' 项任务')+'</button>':''}
-      ${goOn?'<button class="btn primary" id="goConfirm" type="button">'+(daily?'核对今日总结':'核对并'+actionNames(plan.action))+'</button>':''}
+      ${goOn?'<button class="btn primary" id="goConfirm" type="button">核对并'+actionNames(plan.action)+'</button>':''}
       ${last.action==='answer'&&last.body&&last.scope!=='clarify'&&(!last.artifact||last.artifact.style==='document')?'<button class="btn outline" id="toKnowledge" type="button">'+ic('BookOpen')+'整理为知识</button>':''}
       </div>${reason?'<p class="warning">'+esc(reason)+'</p>':''}`:'';
     const picks=last?.choices?.length?'<div class="threadList">'+last.choices.map(c=>`<button type="button" data-choose-task="${Number(c.id)}"><span><small>#${Number(c.id)} · ${nameOf(c.owner)} · ${esc(stages[c.status==='todo'?'doing':c.status])}</small><b>${esc(c.title)}</b></span>${ic('ChevronRight')}</button>`).join('')+'</div>':'';
     host.innerHTML=`<form class="conversationForm">
       <div class="talkHeading">
       <h2>${ic('Sparkles')}工作对话</h2><div class="grow"></div>
-      <button id="manualDraft" class="btn ghost" type="button">手动填写</button>
+      <button id="manualDraft" class="btn ghost" type="button" hidden>手动填写</button>
       ${btn('历史记录','talks','','ghost')}
       ${turns.length?btn('新对话','newTalk','','ghost','Plus'):''}</div>
       <div class="draftBody">
@@ -289,11 +276,11 @@ function conversationForm(host,saved=null,draft=null){
       <div class="wordBox">
         <div class="talkTarget" hidden><b></b>${ico('取消关联任务','clearTarget','X')}</div>
         <textarea name="words" aria-label="工作对话" maxlength="8000" rows="2" placeholder="${esc(placeholder)}"></textarea>
-        <div class="between">${homeShortcuts()}
+        <div class="between"><label class="taskPicker">${ic('Hash')}更新进展<select aria-label="选择要更新进展的任务"></select></label>
         <button class="btn primary draftGo" type="submit">${ic('Send')}发送</button></div>
       </div>
       <div class="talkNotice"><span>明确的进展按原话公开记录，发布任务前需确认。</span>
-        <details><summary>对话说明</summary><p>DeepSeek 按需参考公司记录和公开网页。请勿输入密钥或客户隐私。普通进展写入全员可见的任务动态。派发、变更、交付和验收需你确认。今日回顾仅自己可见。</p>
+        <details><summary>对话说明</summary><p>DeepSeek 按需参考公司记录和公开网页。请勿输入密钥或客户隐私。普通进展写入全员可见的任务动态。派发、变更、交付和验收需你确认。</p>
         <div class="sampleLine">${prompts.map((p,i)=>'<button type="button" data-say="'+i+'">'+esc(p)+'</button>').join('')}</div></details></div>
       <div class="error" role="alert"></div>
       ${!turns.length?'<div class="recentTalks" hidden><b>最近的对话</b><div id="myRecent"></div></div>':''}

@@ -1,5 +1,5 @@
 // Only the model response is simulated. Login, routing, proposals, task writes,
-// history and private reviews all go through the real server and a temporary DB.
+// and history go through the real server and a temporary DB.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createRequire} from 'node:module';
@@ -30,7 +30,7 @@ async function model(url,options){
   return Response.json({choices:[{message:{content:JSON.stringify(answer)}}]});
 }
 
-test('我的驿站在同一对话中建任务、更新进展、整理回顾，保留输入并隔离身份',async t=>{
+test('我的驿站从唯一入口建任务，更新进展，保留输入并隔离身份',async t=>{
   const {chromium}=createRequire(import.meta.url)(process.env.STATION_TEST_PLAYWRIGHT||'playwright');
   const dir=mkdtempSync(join(tmpdir(),'station-home-'));
   const key=join(dir,'fixture');
@@ -65,7 +65,7 @@ test('我的驿站在同一对话中建任务、更新进展、整理回顾，�
   const size=width=>page.setViewportSize({width,height:width>600?900:844});
   const screen=async(name,fullPage=false)=>{
     await page.evaluate(()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done))));
-    const overflow=await page.evaluate(()=>[document.documentElement,...document.querySelectorAll('#homeTalk,.talkHeading,.wordBox .between,.talkShortcuts,.workRow,.reviewCard')]
+    const overflow=await page.evaluate(()=>[document.documentElement,...document.querySelectorAll('.stationActions,#homeTalk,.talkHeading,.wordBox .between,.workRow')]
       .filter(el=>el.scrollWidth>el.clientWidth+1).map(el=>el.className||el.tagName));
     assert.deepEqual(overflow,[],name);
     if(process.env.STATION_PREVIEW_DIR){
@@ -79,14 +79,18 @@ test('我的驿站在同一对话中建任务、更新进展、整理回顾，�
     await words.waitFor();
     assert.equal(await loc('[data-a=period],.switch').count(),0);
     assert.equal(await loc('.conversationForm').count(),1);
-    assert.match(await loc('.reviewCard').innerText(),/提交 2 份/);
+    assert.equal(await loc('.reviewCard,[data-a=myReport],[data-a=evening],header [data-a=create]').count(),0);
+    assert.equal(await page.getByRole('button',{name:/总结今天|整理今日汇报|留给明天/}).count(),0);
+    assert.equal(await loc('[data-a=create]').count(),1);
+    assert(await loc('#manualDraft').isHidden());
+    assert(await loc('.personal').evaluate(el=>el.getBoundingClientRect().top<document.querySelector('#homeTalk').getBoundingClientRect().top));
     assert.equal(await loc('.personal [data-a=progressTalk]').count(),4);
     for(const w of [390,320,360,412,540,768,881,1090,1440]){
       await size(w);await screen('home-'+w);
     }
     await size(390);
     await screen('home-full',true);
-    await click('.workFoot [data-a=create]');
+    await click('.stationActions [data-a=create]');
     assert.equal(await words.inputValue(),'新建任务：');
     assert(await words.evaluate(el=>el===document.activeElement));
     await words.fill('新建任务：明天我整理寄样清单，标明型号、数量，请陈川验收。');
@@ -120,7 +124,7 @@ test('我的驿站在同一对话中建任务、更新进展、整理回顾，�
     await words.fill(progress);
     await screen('home-target');
     await submit();
-    await loc('.recapRow').filter({hasText:progress}).waitFor();
+    await chat.locator('.posted').nth(1).waitFor();
     await closed();
     assert.equal((await state()).tasks.find(t=>t.id===created.id).status,'doing');
     assert.equal((await state()).events.filter(e=>e.body===progress&&e.task===created.id).length,1);
@@ -143,38 +147,32 @@ test('我的驿站在同一对话中建任务、更新进展、整理回顾，�
     await chat.locator('.posted').nth(2).waitFor();
     await closed();
     assert.equal((await state()).events.filter(e=>e.task===2&&e.body.includes('预计延期')).length,1);
-    await click('.reviewCard [data-a=myReport]');
-    assert.match(await words.inputValue(),/总结今天/);
+    await words.fill('请总结今天的工作。');
     await submit();
-    await click('#goConfirm');
-    const note='明天跟进剩余两箱的复核。';
-    assert.match(await loc('dialog [name=body]').inputValue(),/明天跟进/);
-    await loc('dialog [name=body]').fill(note);
-    await click('dialog .footer .primary');
-    await chat.locator('.posted').nth(3).waitFor();
+    await chat.locator('.response').last().getByText(/明天跟进剩余两箱的复核/).waitFor();
     await closed();
-    assert.equal(await loc('.recapNote p').innerText(),note);
-    assert.equal((await state()).events.some(e=>e.body===note),false);
+    assert.equal(await chat.locator('#goConfirm').count(),0);
+    assert.equal((await state()).reviews.length,0);
     assert.equal(messages.length,4);
     assert.equal(messages[0].hint,'create');
     assert.equal(messages[1].text,'#'+created.id+' '+progress);
-    assert.equal(messages[3].hint,'daily');
+    assert.equal(messages[3].hint,null);
     assert.equal(new Set(messages.slice(1).map(m=>m.thread)).size,1);
     assert.deepEqual(messages.map(m=>m.revision),[undefined,1,2,3]);
     assert(messages.every(m=>m.kind==='assistant'));
-    await size(320);await screen('home-review-small');
-    await size(1440);await page.evaluate(()=>scrollTo(0,0));await screen('home-review');
+    await size(320);await screen('home-talk-small');
+    await size(1440);await page.evaluate(()=>scrollTo(0,0));await screen('home-talk');
     await words.fill('这句话还没发送');
     await click('nav [data-id=tasks]');
     await click('aside [data-a=talkHub]');
     await closed();
     assert.equal(await words.inputValue(),'这句话还没发送');
-    assert.equal(await chat.locator('.posted').count(),4);
+    assert.equal(await chat.locator('.posted').count(),3);
     await words.fill('');
     await click('#homeTalk [data-a=newTalk]');
     await click('[data-a=talks]');
     await click('dialog [data-a=openTalk]');
-    await chat.locator('.posted').nth(3).waitFor();
+    await chat.locator('.posted').nth(2).waitFor();
     await closed();
     await click('[data-a=newTalk]');
     await words.fill('样品今天已完成初步核对。');
@@ -198,7 +196,7 @@ test('我的驿站在同一对话中建任务、更新进展、整理回顾，�
     await loc('dialog [name=body]').fill('再次人工复核，数量相符。');
     await click('dialog .taskUpdate [type=submit]');
     await closed();
-    await loc('.recapRow').filter({hasText:'再次人工复核'}).waitFor();
+    await loc('.workItem[data-id="2"] .recentProgress').filter({hasText:'再次人工复核'}).waitFor();
     assert.equal(await words.inputValue(),'');
     assert.equal(await chat.locator('.error').textContent(),'');
     assert.equal(await target.isVisible(),false);
@@ -207,7 +205,7 @@ test('我的驿站在同一对话中建任务、更新进展、整理回顾，�
     await click('dialog [data-a=demo][data-id=chen]');
     await loc('.welcome').filter({hasText:'陈川'}).waitFor();
     assert.equal(await words.inputValue(),'');
-    assert.equal(await loc('.recapNote,.turns').count(),0);
+    assert.equal(await loc('.turns').count(),0);
     assert.deepEqual(errors,[]);
   }catch(ex){
     if(process.env.STATION_PREVIEW_DIR)await page.screenshot({path:join(process.env.STATION_PREVIEW_DIR,'home-failure.png')});

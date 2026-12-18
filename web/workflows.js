@@ -224,7 +224,7 @@ const workflowPage=(()=>{
     if(runBox)runBox.onchange=()=>{runId=+runBox.value;clearCanvas();render()};
     const emptyText=template()?empty('添加第一项任务，设置交付物和负责人。','GitBranch',btn('添加任务','wf-add','','primary','Plus')):
       mode==='runs'?empty(graph.run?'本次任务均已废弃':'启动流程后，可在这里逐次查看交付进度。','Clock3',btn('查看流程模板','wf-tab','templates','outline')):
-      empty('当前范围内没有任务','ListChecks',btn('新建任务','create','','outline','Plus'));
+      empty('当前范围内没有任务','ListChecks');
     canvas=flowCanvas.mount({...graph,view:viewport,card:nodeCard,emptyText,wire,inspect,
       edit:openNode,readonly:mode==='runs',
       moved:positions=>{

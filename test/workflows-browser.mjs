@@ -221,6 +221,9 @@ test('管理视角任务编排、模板派发、周期设置与员工权限',asy
     await click('[data-a=demo][data-id=lin]');
     await loc('header [data-a=toggleView]').waitFor({state:'detached'});
     await click('nav [data-id=tasks]');
+    assert.equal(await loc('#person').inputValue(),'related');
+    assert.equal(await loc('[data-a=task][data-id="'+root.task+'"]').count(),0);
+    await loc('#person').selectOption('0');
     await loc('[data-a=task][data-id="'+root.task+'"]').first().waitFor();
     assert.equal(await loc('.row').filter({hasText:'执行处理方案 · SH-1201'}).count(),0);
     assert.equal(await loc(nav).count(),0);

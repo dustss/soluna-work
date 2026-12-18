@@ -77,7 +77,7 @@ dialog.taskDraft{width:min(666px,95vw);overscroll-behavior:contain}
 
 /* The dashboard keeps the same conversation in view alongside the task list. */
 #homeTalk{padding:12px 20px 13px}
-.talkHeading,.talkShortcuts,.taskPicker,.talkTarget,.talkNotice{display:flex;align-items:center}
+.talkHeading,.taskPicker,.talkTarget,.talkNotice{display:flex;align-items:center}
 .talkHeading{gap:8px;margin-bottom:8px}
 .talkHeading h2 .ic{color:#b77723}
 .talkHeading .btn{font-size:12px;padding:4px 6px;color:#526c61}
@@ -85,18 +85,16 @@ dialog.taskDraft{width:min(666px,95vw);overscroll-behavior:contain}
 #homeTalk .wordBox{padding:10px 12px 9px;scroll-margin:12px}
 #homeTalk .wordBox textarea{display:block;resize:vertical;min-height:50px;padding:1px 2px;font-size:16px;line-height:1.5}
 #homeTalk .wordBox textarea::placeholder{color:#74857d;font-size:14px}
-#homeTalk .wordBox .between{padding-top:5px}
-#homeTalk .wordBox .between:has(.turning) .talkShortcuts{display:none}
+#homeTalk .wordBox .between{justify-content:flex-end;padding-top:5px}
+#homeTalk .wordBox .between:has(.turning) .taskPicker{display:none}
 #homeTalk .turns{max-height:min(42dvh,380px);overflow:auto;scroll-padding-block:8px;gap:14px;padding:5px 5px 5px 0;scrollbar-width:thin}
 #homeTalk .response.posted{gap:3px;padding:9px 12px;border-radius:4px 12px 12px 12px}
 #homeTalk .posted .optional{margin:0;border:0}
 #homeTalk .posted .optional summary{font-size:12px;padding:2px 0}
 #homeTalk .nextActions{padding:0;border:0}
 #homeTalk .threadList{max-height:230px;overflow:auto}
-.talkShortcuts{gap:6px}
-.talkShortcuts .btn,.taskPicker{color:var(--green);min-height:35px;padding:6px 9px;gap:4px;white-space:nowrap;font-size:13px;background:#f1f6f2;border-radius:8px}
-.talkShortcuts .btn:hover,.taskPicker:hover{background:#e3efe6}
-.taskPicker{position:relative;overflow:hidden;font-weight:500}
+.taskPicker{position:relative;overflow:hidden;margin-right:auto;color:var(--green);min-height:35px;padding:6px 9px;gap:4px;white-space:nowrap;font-size:13px;font-weight:500;background:#f1f6f2;border-radius:8px}
+.taskPicker:hover{background:#e3efe6}
 .taskPicker .ic{width:15px;height:15px}
 .taskPicker select{position:absolute;inset:0;height:100%;opacity:0}
 .taskPicker:focus-within{outline:2px solid #6eb29d}
@@ -111,7 +109,7 @@ dialog.taskDraft{width:min(666px,95vw);overscroll-behavior:contain}
 .talkNotice p{margin-top:4px;font-size:12px}
 @media(max-width:1090px){
  #homeTalk{padding:9px 14px 12px}
- .talkShortcuts .btn,.taskPicker{font-size:12px;padding:5px 7px}
+ .taskPicker{font-size:12px;padding:5px 7px}
 }
 @media(max-width:540px){
  #homeTalk{padding:7px 12px 10px}
@@ -121,18 +119,17 @@ dialog.taskDraft{width:min(666px,95vw);overscroll-behavior:contain}
  #homeTalk .draftBody{gap:8px}
  #homeTalk .wordBox{padding:9px}
  #homeTalk .draftGo{padding:7px 11px;min-height:37px}
- .talkShortcuts{gap:5px}
- .talkShortcuts .btn,.taskPicker{padding:5px 7px;gap:3px}
- .talkShortcuts .btn .ic,.taskPicker .ic{width:14px;height:14px}
+ .taskPicker{padding:5px 7px;gap:3px}
+ .taskPicker .ic{width:14px;height:14px}
  .talkNotice{font-size:11px}
 }
 @media(max-width:389px){
- .talkShortcuts .btn .ic,.taskPicker .ic,.talkHeading .btn .ic{display:none}
+ .talkPicker .ic,.talkHeading .btn .ic{display:none}
  #homeTalk .draftGo{padding:7px 9px}
 }
 @media(max-width:350px){
  .talkHeading h2 .ic,#homeTalk .draftGo .ic{display:none}
- .talkShortcuts .btn,.taskPicker{padding:5px}
+ .taskPicker{padding:5px}
 }
 
 .ledgerPreview{display:grid;gap:4px;padding:16px 20px}
