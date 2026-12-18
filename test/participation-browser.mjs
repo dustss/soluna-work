@@ -12,7 +12,7 @@ import {openStore,today} from '../db.mjs';
 import {seed} from '../demo.mjs';
 import {act} from '../work.mjs';
 
-test('负责人、协作人与独立验收职责在桌面和手机均可使用',async t=>{
+test('首页在桌面和手机统一显示指派任务和协作任务，保留各角色的操作权限',async t=>{
   const {chromium}=createRequire(import.meta.url)(process.env.STATION_TEST_PLAYWRIGHT||'playwright');
   const dir=mkdtempSync(join(tmpdir(),'station-participation-'));
   t.after(()=>rmSync(dir,{recursive:true,force:true}));
@@ -29,13 +29,18 @@ test('负责人、协作人与独立验收职责在桌面和手机均可使用',
       const review=create('角色测试独立验收任务',3,1,[]);
       const helperReview=create('角色测试协作人待验收任务',3,2,[1]);
       const overlap=create('角色测试协作兼验收任务',3,1,[1]);
-      const unrelated=create('角色测试其他成员任务',3,2,[]);
+      const mentioned=create('角色测试收到协作通知的任务',3,2,[]);
+      const unrelated=create('角色测试其他成员任务',3,2,[],3);
+      const coworker=store.get('SELECT * FROM people WHERE id=3');
       const submit=id=>{
-        const user=store.get('SELECT * FROM people WHERE id=3');
-        act(store,user,{action:'output',task:id,version:1,body:'已核对并提交'});
+        act(store,coworker,{action:'output',task:id,version:1,body:'已核对并提交'});
         return store.get("SELECT id FROM events WHERE task=? AND kind='output'",id).id;
       };
-      ids={own,helper,creator,review,helperReview,overlap,unrelated,output:submit(review),helperOutput:submit(helperReview),overlapOutput:submit(overlap)};
+      ids={own,helper,creator,review,helperReview,overlap,mentioned,unrelated,output:submit(review),helperOutput:submit(helperReview),overlapOutput:submit(overlap)};
+      for(const body of ['请查看核对结果','请查看补充资料']){
+        act(store,coworker,{action:'comment',task:mentioned,target:1,body});
+      }
+      act(store,coworker,{action:'progress',task:unrelated,body:'已复核'});
     });
   }finally{store.db.close()}
 
@@ -58,40 +63,47 @@ test('负责人、协作人与独立验收职责在桌面和手机均可使用',
   const personal=page.locator('.personal'),responses=page.locator('.responses');
   const row=id=>personal.locator('.workItem[data-id="'+id+'"]');
   const reviewEntry=responses.locator('.attention[data-id="'+ids.review+'"]');
-  const filter=page.locator('#roleFilter');
   await page.goto(origin);
   await page.locator('[data-a=demo][data-id=lin]').click();
-  await filter.waitFor();
-  assert.deepEqual(await filter.locator('option').allTextContents(),['全部','负责人','协作人']);
-  assert.equal(await filter.inputValue(),'all');
+  await personal.waitFor();
 
   for(const width of [1440,390]){
     await page.setViewportSize({width,height:width===390?844:900});
-    await filter.selectOption('all');
+    assert.equal(await page.getByLabel('参与身份').count(),0);
+    assert.equal(await page.getByRole('heading',{name:'协作动态',exact:true}).count(),0);
     assert.equal(await row(ids.own).count(),1);
     assert.equal(await row(ids.helper).count(),1);
+    assert.equal(await row(ids.mentioned).count(),1);
+    assert.equal(await row(ids.unrelated).count(),0);
     assert.match(await row(ids.own).innerText(),/负责人/);
     assert.match(await row(ids.helper).innerText(),/协作人/);
+    assert.doesNotMatch(await row(ids.mentioned).innerText(),/协作人/);
+    assert.equal(await personal.locator('[data-a=progressTalk][data-id="'+ids.mentioned+'"], [data-a=plan][data-id="'+ids.mentioned+'"]').count(),0);
     const self=personal.locator('.workItem').filter({hasText:'更新样品柜标识'});
     assert.match(await self.innerText(),/负责人/);
     assert.match(await self.innerText(),/清单自验/);
     assert.equal(await row(ids.creator).count(),0);
     assert.equal(await reviewEntry.count(),1);
-    await filter.selectOption('owner');
-    assert.equal(await row(ids.own).count(),1);
-    assert.equal(await row(ids.helper).count(),0);
-    assert.equal(await reviewEntry.count(),1);
-    await filter.selectOption('helper');
-    assert.equal(await row(ids.own).count(),0);
-    assert.equal(await row(ids.helper).count(),1);
-    assert.equal(await reviewEntry.count(),1);
     assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
     if(process.env.STATION_PREVIEW_DIR)await page.screenshot({path:join(process.env.STATION_PREVIEW_DIR,'participation-'+width+'.png'),animations:'disabled'});
   }
 
+  await personal.locator('[data-a=arrange]').click();
+  const first=await personal.locator('.workItem').first().getAttribute('data-id');
+  assert.equal(await personal.locator('.move [data-id="'+ids.mentioned+'"]').count(),0);
+  await personal.locator('.move [data-a=down][data-id="'+first+'"]').click();
+  await page.waitForFunction(id=>document.querySelector('.personal .workItem')?.dataset.id!==id,first);
+  assert.equal(await row(ids.mentioned).count(),1);
+  await personal.locator('[data-a=arrange]').click();
+
+  await page.getByRole('button',{name:'工作消息',exact:true}).click();
+  await page.locator('dialog .feedrow[data-id="'+ids.mentioned+'"]').first().waitFor();
+  assert.equal(await page.locator('dialog .feedrow[data-id="'+ids.mentioned+'"]').count(),2);
+  await page.keyboard.press('Escape');
   await personal.locator('[data-a=boardTab][data-id=checking]').click();
   assert.equal(await row(ids.helperReview).count(),1);
-  assert.equal(await row(ids.review).count(),0);
+  assert.equal(await row(ids.review).count(),1);
+  assert.match(await row(ids.review).innerText(),/待你验收/);
   assert.equal(await row(ids.overlap).count(),1);
   assert.equal(await responses.locator('.attention[data-id="'+ids.overlap+'"]').count(),1);
   await row(ids.helperReview).click();
@@ -144,5 +156,11 @@ test('负责人、协作人与独立验收职责在桌面和手机均可使用',
   await allTasks.click();
   assert.equal(await scope.inputValue(),'mine');
   assert.equal(await listed(ids.unrelated).count(),0);
+  await page.setViewportSize({width:1440,height:900});
+  await page.locator('header [data-a=demoRoles]').click();
+  await page.locator('dialog [data-a=demo][data-id=chen]').click();
+  await row(ids.unrelated).waitFor();
+  assert.equal(await row(ids.unrelated).count(),1);
+  assert.equal(await page.getByRole('heading',{name:'协作动态',exact:true}).count(),0);
   assert.deepEqual(errors,[]);
 });

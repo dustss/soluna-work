@@ -371,8 +371,6 @@ document.addEventListener('click',e=>{
   if(b.closest('aside'))b.closest('aside').classList.remove('shown');
   act(b.dataset.a,b.dataset.id).catch(e=>notify(e.message))
 });
-document.addEventListener('change',e=>{
-  if(e.target.id==='roleFilter'){roleFilter=e.target.value;arranging=false;render()}});
 document.addEventListener('keydown',e=>{
   if(!S||saving||dialog.open||e.ctrlKey||e.metaKey||e.altKey||e.target.matches('input,select,textarea'))return;
   if(e.key==='/'){e.preventDefault();act('search','')}

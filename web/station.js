@@ -1,5 +1,5 @@
 // Personal views are projections of the same tasks and receipts as the team views.
-let boardTab='today',roleFilter='all',arranging=false;
+let boardTab='today',arranging=false;
 function celebrate(){
   notify('任务完成！成果已归档。');
   const el=$('#toast');
@@ -7,7 +7,7 @@ function celebrate(){
   el.prepend(Object.assign(document.createElement('span'),{textContent:'✦　'}));
   setTimeout(()=>el.classList.remove('celebrate'),3100);
 }
-function resetBoard(){boardTab='today';roleFilter='all';arranging=false;resetHomeTalk()}
+function resetBoard(){boardTab='today';arranging=false;resetHomeTalk()}
 function demoGate(){
   const role=(id,name,label,hint)=>`<button type="button" class="demoRole" data-a="demo" data-id="${id}">
     <span class="demoIcon">${ic(id==='lin'?'Compass':'BriefcaseBusiness')}</span>
@@ -76,8 +76,14 @@ function blockers(t){
     ...children(t).filter(z=>z.status!=='done').map(z=>'待完成「'+z.title+'」'),
     ...waiting(t).map(l=>(task(l.src).status==='done'?'待采用':'等候')+'「'+task(l.src).title+'」')];
 }
-function board(role=roleFilter){
-  const tasks=S.tasks.filter(t=>role==='owner'?t.owner===me.id:role==='helper'?t.helpers.includes(me.id):mine(t));
+function board(){
+  const byId=new Map(S.tasks.map(t=>[t.id,t]));
+  // Carry over the tasks from the five events the collaboration panel showed.
+  const recentTasks=new Set(S.events.filter(e=>{
+    const t=byId.get(e.task);
+    return t&&e.actor!==me.id&&(me.manager||mine(t)||e.target===me.id);
+  }).slice(0,5).map(e=>e.task));
+  const tasks=S.tasks.filter(t=>mine(t)||recentTasks.has(t.id));
   const groups={today:[],later:[],checking:[],done:[]};
   // Starting every task in doing must not move all future work to today's plan.
   const underway=new Set(S.events.filter(e=>e.kind==='progress'||e.kind==='return').map(e=>e.task));
@@ -87,7 +93,8 @@ function board(role=roleFilter){
       (t.due.slice(0,10)<=date()||(d?d<=date():underway.has(t.id)))?'today':'later';
     groups[bucket].push(t);
   }
-  groups.today.sort((a,b)=>(planOf(a.id).position??1e6)-(planOf(b.id).position??1e6));
+  groups.today.sort((a,b)=>Number(mine(b))-Number(mine(a))||
+    (planOf(a.id).position??1e6)-(planOf(b.id).position??1e6));
   groups.later.sort((a,b)=>(planOf(a.id).day||'9999').localeCompare(planOf(b.id).day||'9999'));
   groups.done.sort((a,b)=>b.finished.localeCompare(a.finished));
   return groups;
@@ -96,19 +103,22 @@ function personalRows(list){
   if(!list.length)return empty(({today:'今天的安排已清空。可以看看后续任务。',later:'没有待安排的工作',checking:'暂时没有待验收的成果',done:'已完成的工作会保存在这里'})[boardTab],'CircleCheck');
   return list.map((t,index)=>{
     const plan=planOf(t.id),last=S.events.find(e=>e.task===t.id&&['return','progress','output','material','adopt'].includes(e.kind));
-    const owner=t.owner===me.id;
+    const owner=t.owner===me.id,assigned=mine(t);
     const blocked=waiting(t).length;
     const state=(last?.kind==='return'&&open(t))?'<span class="tag attentiontag">待补充</span>':status(t);
-    const label=owner?'负责人':'协作人';
+    const label=owner?'负责人':assigned?'协作人':t.creator===me.id?'发起人':
+      reviewerOf(t)===me.id?'验收人':nameOf(t.owner)+' 负责';
     const reviewMode=owner&&(t.mode==='self'?'清单自验':t.mode==='publisher'?'发布人亲审':'');
-    const deadline=boardTab==='done'?when(t.finished)+' 完成':boardTab==='checking'?('等'+nameOf(t.reviewer)+'验收'):
-      boardTab==='later'?(plan.day?short(plan.day)+' 开始':'待排期')+' · '+dueLabel(t.due)+' 截止':dueLabel(t.due)+(late(t)?' 已逾期':' 截止');
+    const deadline=boardTab==='done'?when(t.finished)+' 完成':boardTab==='checking'?
+      (canReview(t)?'待你验收':'等'+nameOf(reviewerOf(t))+'验收'):
+      boardTab==='later'&&assigned?(plan.day?short(plan.day)+' 开始':'待排期')+' · '+dueLabel(t.due)+' 截止':
+        dueLabel(t.due)+(late(t)?' 已逾期':' 截止');
     const next=blockers(t)[0]||last?.body||t.deliverable;
-    const quick=open(t)&&mine(t)&&!arranging;
+    const quick=open(t)&&assigned&&!arranging;
     const progress=last?.kind==='progress'&&last.at.startsWith(date())?last.body:'';
     const badge=t.status==='done'?'CircleCheck':t.status==='review'?'Hourglass':blocked?'ClockAlert':'CircleDot';
     return `<article class="workRow ${t.status}Row">
-      ${arranging&&boardTab==='today'?`<span class="move">${index?ico('上移','up','ArrowUp',t.id):''}${index<list.length-1?ico('下移','down','ArrowDown',t.id):''}</span>`:''}
+      ${arranging&&boardTab==='today'&&assigned?`<span class="move">${index?ico('上移','up','ArrowUp',t.id):''}${list[index+1]&&mine(list[index+1])?ico('下移','down','ArrowDown',t.id):''}</span>`:''}
       <button class="workItem" data-a="task" data-id="${t.id}" title="${esc(next)}">
         ${ic(badge,'workState '+(blocked?'waiting':'')+' '+t.status+'Icon')}
         <span class="workLabel"><span class="workTitle"><b>${esc(t.title)}</b>${t.priority===1&&open(t)?'<span class="urgentMark">'+ic('Flag')+'紧急</span>':''}</span>
@@ -116,27 +126,26 @@ function personalRows(list){
           ${blocked||last?.kind==='return'?'<span class="nextStep">'+esc(next)+'</span>':''}
           ${progress?'<span class="recentProgress">'+esc(progress)+'</span>':''}</span>${quick?'':state}</button>
       ${quick?btn('更新进展','progressTalk',t.id,'rowProgress'):''}
-      ${open(t)&&mine(t)?ico('安排时间','plan','CalendarDays',t.id):ico('打开任务','task','ChevronRight',t.id)}</article>`;
+      ${open(t)&&assigned?ico('安排时间','plan','CalendarDays',t.id):ico('打开任务','task','ChevronRight',t.id)}</article>`;
   }).join('');
 }
 function personalPanel(groups){
   const tabs=Object.entries({today:'今日推进',later:'后续安排',checking:'待验收',done:'已完成'}).map(([k,n])=>
     `<button type="button" data-a="boardTab" data-id="${k}" class="${k===boardTab?'current':''}" aria-pressed="${k===boardTab}">${n} ${groups[k].length?'<small>'+groups[k].length+'</small>':''}</button>`).join('');
-  const filter=`<select aria-label="参与身份" id="roleFilter">${Object.entries({all:'全部',owner:'负责人',helper:'协作人'}).map(([k,n])=>option(k,n,roleFilter)).join('')}</select>`;
-  const sort=boardTab==='today'&&roleFilter==='all'&&groups.today.length>1?`<div class="workFoot">${btn(arranging?'完成排序':'调整顺序','arrange','','ghost',arranging?'Check':'ChevronsUpDown')}</div>`:'';
+  const sort=boardTab==='today'&&groups.today.filter(mine).length>1?`<div class="workFoot">${btn(arranging?'完成排序':'调整顺序','arrange','','ghost',arranging?'Check':'ChevronsUpDown')}</div>`:'';
   return panel('我的任务',`<div class="boardTabs">${tabs}</div>${personalRows(groups[boardTab])}${boardTab==='done'?more():''}
-    ${sort}`,filter,'personal');
+    ${sort}`,'','personal');
 }
 function home(){
   const review=S.tasks.filter(canReview);
-  const groups=board('all'),active=groups.today;
+  const groups=board(),active=groups.today.filter(mine);
   const done=S.tasks.filter(t=>t.status==='done'&&t.owner===me.id&&t.finished.startsWith(date()));
   const due=active.filter(t=>t.due.slice(0,10)<=date()).length;
-  const feed=S.events.filter(e=>e.actor!==me.id&&task(e.task)&&(me.manager||mine(task(e.task))||e.target===me.id)).slice(0,5);
   const hour=+S.now.slice(11,13);
   const greeting=hour<6?'夜深了':hour<12?'早上好':hour<18?'下午好':'晚上好';
   const onboarding=!S.direct&&!S.preparing&&me.manager&&!S.tasks.length&&!S.goals.length&&S.accounts;
-  const stats=[['doing','Compass','进行中',active.length+groups.later.length],['review','Hourglass','待验收',groups.checking.length],['dayDone','CircleCheck','今日完成',done.length]];
+  const stats=[['doing','Compass','进行中',active.length+groups.later.filter(mine).length],
+    ['review','Hourglass','待验收',groups.checking.filter(mine).length],['dayDone','CircleCheck','今日完成',done.length]];
   return `<section class="hero">
     <div class="welcome"><h1>${greeting}，${nameOf(me.id)}！</h1>
       <div class="dateLine">${ic('CalendarDays')} ${+date().slice(5,7)} 月 ${+date().slice(8)} 日　星期${'日一二三四五六'[new Date(date()).getUTCDay()]}</div>
@@ -145,10 +154,9 @@ function home(){
     ${registrationNotice()}
     ${onboarding?`<div class="guide"><b>开始团队协作</b>${btn('添加成员','member','','outline','UserRoundPlus')}${btn('设定目标','goal','','outline','Target')}</div>`:''}
     <div class="cols homeBoard"><div class="stack">
-    ${personalPanel(roleFilter==='all'?groups:board())}
+    ${personalPanel(groups)}
     ${S.draftEnabled?'<section class="card" id="homeTalk" aria-label="工作对话"></section>':''}</div><div class="stack">
-    ${panel('等我回应 <small class="num">'+review.length+'</small>',attention(review),ic('Inbox','faded'),'responses'+(review.length?'':' isEmpty'))}
-    ${feed.length?panel('协作动态',feed.map(item).join(''),btn('消息','inbox','','ghost','ChevronRight'),'activity'):''}</div></div>`;
+    ${panel('等我回应 <small class="num">'+review.length+'</small>',attention(review),ic('Inbox','faded'),'responses'+(review.length?'':' isEmpty'))}</div></div>`;
 }
 
 function resultItem(e){

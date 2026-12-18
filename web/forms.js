@@ -290,7 +290,7 @@ function planForm(id){
   field.oninput();
 }
 async function reorder(id,delta){
-  const list=board().today.map(t=>t.id),idx=list.indexOf(id);
+  const list=board().today.filter(mine).map(t=>t.id),idx=list.indexOf(id);
   if(idx<0||!list[idx+delta])return;
   [list[idx],list[idx+delta]]=[list[idx+delta],list[idx]];
   saving=true;

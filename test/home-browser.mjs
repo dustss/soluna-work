@@ -96,7 +96,6 @@ test('我的驿站从唯一入口建任务，更新进展，保留输入并隔�
     assert.equal(await words.inputValue(),'新建任务：');
     assert(await words.evaluate(el=>el===document.activeElement));
     await words.fill('新建任务：明天我整理寄样清单，标明型号、数量，请陈川验收。');
-    await loc('#roleFilter').selectOption('owner');
     await click('[data-a=boardTab][data-id=later]');
     await page.evaluate(()=>refresh());
     assert.match(await words.inputValue(),/整理寄样清单/);

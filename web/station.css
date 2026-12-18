@@ -63,7 +63,6 @@ header b{font-size:17px;white-space:nowrap}
 .card{border-radius:16px;overflow:hidden;box-shadow:0 2px 4px #172d2103}
 .cardtop{padding:14px 22px;min-height:64px}
 .personal .cardtop{border:0;padding-bottom:7px;min-height:58px}
-#roleFilter{width:auto;color:#596b61;font-size:13px;padding:5px 8px;background:white}
 .boardTabs{display:flex;padding:0 22px;gap:clamp(16px,1.9vw,32px);border-bottom:1px solid var(--line);overflow:auto;scrollbar-width:thin}
 .boardTabs button{display:flex;align-items:center;gap:6px;color:var(--muted);white-space:nowrap;min-height:45px;font-size:13px;font-weight:500;border-bottom:2px solid transparent}
 .boardTabs small,.num{font-size:11px;font-weight:600;background:#f0f3ee;border-radius:6px;min-width:19px;text-align:center;line-height:19px;padding:0 4px}
@@ -108,9 +107,7 @@ header b{font-size:17px;white-space:nowrap}
 .feedrow .avatar{font-size:11px;width:33px;height:33px}
 .feedrow p{font-size:13px;margin-top:2px}
 .feedrow b{font-size:13px}
-.activity .cardtop,.responses .cardtop{min-height:59px;padding:11px 21px}
-.activity .feedrow{align-items:start}
-.activity small{display:block;margin-top:3px}
+.responses .cardtop{min-height:59px;padding:11px 21px}
 .taskListToolbar{display:flex;flex-wrap:wrap;align-items:center;gap:8px 10px;padding:12px 16px 0;border-bottom:1px solid var(--line)}
 .taskListToolbar select{width:auto;max-width:100%;min-height:40px}
 .taskQuery{max-width:100%;overflow-wrap:anywhere;text-align:left}
@@ -239,7 +236,6 @@ dialog .inside h1{overflow-wrap:anywhere}
  .homeBoard>.stack{display:contents}
  .homeBoard .responses{order:1}
  .homeBoard #homeTalk{order:2}
- .homeBoard .activity{order:3}
  .homeBoard .responses.isEmpty{display:none}
  .subline .contextName{display:block}
 }
@@ -272,7 +268,7 @@ dialog .inside h1{overflow-wrap:anywhere}
  .hero{gap:9px;margin-bottom:12px}
  .welcome h1{font-size:19px}
  .card{border-radius:13px}
- .cardtop,.responses .cardtop,.activity .cardtop{padding:10px 14px;min-height:50px}
+ .cardtop,.responses .cardtop{padding:10px 14px;min-height:50px}
  .boardTabs{gap:8px;padding:0 13px;justify-content:space-between}
  .boardTabs small{display:none}
  .boardTabs button{font-size:12px;min-height:40px}
