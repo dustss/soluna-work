@@ -9,6 +9,7 @@ import {chatPlan,companyContext} from './knowledge.mjs';
 import {draftInput,normalizeDraft,priorityOf} from './draft-shape.mjs';
 import {modelConfig,queryModel,webSearch} from './draft-model.mjs';
 import {act} from './work.mjs';
+import {taskAccess,readableThread,proposalTasks,sourceTasks} from './visibility.mjs';
 
 const clean=(v,n=3000)=>typeof v==='string'?v.trim().slice(0,n):'';
 const actions=['progress','report','edit','output','accept','return','plan','material','question','comment','decision','answer'];
@@ -27,37 +28,39 @@ const rows=(s,id)=>s.all('SELECT revision,input,proposal,at FROM conversation_tu
 const involved=`EXISTS(SELECT 1 FROM conversation_tasks ct JOIN live_tasks t ON ct.task=t.id
  WHERE ct.thread=c.id AND (t.owner=? OR t.creator=? OR EXISTS(SELECT 1 FROM helpers h WHERE h.task=t.id AND h.person=?)))`;
 export function history(s,me,id=null,target=null){
+  const {table,hidden}=taskAccess(s,me);
   const task=Number(target)||0;
-  if(task)requireThat(s.get('SELECT 1 FROM live_tasks WHERE id=?',task),'任务不存在或已废弃',404);
+  if(task)requireThat(s.get('SELECT 1 FROM '+table+' WHERE id=?',task),'任务不存在或已废弃',404);
   const args=[me.id,me.id,me.id,me.id];
   const access='(c.author=? OR c.confirmed IS NOT NULL AND '+involved+')';
   if(id){
     const c=s.get('SELECT c.* FROM conversations c WHERE c.id=? AND '+access,id,...args);
-    requireThat(c,'此对话不存在或不在可见范围',404);
+    requireThat(c&&readableThread(s,c,hidden),'此对话不存在或不在可见范围',404);
     const turns=rows(s,c.id),latest=turns.at(-1);
     const confirmed=c.confirmed?JSON.parse(c.confirmed):null;
     if(latest&&(!confirmed||confirmed.action==='progress'))latest.proposal=progressDraft(latest.proposal);
     return {...c,confirmed,turns};
   }
-  const list=s.all(`SELECT c.id,c.author,c.kind,c.target,c.updated,c.revision,c.confirmed IS NOT NULL AS done,
+  const list=s.all(`SELECT c.id,c.author,c.kind,c.target,c.parent,c.updated,c.revision,c.confirmed IS NOT NULL AS done,
     substr(json_extract(m.input,'$.text'),1,90) AS title
     FROM conversations c JOIN conversation_turns m ON m.thread=c.id AND m.revision=1
     WHERE ${access} AND ( (?=0 AND c.author=? AND coalesce(json_extract(c.confirmed,'$.snapshot'),0)=0) OR (?<>0 AND
       (c.target=? OR EXISTS(SELECT 1 FROM conversation_tasks u WHERE u.thread=c.id AND u.task=?))))
     ORDER BY c.updated DESC,c.rowid DESC LIMIT 80`,...args,task,me.id,task,task,task);
-  return {list};
+  return {list:list.filter(c=>readableThread(s,c,hidden)).map(({parent,...row})=>row)};
 }
 function contextOf(s,me,kind,target,now){
   if(['chat','web','plain'].includes(kind))return {kind,sources:[]};
   if(kind==='create')return null;
+  const {table}=taskAccess(s,me);
   if(kind==='daily'){
     const items=s.all(`SELECT t.title,t.status,t.due,a.mode,t.owner=? AS responsible,t.id,
       EXISTS(SELECT 1 FROM events WHERE task=t.id AND actor=? AND at>=?) AS activeToday
-      FROM live_tasks t JOIN agreements a ON a.task=t.id WHERE (t.owner=? OR EXISTS(SELECT 1 FROM helpers WHERE task=t.id AND person=?)
+      FROM ${table} t JOIN agreements a ON a.task=t.id WHERE (t.owner=? OR EXISTS(SELECT 1 FROM helpers WHERE task=t.id AND person=?)
         OR EXISTS(SELECT 1 FROM events WHERE task=t.id AND actor=? AND at>=?))
       AND (t.status!='done' OR t.finished>=? OR t.updated>=?)
       ORDER BY activeToday DESC,t.updated DESC LIMIT 40`,me.id,me.id,today(),me.id,me.id,me.id,today(),today(),today());
-    const minutes=s.get('SELECT coalesce(sum(minutes),0) n FROM events WHERE actor=? AND at>=? AND task IN (SELECT id FROM live_tasks)',me.id,today()).n;
+    const minutes=s.get('SELECT coalesce(sum(minutes),0) n FROM events WHERE actor=? AND at>=? AND task IN (SELECT id FROM '+table+')',me.id,today()).n;
     const tasks=items.map(({id,...t})=>{
       // An accepted delivery supersedes earlier "still missing" progress notes.
       const final=['review','done'].includes(t.status);
@@ -65,16 +68,19 @@ function contextOf(s,me,kind,target,now){
         WHERE e.task=? AND e.id=(SELECT max(id) FROM events WHERE task=? AND kind='output')
         AND NOT EXISTS(SELECT 1 FROM attachments WHERE event=e.id AND restricted=1)`,me.id,id,id):
         s.all(`SELECT kind,substr(body,1,320) AS note,minutes FROM events WHERE task=? AND actor=? AND at>=?
+          AND kind NOT IN ('relation','impact','available','adopt')
           AND NOT EXISTS(SELECT 1 FROM attachments WHERE event=events.id AND restricted=1) ORDER BY id DESC LIMIT 3`,id,me.id,today());
-      return {...t,due:deadlines.day(t.due),overdue:!final&&deadlines.passed(t.due,now),events};
+      return {id,...t,due:deadlines.day(t.due),overdue:!final&&deadlines.passed(t.due,now),events};
     });
     return {kind,minutes,tasks:tasks.filter(t=>t.activeToday||t.status!=='done'&&t.due.slice(0,10)<=today(1)),tomorrow:today(1)};
   }
   const t=s.get(`SELECT t.title,t.brief,t.criteria,a.deliverable,a.mode,t.status,t.due,t.version,
-    t.owner=? AS responsible,t.reviewer=? AS reviewer FROM live_tasks t JOIN agreements a ON t.id=a.task WHERE t.id=?`,me.id,me.id,target);
+    t.owner=? AS responsible,t.reviewer=? AS reviewer FROM ${table} t JOIN agreements a ON t.id=a.task WHERE t.id=?`,me.id,me.id,target);
   check(t,'没有找到任务');
   const events=s.all(`SELECT e.kind,substr(e.body,1,500) AS text,e.at,e.minutes,e.actor=? AS mine FROM events e
     WHERE e.task=? AND NOT EXISTS(SELECT 1 FROM attachments WHERE event=e.id AND restricted=1)
+    AND e.kind NOT IN ('relation','impact','available','adopt')
+    AND (e.source IS NULL OR e.source IN (SELECT ev.id FROM events ev JOIN ${table} origin ON ev.task=origin.id))
     ORDER BY e.id DESC LIMIT 20`,me.id,target).reverse();
   const helpers=s.all('SELECT person FROM helpers WHERE task=?',target).map(r=>r.person);
   return {kind,...t,due:deadlines.day(t.due),overdue:t.status==='doing'&&deadlines.passed(t.due,now),events,helpers};
@@ -137,9 +143,11 @@ function taskPlan(data,request,me,people){
     certain:action==='progress'&&data.certain===true,version:request.context.version};
 }
 function loadSession(s,me,p){
+  const {table,hidden}=taskAccess(s,me);
   if(p.thread){
     const c=header(s,clean(p.thread,40));
     requireThat(c?.author===me.id,'只有发起人可以继续这段草稿');
+    requireThat(readableThread(s,c,hidden),'这段对话引用了已受限的任务，请新建对话');
     requireThat(!c.confirmed&&c.revision===p.revision,'对话已更新，请重新打开',409);
     if(p.kind==='assistant'&&['chat','plain','web','daily','task'].includes(c.kind))c.kind='assistant';
     return c;
@@ -147,9 +155,9 @@ function loadSession(s,me,p){
   const kind=p.kind||'create';
   check(['create','task','daily','chat','web','plain','assistant'].includes(kind),'请选择对话类型');
   const target=kind==='task'||kind==='assistant'&&p.target!=null?+p.target:null;
-  if(target!==null)check(Number.isSafeInteger(target)&&target>0&&s.get('SELECT 1 FROM live_tasks WHERE id=?',target),'请先选择任务');
+  if(target!==null)check(Number.isSafeInteger(target)&&target>0&&s.get('SELECT 1 FROM '+table+' WHERE id=?',target),'请先选择任务');
   const parent=kind==='create'&&+p.parent||null,goal=kind==='create'&&+p.goal||null;
-  if(parent)check(s.get('SELECT 1 FROM live_tasks WHERE id=?',parent),'上级任务不存在');
+  if(parent)check(s.get('SELECT 1 FROM '+table+' WHERE id=?',parent),'上级任务不存在');
   if(goal)check(s.get('SELECT 1 FROM goals WHERE id=?',goal),'目标不存在');
   return {id:randomUUID(),revision:0,kind,target,parent,goal,author:me.id};
 }
@@ -196,6 +204,7 @@ export function applyProposal(s,me,p,files=[],demo=false){
   if(!d)return act(s,me,p,files,demo);
   const c=header(s,clean(d.id,40));
   requireThat(c?.author===me.id,'只能确认本人的对话');
+  requireThat(readableThread(s,c,taskAccess(s,me).hidden),'引用的任务已受限，无法继续确认');
   const turn=s.get('SELECT proposal FROM conversation_turns WHERE thread=? AND revision=?',c.id,c.revision);
   const plan=progressDraft(JSON.parse(turn.proposal));
   requireThat(c.revision===d.revision,'对话已更新，请重新核对。',409);
@@ -240,7 +249,7 @@ export async function converse(s,me,p,current,signal,ask=queryModel,search=webSe
   const stillActive=()=>{
     if(signal?.aborted)throw new InputError('已停止整理',409);
     const live=current();
-    requireThat(live?.id===me.id&&live.manager===me.manager,'登录状态或视角已变化，请重新打开任务。',409);
+    requireThat(live?.id===me.id&&live.manager===me.manager,'登录状态或权限已变化，请重新打开任务。',409);
     checkLive(s,c);
   };
   const hint=!c.revision&&['create','daily'].includes(p.hint)?p.hint:null;
@@ -314,6 +323,12 @@ export async function converse(s,me,p,current,signal,ask=queryModel,search=webSe
     if(!chat&&sources.length)plan.sources=sources.map(({facts,...r})=>r);
   }
   stillActive();
+  // Store the evidence sent to the model even when its answer omits a citation.
+  const daily=kind==='daily'?context.tasks.map(t=>t.id):[];
+  const refs=[...new Set([taskId,...daily,...(plan.taskRefs||[]),...sourceTasks(sources)].filter(Boolean))];
+  if(refs.length)plan.taskRefs=refs;
+  const {hidden}=taskAccess(s,me);
+  requireThat(readableThread(s,c,hidden)&&!proposalTasks(plan).some(id=>hidden.has(id)),'引用的任务已受限，请重新查询',409);
   if(unified){
     Object.assign(plan,{scope:kind,taskId,prior,search:query||undefined});
     if(kind==='task'&&!route.explicit&&plan.action!=='answer'){

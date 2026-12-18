@@ -126,23 +126,23 @@ test('负责人、协作人与独立验收职责在桌面和手机均可使用',
   assert(state.events.some(event=>event.task===ids.overlap&&event.kind==='return'&&event.actor===1&&event.source===ids.overlapOutput));
 
   const allTasks=page.locator('.stationActions [data-id=tasks]');
-  const scope=page.locator('#person');
+  const scope=page.locator('#taskScope');
   const listed=id=>page.locator('.taskList .rowbody[data-id="'+id+'"]');
   await allTasks.click();
-  assert.equal(await scope.inputValue(),'related');
+  assert.equal(await scope.inputValue(),'mine');
   for(const id of [ids.own,ids.helper,ids.creator,ids.review])assert.equal(await listed(id).count(),1);
   assert.equal(await listed(ids.unrelated).count(),0);
   await page.locator('header [data-a=search]').click();
   await page.locator('dialog input[name=search]').fill('角色测试其他成员任务');
   await page.getByRole('button',{name:'搜索',exact:true}).click();
   await page.locator('.taskQuery').waitFor();
-  assert.equal(await scope.inputValue(),'related');
+  assert.equal(await scope.inputValue(),'mine');
   assert.equal(await listed(ids.unrelated).count(),0);
-  await scope.selectOption('0');
+  await scope.selectOption('company');
   assert.equal(await listed(ids.unrelated).count(),1);
   await page.locator('.stationActions [data-id=home]').click();
   await allTasks.click();
-  assert.equal(await scope.inputValue(),'related');
+  assert.equal(await scope.inputValue(),'mine');
   assert.equal(await listed(ids.unrelated).count(),0);
   assert.deepEqual(errors,[]);
 });

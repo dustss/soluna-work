@@ -7,7 +7,7 @@ import {createHash} from 'node:crypto';
 import {createServer,request} from 'node:http';
 import {spawn} from 'node:child_process';
 import {once} from 'node:events';
-import {openStore,stamp} from '../db.mjs';
+import {openStore,stamp,today} from '../db.mjs';
 import {act,state} from '../work.mjs';
 import {createSuite,site} from '../wecom/suite.mjs';
 import {directInUse,revertIdentity} from '../wecom/direct.mjs';
@@ -419,10 +419,12 @@ test('Production-style startup and HTTP policy block legacy, ordinary, password 
   const sync={action:'syncDirectory',confirmed:true};
   assert.equal((await http('/api/account',sync,peer)).code,403);
   assert.equal((await http('/api/account',sync,owner)).data.added,0);
-  assert.equal((await http('/api/view',{employee:true},owner)).code,200);
+  assert.equal((await http('/api/view',{employee:true},owner)).code,410);
+  s.run('INSERT INTO employee_sessions SELECT digest FROM sessions WHERE person=1 AND expires>?',Date.now());
+  assert((await http('/api/state',null,owner)).data.canAssign);
   assert.equal((await http('/api/action',{action:'profile',intro:'禁止修改'},owner)).code,403);
-  assert.equal((await http('/api/account',sync,owner)).code,403);
-  assert.equal((await http('/api/view',{employee:false},owner)).code,200);
+  assert.equal((await http('/api/account',sync,owner)).code,200);
+  assert.equal((await http('/api/view',{employee:false},owner)).code,410);
   const role={action:'directRole',manager:true,person:4,confirmed:true,revision:0};
   assert.equal((await http('/api/account',role,owner)).code,200);
   assert.equal((await http('/api/state',null,peer)).code,401);
@@ -555,6 +557,155 @@ async function fullRoster(t){
   const view=(id=1)=>w.identity.view(fixture.person(id),id===1?'trusted':'');
   return {...fixture,opts,w,sync,view};
 }
+async function taskRoster(t){
+  const f=await fullRoster(t),{s,sync,opts,person}=f;
+  opts.nodes.push({id:9,parentid:1,name:'设计部'});
+  const add=(userid,name,dept)=>{
+    const row={userid,name,status:1,department:[dept],main_department:dept};
+    opts.byId[userid]=row;
+    (opts.lists[dept]??=[]).push(row);
+  };
+  add('same','许言',8);
+  add('former','林晓',9);
+  await sync();
+  const id=name=>s.get('SELECT id FROM people WHERE name=?',name).id;
+  const nina=id('周宁'),xu=id('许言'),lin=id('林晓');
+  const create=(owner,title,helpers=[])=>s.tx(()=>act(s,person(1),{action:'create',
+    owner,title,helpers,priority:2,due:today(2),brief:'核对产品资料',requirements:'清单'})).task;
+  const mine=create(nina,'核对渠道样品');
+  const peer=create(xu,'整理渠道清单');
+  const shared=create(lin,'确认新包装尺寸',[xu]);
+  const other=create(lin,'制作产品图册');
+  return {...f,nina,xu,lin,mine,peer,shared,other};
+}
+test('企微主部门、兼任部门和下级部门去重，转部门后重新核对授权，附件还有独立权限',async t=>{
+  const {s,sync,opts,nina,xu,lin,other,person}=await taskRoster(t);
+  const {login,http}=await serve(t,s,opts);
+  const owner=await login('owner'),staff=await login('new',true),peer=await login('same',true);
+  assert(owner&&staff&&peer);
+  const read=async cookie=>(await http('/api/state?history=all',null,cookie)).data;
+  const employee=await read(staff);
+  assert.deepEqual(employee.taskDepartments.map(d=>d.key).sort(),['wx:3','wx:8']);
+  assert.equal(employee.taskDepartments.find(d=>d.key==='wx:3').members.filter(id=>id===nina).length,1);
+  assert.deepEqual((await read(peer)).taskDepartments.map(d=>d.key),['wx:8']);
+  const groups=(await read(owner)).taskDepartments;
+  assert.deepEqual(groups.find(d=>d.key==='wx:1').members,[1]);
+  assert(groups.find(d=>d.key==='wx:3').members.includes(xu));
+  assert(!groups.find(d=>d.key==='wx:3').members.includes(lin));
+  const write=p=>s.tx(()=>act(s,person(1),p));
+  const existing=s.get('SELECT id FROM events WHERE task=?',other).id;
+  const attach=restricted=>{
+    const key='demo-'+restricted;
+    writeFileSync(join(s.dir,'files',key),'ok');
+    return s.insert("INSERT INTO attachments(event,filename,bytes,key,restricted) VALUES(?,'demo.txt',2,?,?)",existing,key,restricted);
+  };
+  const file=attach(0),privateFile=attach(1);
+  const download=async(id,cookie=staff)=>(await http('/files/'+id,null,cookie)).code;
+  assert.equal(await download(file),200);
+  const scope={action:'visibility',task:other,version:1,visibility:{mode:'custom',departments:['wx:3']}};
+  assert.equal((await http('/api/action',scope,staff)).code,403);
+  assert.equal((await http('/api/action',scope,owner)).code,200);
+  assert.equal(await download(file,peer),200);assert.equal(await download(privateFile,peer),404);
+  assert.equal(await download(privateFile,owner),200);
+  const moved=opts.byId.same;
+  opts.lists[8]=opts.lists[8].filter(r=>r!==moved);
+  moved.department=[9];moved.main_department=9;opts.lists[9].push(moved);
+  await sync();
+  assert.equal(await download(file,peer),404);
+  assert(!(await read(peer)).tasks.some(t=>t.id===other));
+  write({...scope,version:2,visibility:{mode:'custom',people:[xu]}});
+  assert.equal(await download(file,peer),200);assert.equal(await download(file),404);
+  assert.equal(await download(privateFile,peer),404);
+});
+if(process.env.STATION_TEST_PLAYWRIGHT)test('统一面板按登录人默认选范围，部门和员工联动，手机与桌面可调整单项可见范围',async t=>{
+  const {s,opts,nina,xu,mine,peer,shared,other}=await taskRoster(t);
+  const {port,login}=await serve(t,s,opts);
+  const {chromium}=createRequire(import.meta.url)(process.env.STATION_TEST_PLAYWRIGHT);
+  const browser=await chromium.launch({headless:true,executablePath:process.env.STATION_TEST_BROWSER});
+  t.after(()=>browser.close());
+  const errors=[];
+  async function open(uid,width){
+    const ctx=await browser.newContext({offline:true,serviceWorkers:'block',viewport:{width,height:844}});
+    const cookie=await login(uid);
+    await ctx.addCookies([{name:'__Host-sid',value:cookie.split('=')[1],url:site+'/',secure:true,httpOnly:true}]);
+    await ctx.route('**/*',async route=>{
+      const req=route.request(),url=new URL(req.url());
+      return url.origin===site?route.fulfill(await localResponse(port,req,url)):route.abort();
+    });
+    const page=await ctx.newPage();page.setDefaultTimeout(6000);
+    page.on('pageerror',e=>errors.push(e.message));
+    await page.goto(site+'/#tasks');
+    await page.locator('#taskScope').waitFor();
+    assert.equal(await page.locator('[data-a=toggleView]').count(),0);
+    return page;
+  }
+  async function screen(page,name){
+    assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth&&
+      [...document.querySelectorAll('dialog[open],.taskScroll,.audience,.taskFilters')].every(el=>el.scrollWidth<=el.clientWidth+1)));
+    if(process.env.STATION_PREVIEW_DIR)await page.screenshot({path:join(process.env.STATION_PREVIEW_DIR,name+'.png')});
+  }
+  const admin=await open('owner',1440),staff=await open('new',390);
+  const scope=page=>page.locator('#taskScope');
+  const ids=page=>page.locator('tbody tr[data-task],.taskList .rowbody').evaluateAll(rows=>rows.map(r=>+(r.dataset.task||r.dataset.id)).sort());
+  assert.equal(await scope(admin).inputValue(),'company');
+  assert.equal(await scope(staff).inputValue(),'mine');
+  assert.deepEqual(await ids(admin),[1,mine,peer,shared,other]);
+  assert.deepEqual(await ids(staff),[mine]);
+  await screen(admin,'scope-admin');
+  await screen(staff,'scope-mine');
+  await scope(staff).selectOption('wx:3');
+  assert.deepEqual(await ids(staff),[mine,peer,shared]);
+  assert.equal(await staff.locator('#person,#taskScope option[value="wx:9"]').count(),0);
+  await screen(staff,'scope-department');
+  await scope(admin).selectOption('wx:8');
+  assert.deepEqual(await ids(admin),[mine,peer,shared]);
+  await admin.locator('#person').selectOption(String(xu));
+  assert.deepEqual(await ids(admin),[peer,shared]);
+  await screen(admin,'scope-employee');
+  await scope(admin).selectOption('wx:9');
+  assert.equal(await admin.locator('#person').inputValue(),'0');
+  assert.deepEqual(await ids(admin),[shared,other]);
+  await scope(staff).selectOption('company');
+  assert.deepEqual(await ids(staff),[1,mine,peer,shared,other]);
+  const show=async mode=>{
+    await admin.locator('[data-a=visibility]').click();
+    await admin.locator('[name=audienceMode]').selectOption(mode);
+  };
+  const save=async()=>{
+    await admin.locator('form[data-action=visibility] .primary').click();
+    await admin.locator('dialog [data-a=visibility]').waitFor();
+  };
+  await admin.locator('tr[data-task="'+other+'"] .taskSubject').click();
+  await admin.locator('[data-a=visibility]').waitFor();
+  await screen(admin,'visibility-entry');
+  await show('related');await save();
+  await staff.reload();await scope(staff).selectOption('company');
+  assert.deepEqual(await ids(staff),[1,mine,peer,shared]);
+  await staff.setViewportSize({width:1366,height:800});
+  await staff.locator('#taskSearch').fill('图册');
+  assert.deepEqual(await ids(staff),[]);
+  await staff.locator('#taskSearch').fill('');
+  await screen(staff,'scope-staff-desktop');
+  await admin.setViewportSize({width:390,height:844});
+  await show('custom');
+  await admin.locator('[name=viewDepartments][value="wx:3"]').check();
+  await admin.locator('[name=viewPeople][value="'+nina+'"]').check();
+  await admin.locator('#toast').waitFor({state:'hidden'});
+  await screen(admin,'visibility-phone');
+  await save();
+  await staff.reload();await scope(staff).selectOption('company');
+  assert.deepEqual(await ids(staff),[1,mine,peer,shared,other]);
+  await staff.locator('tr[data-task="'+other+'"] .taskSubject').click();
+  assert.equal(await staff.locator('dialog [data-a=visibility],dialog [data-a=edit]').count(),0);
+  await staff.keyboard.press('Escape');
+  await show('all');await save();
+  assert.equal(s.get('SELECT count(*) n FROM task_visibility').n,0);
+  await admin.keyboard.press('Escape');
+  for(const width of [320,360,390,430,768,881,1024]){
+    await admin.setViewportSize({width,height:844});await screen(admin,'scope-width-'+width);
+  }
+  assert.deepEqual(errors,[]);
+});
 test('全员同步保留主部门、原顺序和负责人，分开名册、权限和本人联系方式',async t=>{
   const {opts,s,w,view,sync,person}=await fullRoster(t);
   const data=await readDirectory(async(path,query={})=>{

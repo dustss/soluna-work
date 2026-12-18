@@ -90,7 +90,7 @@ const ganttPage=(()=>{
   }
 
   function view(){
-    if(!me.manager||S.employeeView)return '';
+    if(!me.manager)return '';
     return '<section class="gantt" aria-label="全员进行中任务甘特图"></section>';
   }
 

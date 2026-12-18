@@ -27,7 +27,7 @@ export function publishDrafts(s,me,p,who){
       const terms=requirements===undefined?[deliverable,criteria]:[requirements];
       check([title,brief,...terms].every(v=>typeof v==='string'&&v.trim()),'请填写任务名称、目标、交付物与验收标准');
       const {task}=publish(s,me,{action:'create',title,brief,requirements,deliverable,criteria,owner,reviewer,needsReview:row.needsReview,due,
-        helpers,goals,parents,priority,materials,limits,context,scope,risk,reviewDue,fileRequired:fileRequired===true},who,()=>{});
+        helpers,goals,parents,priority,materials,limits,context,scope,risk,reviewDue,fileRequired:fileRequired===true,visibility:row.visibility},who,()=>{});
       // Dependencies use 1-based positions in the confirmed list, never database IDs.
       for(const no of ids(row.inputs??[])){
         check(no<=index,'只能采用排在前面的任务的成果');

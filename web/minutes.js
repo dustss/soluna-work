@@ -104,7 +104,7 @@ function publishMinutes(list){
     fields.insertAdjacentHTML('afterbegin',`<div class="warnbox">以下事项分别按原标题和同名目标发布，共用本次填写的交付约定。请确认适合相同负责人、时限和完成标准。${list.map(m=>'<p>'+esc(m.title)+' · 原时限 '+esc(m.due||'空')+'</p>').join('')}</div>`);
     f.querySelector('[type=file]').closest('label').remove();
   }
-  fields.insertAdjacentHTML('beforeend','<label class="check"><input type="checkbox" required>已核实公开内容、负责人、期限与验收方式</label>');
+  fields.insertAdjacentHTML('beforeend','<label class="check"><input type="checkbox" required>已核实任务内容、可见范围、负责人、期限与验收方式</label>');
 }
 function meetingClick(a,id){
   if(!me.manager)return;

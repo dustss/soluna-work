@@ -4,6 +4,7 @@ import {resolve} from 'node:path';
 import {check,InputError,requireThat} from '../checks.mjs';
 import deadlines from '../web/deadlines.js';
 import {WorkQueue} from './capacity.mjs';
+import {taskAccess,readableThread} from '../visibility.mjs';
 
 const statuses={doing:'进行中',review:'待验收',done:'已完成'};
 const exportsQueue=new WorkQueue(2,16,30000);
@@ -43,7 +44,8 @@ export function taskLedger(s,me,input){
     return reply('当前可按负责人、任务状态或逾期筛选。导出的表格可以按截止日期和目标继续筛选。');
   const window=dueWindow(text,now);
   const owner=matches[0]?.id||(/我(?:的|负责|手头|名下)/.test(text)?me.id:null);
-  const name=matches[0]?.name||(owner?'我':'全公司');
+  const {table,hidden}=taskAccess(s,me);
+  const name=matches[0]?.name||(owner?'我':hidden.size?'可见范围内的':'全公司');
   const noReview=/无需验收|不需要验收/.test(text);
   const accepted=!noReview&&/已验收|验收通过/.test(text);
   const scope=/未完成|未结束|待办|在手|没完成|未关闭/.test(text)?'未完成':
@@ -52,7 +54,7 @@ export function taskLedger(s,me,input){
   const title=name+(owner?'负责的':'')+(window?window[0]+'到期的':'')+(noReview?'无需验收的':'')+(accepted?'已验收':scope)+(overdue?'逾期':'')+'任务清单';
   const records=s.all(`SELECT t.id,t.title,coalesce(nullif(p.nickname,''),p.name) ownerName,t.priority,t.status,t.due,agreement.mode,
     (SELECT group_concat(g.name,'、') FROM task_goals a JOIN goals g ON g.id=a.goal WHERE a.task=t.id) goals
-    FROM live_tasks t JOIN people p ON p.id=t.owner JOIN agreements agreement ON agreement.task=t.id WHERE (? IS NULL OR t.owner=?)
+    FROM ${table} t JOIN people p ON p.id=t.owner JOIN agreements agreement ON agreement.task=t.id WHERE (? IS NULL OR t.owner=?)
     ORDER BY ownerName,t.priority,t.due,t.id`,owner,owner);
   const rows=[];
   for(const r of records){
@@ -72,10 +74,11 @@ export function taskLedger(s,me,input){
 
 export async function officeFile(s,me,id,revision,signal){
   check(typeof id==='string'&&id.length===36&&Number.isInteger(revision),'请选择一份有效的文件');
-  const row=s.get(`SELECT m.proposal FROM conversations c JOIN conversation_turns m ON c.id=m.thread
+  const row=s.get(`SELECT c.id,c.target,c.parent,m.proposal FROM conversations c JOIN conversation_turns m ON c.id=m.thread
     WHERE c.id=? AND c.author=? AND m.revision=? AND c.kind='assistant'`,id,me.id,revision);
   const art=row&&JSON.parse(row.proposal).artifact;
-  requireThat(art&&Object.hasOwn(types,art.style),'没有找到这份文件',404);
+  const accessible=()=>readableThread(s,row,taskAccess(s,me).hidden);
+  requireThat(art&&Object.hasOwn(types,art.style)&&accessible(),'没有找到这份文件',404);
   const python=resolve('.local/dsh-venv/bin/python');
   requireThat(existsSync(python),'请先安装本机文档导出依赖。',503);
   const [ext,type]=types[art.style];
@@ -88,5 +91,6 @@ export async function officeFile(s,me,id,revision,signal){
     child.stdin.on('error',()=>{});
     child.stdin.end(JSON.stringify(art));
   }));
+  requireThat(accessible(),'没有找到这份文件',404);
   return {bytes,ext,type:'application/vnd.openxmlformats-officedocument.'+type};
 }

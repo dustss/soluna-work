@@ -27,7 +27,7 @@ const wecomBook=(()=>{
       <small>站内编号 #${id} · ${role(p,acct(id))}</small></div></div>
       <dl class="wxFacts">${fields}</dl>
       <p class="wxOrigin">${ic('RefreshCw')}资料来自企业微信，更新后由平台同步。</p>
-      <div class="wrap wxActions">${p.active?btn('查看任务','filter',id,'outline'):''}
+      <div class="wrap wxActions">${profileTasksButton(id)}
       ${own?btn('退出登录','logout','','ghost','LogOut'):''}</div>`);
   }
   function navigation(){

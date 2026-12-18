@@ -188,7 +188,7 @@ test('指定时刻仅触发一次，晚启动不漏派，不重复运行',t=>{
 
 test('模板拒绝越权、无效连线、重复节点和自验，未分派草稿不能启动或启用',t=>{
   const {s,admin,doFlow,start,def,view}=setup(t);
-  assert.throws(()=>doFlow(start,{...admin,employeeView:1}),e=>e.status===403);
+  assert.throws(()=>doFlow(start,{...admin,manager:0}),e=>e.status===403);
   assert.throws(()=>doFlow(start,{id:1,manager:0}),e=>e.status===403);
   assert.throws(()=>doFlow({...start,asUser:3}),e=>e.status===403);
   assert.throws(()=>workflowState(s,{id:1}),e=>e.status===403);

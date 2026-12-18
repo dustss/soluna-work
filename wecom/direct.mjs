@@ -38,8 +38,9 @@ export function directIdentity(s,{stage,primary,scope,grant,directory,memberId,c
     JOIN sessions a ON w.digest=a.digest JOIN people p ON p.id=a.person
     JOIN wx_binding b ON b.person=p.id AND b.member=w.member
     WHERE a.digest=? AND a.expires>? AND p.active=1 AND p.manager=1 AND p.id=?
-      AND w.scope=? AND b.realm=? AND NOT EXISTS(SELECT 1 FROM employee_sessions WHERE digest=a.digest)
-      AND NOT EXISTS(SELECT 1 FROM temporary_passwords WHERE person=p.id)`,sid,Date.now(),primary,scope,realm(g));
+      AND w.scope=? AND b.realm=?
+      AND (? OR NOT EXISTS(SELECT 1 FROM employee_sessions WHERE digest=a.digest))
+      AND NOT EXISTS(SELECT 1 FROM temporary_passwords WHERE person=p.id)`,sid,Date.now(),primary,scope,realm(g),+directInUse(s));
   function prepare(sid){
     const g=grant(),b=ownerSession(sid,g);
     must(!direct&&b);

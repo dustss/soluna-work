@@ -1,4 +1,4 @@
-/* Desktop management in 全部任务. The search field and controls stay above the scrolling rows. */
+/* 全部任务. The search field and controls stay above the scrolling rows. */
 .taskSearch{position:relative;display:flex;align-items:center;width:clamp(220px,26vw,390px);font-weight:400}
 .taskSearch .ic{position:absolute;left:12px;color:var(--muted);width:16px;pointer-events:none}
 .taskSearch input{width:100%;padding:8px 34px;line-height:20px;font-size:13px;background:#f7f9f6;border-color:#dde5de;border-radius:10px}
@@ -12,6 +12,11 @@
 .taskToolbar{justify-content:space-between;gap:8px 20px;padding:0 18px 0 22px;flex-wrap:wrap;border-bottom:1px solid var(--line)}
 .taskFilters{gap:12px;padding:10px 0}
 .taskFilters select{padding:7px 10px;width:clamp(120px,12vw,180px);font-size:13px}
+.taskListToolbar .taskFilters{flex:1 1 100%;min-width:0;gap:8px;padding:0}
+.taskListToolbar .taskFilters select{min-width:0;max-width:100%;flex:1 1 0;width:auto;min-height:42px}
+@media(min-width:540px){.taskListToolbar .taskFilters select:only-child{max-width:300px}}
+.taskTable.readOnly th.taskActions{width:76px}
+.taskLock.ic{width:14px;height:14px;margin-right:5px;color:var(--green);vertical-align:-2px}
 #taskTabs{gap:clamp(14px,1.55vw,27px);padding:0;border:0;flex-wrap:wrap;overflow:visible}
 #taskTabs button{min-height:57px}
 #taskTabs .current{border-color:var(--green)}

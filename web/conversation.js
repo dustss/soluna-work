@@ -110,7 +110,7 @@ function mountHomeTalk(){
 function showTalkHome(){
   if(dialog.open)close();
   if(page!=='home'){
-    page='home';person=null;search='';tab='all';
+    page='home';resetTaskFilters();
     render();
     window.scrollTo(0,0);
   }
@@ -218,7 +218,7 @@ function confirmTalk(t,plan,dialogue,resume){
   if(a==='edit')compose({...t,...plan.changes});
   else if(a==='output'||a==='progress')confirmUpdate(t,a);
   else if(a==='plan')planForm(cur);
-  else if(a==='report')form('report','提交任务汇报',area('全员可见的汇报内容','body',plan.body),{},'写入任务');
+  else if(a==='report')form('report','提交任务汇报',area('汇报内容','body',plan.body),{},'写入任务');
   else eventForm(a,['accept','return'].includes(a)?S.events.find(e=>e.task===cur&&e.kind==='output')?.id:0);
   const f=dialog.querySelector('form');
   if(!f||f.dataset.action!==a)return;
@@ -237,7 +237,7 @@ function confirmTalk(t,plan,dialogue,resume){
   }
   if(a==='plan')return;
   const note=document.createElement('p');note.className='draftTopic';
-  note.textContent='即将写入「'+t.title+'」。正式内容全员可见，原始对话限任务发起人、负责人和指定协作人。';
+  note.textContent='即将写入「'+t.title+'」。正式内容沿用任务的可见范围，原始对话限任务发起人、负责人和指定协作人。';
   f.querySelector('.fields').prepend(note);
 }
 
@@ -280,7 +280,7 @@ function conversationForm(host,saved=null,draft=null){
         <button class="btn primary draftGo" type="submit">${ic('Send')}发送</button></div>
       </div>
       <div class="talkNotice"><span>明确的进展按原话公开记录，发布任务前需确认。</span>
-        <details><summary>对话说明</summary><p>DeepSeek 按需参考公司记录和公开网页。请勿输入密钥或客户隐私。普通进展写入全员可见的任务动态。派发、变更、交付和验收需你确认。</p>
+        <details><summary>对话说明</summary><p>DeepSeek 按需参考你可见的公司记录和公开网页。请勿输入密钥或客户隐私。普通进展写入任务动态，沿用任务的可见范围。派发、变更、交付和验收需你确认。</p>
         <div class="sampleLine">${prompts.map((p,i)=>'<button type="button" data-say="'+i+'">'+esc(p)+'</button>').join('')}</div></details></div>
       <div class="error" role="alert"></div>
       ${!turns.length?'<div class="recentTalks" hidden><b>最近的对话</b><div id="myRecent"></div></div>':''}

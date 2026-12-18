@@ -11,7 +11,7 @@ import {mkdtempSync,rmSync} from 'node:fs';
 import {openStore} from '../db.mjs';
 import deadlines from '../web/deadlines.js';
 
-test('PC 管理员在全部任务中连续操作，员工和窄屏沿用原列表',async t=>{
+test('全员共享桌面表格，管理员在全部任务中连续操作，窄屏自动转为列表',async t=>{
   const {chromium}=createRequire(import.meta.url)(process.env.STATION_TEST_PLAYWRIGHT||'playwright');
   const dir=mkdtempSync(join(tmpdir(),'station-table-'));
   const probe=createServer().listen(0,'127.0.0.1');
@@ -200,16 +200,19 @@ test('PC 管理员在全部任务中连续操作，员工和窄屏沿用原列�
     await action(3,'查看');
     await loc('dialog.drawer').waitFor();
     await page.keyboard.press('Escape');
-    await click('[data-a=toggleView]');
-    await loc('.viewToggle.asStaff').waitFor();
+    assert.equal(await loc('[data-a=toggleView]').count(),0);
+    await click('[data-a=demoRoles]');
+    await click('dialog [data-id=lin]');
+    await loc('aside .profile').filter({hasText:'林晓'}).waitFor();
     await click(nav);
-    await loc('.rowbody').first().waitFor();
-    assert.equal(await loc('.taskTable,[data-id=discarded],[data-a=restoreTask],[data-a=deleteTask]').count(),0);
+    await loc('.taskTable').waitFor();
+    assert.equal(await loc('[data-id=discarded],[data-a=restoreTask],[data-a=deleteTask],.taskActions [data-a=edit],#person').count(),0);
     assert(!('trash' in await getState()));
     assert.equal(await api({action:'restore',task:8,version:3}),403);
     assert.equal(await api({action:'delete',task:11,version:4,confirmed:true}),403);
-    await click('[data-a=toggleView]');
-    await loc('.viewToggle.outline').waitFor();
+    await click('[data-a=demoRoles]');
+    await click('dialog [data-id=chen]');
+    await loc('aside .profile').filter({hasText:'陈川'}).waitFor();
     await click(nav);
     await row(11).waitFor();
     await page.setViewportSize({width:390,height:844});

@@ -128,6 +128,15 @@ dialog.compose{width:min(660px,96vw)}
 .fields>label,.pair>label{font-size:13px;color:#344a40;font-weight:600}
 .fixedDue{color:var(--muted);line-height:42px;font-weight:400}
 .optional{border-top:1px solid var(--line);padding-top:10px}
+.audience,.audienceMore{display:grid;gap:9px;min-width:0}
+.audience>label{display:flex;align-items:center;gap:14px;font-size:13px;font-weight:600}
+.audience>label select{width:auto;flex:1;font-weight:400}
+.audienceMore{padding:12px 14px;background:var(--wash);border-radius:10px}
+.audienceMore>.wrap{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,150px),1fr));gap:4px 10px;max-height:220px;overflow:auto}
+.audienceMore .check{min-height:36px;font-weight:400;overflow-wrap:anywhere}
+.audienceStatus{display:inline-flex;align-items:center;gap:6px;color:var(--green);font-size:13px;padding:6px 0;min-height:38px}
+.audienceStatus .ic{width:15px}
+.audienceNote{font-size:12px}
 .optional summary,.others summary{font-size:13px;color:var(--green);font-weight:500}
 .optFields,.checkList{display:grid;gap:12px;padding:10px 0}
 .checkList .check,#grantBox .check{background:var(--wash);border-radius:9px;padding:12px;gap:10px}
@@ -258,8 +267,6 @@ dialog .inside h1{overflow-wrap:anywhere}
  .tripStats .ic{display:none}
  header{height:56px;gap:4px;padding:0 8px}
  header b{font-size:14px}
- header .viewToggle{font-size:0;gap:0;width:44px;height:44px;margin:0;padding:0}
- header .viewToggle .ic{width:18px;height:18px}
  .body{padding:12px 12px calc(84px + env(safe-area-inset-bottom))}
  .hero{gap:9px;margin-bottom:12px}
  .welcome h1{font-size:19px}
@@ -297,7 +304,7 @@ dialog .inside h1{overflow-wrap:anywhere}
  .filters{gap:5px}
  .taskListToolbar{padding:10px 11px 0}
  .taskListFilters{gap:3px;margin-inline:-2px}
- .taskListFilters .btn{min-height:42px;padding:5px 6px}
+ .taskListFilters .btn{min-height:42px;padding:5px clamp(2px,calc(8vw - 23px),6px)}
  .taskList .rowtitle{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;white-space:normal;overflow-wrap:anywhere}
 }
 

@@ -9,7 +9,7 @@ import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {mkdtempSync,rmSync} from 'node:fs';
 
-test('管理视角任务编排、模板派发、周期设置与员工权限',async t=>{
+test('管理员任务编排、模板派发、周期设置与员工权限',async t=>{
   const {chromium}=createRequire(import.meta.url)(process.env.STATION_TEST_PLAYWRIGHT||'playwright');
   const dir=mkdtempSync(join(tmpdir(),'station-workflow-'));
   const probe=createServer().listen(0,'127.0.0.1');
@@ -211,21 +211,20 @@ test('管理视角任务编排、模板派发、周期设置与员工权限',asy
     assert.equal(await field('title').inputValue(),'核实问题原因');
     await page.keyboard.press('Escape');
     await page.setViewportSize({width:1366,height:860});
-    await click('[data-a=toggleView]');
-    await loc('[data-a=toggleView].asStaff').waitFor();
+    assert.equal(await loc('[data-a=toggleView]').count(),0);
+    await click('[data-a=demoRoles]');
+    await click('[data-a=demo][data-id=lin]');
+    await loc('aside .profile').filter({hasText:'林晓'}).waitFor();
     assert.equal(await loc(nav).count(),0);
     assert.equal((await getState()).workflows,undefined);
     assert.equal(await page.evaluate(async()=> (await fetch('/api/workflows',{method:'POST',
       headers:{'X-Soluna':'1','Content-Type':'application/json'},body:JSON.stringify({action:'archive',asUser:2,id:1,version:1})})).status),403);
-    await click('[data-a=demoRoles]');
-    await click('[data-a=demo][data-id=lin]');
-    await loc('header [data-a=toggleView]').waitFor({state:'detached'});
     await click('nav [data-id=tasks]');
-    assert.equal(await loc('#person').inputValue(),'related');
+    assert.equal(await loc('#taskScope').inputValue(),'mine');
     assert.equal(await loc('[data-a=task][data-id="'+root.task+'"]').count(),0);
-    await loc('#person').selectOption('0');
+    await loc('#taskScope').selectOption('company');
     await loc('[data-a=task][data-id="'+root.task+'"]').first().waitFor();
-    assert.equal(await loc('.row').filter({hasText:'执行处理方案 · SH-1201'}).count(),0);
+    assert.equal(await loc('tbody tr').filter({hasText:'执行处理方案 · SH-1201'}).count(),0);
     assert.equal(await loc(nav).count(),0);
     assert.equal((await getState()).workflows,undefined);
     assert.deepEqual(errors,[]);

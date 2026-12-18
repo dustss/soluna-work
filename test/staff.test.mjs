@@ -107,7 +107,7 @@ test('预览绑定会话，修订后旧预览失效，开户需确认，防重�
   }
   assert(store.preview('a',next).rows.every(row=>row.error==='已开户'));
 });
-test('员工导入 HTTP 权限、首次改密、手机号去重和管理员视角隔离',async t=>{
+test('员工导入 HTTP 权限、首次改密、手机号去重和管理员权限',async t=>{
   const {dir,s}=workspace(t);
   const probe=createServer().listen(0,'127.0.0.1');await once(probe,'listening');
   const port=String(probe.address().port);
@@ -128,9 +128,7 @@ test('员工导入 HTTP 权限、首次改密、手机号去重和管理员视�
     const form=new FormData();
     form.append('files',new Blob([xlsx()]),'企微.xlsx');form.append('data','{}');
     await api('staff/preview',form,'',401);
-    await api('view',{employee:true},a);
-    await api('staff/preview',form,a,403);
-    await api('view',{employee:false},a);
+    await api('view',{employee:true},a,410);
     const b=await api('staff/preview',form,a);
     const q={id:b.id,selected:[0],confirmed:true,login:mobile,manager:true};
     const out=await api('staff/confirm',q,a);

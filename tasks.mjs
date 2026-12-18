@@ -2,6 +2,7 @@ import {stamp,today} from './db.mjs';
 import {saveAgreement} from './station-schema.mjs';
 import {check,requireThat,str,dateValue,submissionDate,ids,criteriaList} from './checks.mjs';
 import deadlines from './web/deadlines.js';
+import {taskAccess,validateAudience} from './visibility.mjs';
 
 const active=t=>t?.status==='doing';
 const goalIds=(s,id)=>s.all('SELECT goal FROM task_goals WHERE task=?',id).map(g=>g.goal);
@@ -30,7 +31,7 @@ function changes(old,next,person,keys=Object.keys(labels)){
 // This narrow update never goes through the assignment or approval paths.
 // It is also available for reviewed work and approvals owned by another manager.
 export function manageTask(s,me,p){
-  requireThat(me.manager,'请在管理视角操作');
+  requireThat(me.manager,'此操作仅限管理员');
   const t=s.get(`SELECT t.*,d.previousStatus FROM tasks t LEFT JOIN task_trash d ON d.task=t.id WHERE t.id=?`,Number(p.task));
   const restore=p.action==='restore';
   requireThat(t&&(t.status==='discarded')===restore&&!!t.previousStatus===restore&&t.version===p.version,'任务已更新，请刷新后重试',409);
@@ -70,7 +71,8 @@ export function manageTask(s,me,p){
 export function publish(s,me,p,who,attach,{workflowDue}={}){
   const {run,get,all,event}=s;
   const uid=me.id,admin=!!me.manager,edit=p.action==='edit';
-  const t=edit?get('SELECT t.*,a.* FROM live_tasks t JOIN agreements a ON a.task=t.id WHERE t.id=?',Number(p.task)):null;
+  const {table,restricted}=taskAccess(s,me);
+  const t=edit?get('SELECT t.*,a.* FROM '+table+' t JOIN agreements a ON a.task=t.id WHERE t.id=?',Number(p.task)):null;
   const creator=edit?t?.creator:uid;
   if(edit){
     requireThat(active(t)&&(admin||uid===creator&&uid===t.owner));
@@ -81,7 +83,7 @@ export function publish(s,me,p,who,attach,{workflowDue}={}){
     t.goals=goalIds(s,t.id);
     t.helpers=all('SELECT person FROM helpers WHERE task=?',t.id).map(h=>h.person);
   }
-  const parents=edit?parentsOf(s,t.id):ids(p.parents??(p.parent?[p.parent]:[])).map(id=>get('SELECT * FROM live_tasks WHERE id=?',id));
+  const parents=edit?parentsOf(s,t.id):ids(p.parents??(p.parent?[p.parent]:[])).map(id=>get('SELECT * FROM '+table+' WHERE id=?',id));
   if(!edit)for(const parent of parents){
     check(active(parent),'上级任务不可拆分');
     requireThat(admin||parent.owner===uid,'只能拆分你负责的任务');
@@ -128,10 +130,16 @@ export function publish(s,me,p,who,attach,{workflowDue}={}){
   for(const k of ['context','scope','materials','limits'])data[k]=str(p,k,2000,false);
   check([1,2,3].includes(data.priority),'优先级无效');
   if(!edit){
+    const audience=p.visibility===undefined?null:validateAudience(s,me,p.visibility);
     const out=s.createTask(data,uid);
+    if(audience&&audience.mode!=='all')run('INSERT INTO task_visibility VALUES(?,?)',out.id,JSON.stringify(audience));
     attach(out.ev);
     if(mode==='self')event(out.id,uid,'grant','已核定为低风险子任务，授权按以下清单自验\n'+criteria,0,owner);
     return {task:out.id};
+  }
+  if(!admin&&restricted.has(t.id)){
+    requireThat(t.reviewer===reviewer&&helpers.length===t.helpers.length&&helpers.every(id=>t.helpers.includes(id)),
+      '受限任务请由管理员调整参与人员');
   }
   // Administrative scheduling must never give another manager a route around the original review.
   if(creator!==uid&&t.mode!=='unconfirmed'){
@@ -158,7 +166,7 @@ export function publish(s,me,p,who,attach,{workflowDue}={}){
 // Directed part and before edges govern completion. Ordinary references never block.
 export function changeLink(s,me,p,t){
   const {get,run,event}=s,add=p.action==='link';
-  const other=get('SELECT * FROM live_tasks WHERE id=?',+p.other);
+  const other=get('SELECT * FROM '+taskAccess(s,me).table+' WHERE id=?',+p.other);
   const kind=p.kind;
   check(other&&t.id!==other.id&&['part','before','related'].includes(kind),'请选择另一项任务与关联方式');
   const [src,dst]=kind==='part'?[t,other]:[other,t];
@@ -193,7 +201,7 @@ export function changeLink(s,me,p,t){
 
 export function adopt(s,me,p,t){
   requireThat(active(t)&&me.id===t.owner,'仅当前负责人可以确认采用');
-  const out=s.get(`SELECT e.* FROM events e JOIN live_tasks t ON t.id=e.task
+  const out=s.get(`SELECT e.* FROM events e JOIN ${taskAccess(s,me).table} t ON t.id=e.task
       WHERE e.kind='output' AND t.status='done' AND e.id=? AND EXISTS(
       SELECT 1 FROM events a WHERE a.source=e.id AND a.kind IN ('accept','complete') AND a.task=t.id)`,+p.source);
   check(out&&out.task!==t.id,'请选择另一项已完成任务的归档成果');

@@ -1,12 +1,19 @@
-// The desktop manager works in place. Other task lists share the original rows.
+// One filter and search pipeline for both layouts. Privileged actions check the account.
 const desktopTasks=window.matchMedia('(min-width: 881px)');
+let taskRange='',person=0,search='';
+function resetTaskFilters(range='',member=0){
+  taskRange=range;person=member;search='';tab='all';
+}
 function taskTableActive(){
-  return page==='tasks'&&S&&me?.manager&&!S.employeeView&&desktopTasks.matches;
+  return page==='tasks'&&S&&desktopTasks.matches;
+}
+function canManageTable(){return taskTableActive()&&me.manager}
+function profileTasksButton(id){
+  return me.manager||id===me.id?btn('查看任务','filter',id,'outline'):'';
 }
 desktopTasks.addEventListener('change',()=>{
-  if(!S||!me.manager||page!=='tasks')return;
+  if(!S||page!=='tasks')return;
   render();
-  if(taskTableActive()&&S.more)refresh().catch(e=>notify(e.message));
 });
 function rememberTaskTable(){
   const list=$('.taskScroll'),field=$('#taskSearch');
@@ -27,18 +34,60 @@ function taskSearchBox(){
   return `<label class="taskSearch">${ic('Search')}<input type="search" id="taskSearch" value="${esc(search)}"
     placeholder="任务、编号、成员、讨论" aria-label="搜索任务、编号、成员或讨论"><kbd>/</kbd></label>`;
 }
-function taskTable(){
-  const {tabs,body}=taskResults();
-  return `<section class="card taskPanel" aria-label="任务管理">
+function taskScope(){
+  const groups=S.taskDepartments||[],initial=me.manager?'company':'mine';
+  const group=groups.find(d=>d.key===taskRange);
+  if(!group&&!['company','mine','assigned'].includes(taskRange))taskRange=initial;
+  const ids=group&&new Set(group.members);
+  const byPerson=me.manager&&!['mine','assigned'].includes(taskRange);
+  const roster=S.direct?new Set(S.directory.map(r=>r.id)):null;
+  const members=byPerson?S.people.filter(p=>(roster?roster.has(p.id):p.active)&&(!ids||ids.has(p.id))):[];
+  if(!members.some(p=>p.id===person))person=0;
+  const involved=(t,id)=>t.owner===id||t.helpers.includes(id)||t.creator===id||reviewerOf(t)===id;
+  const includes=t=>{
+    if(taskRange==='assigned')return mine(t);
+    if(taskRange==='mine')return involved(t,me.id);
+    if(ids&&!ids.has(t.owner)&&!t.helpers.some(id=>ids.has(id)))return false;
+    return !person||involved(t,person);
+  };
+  const departmentOptions=(items,title)=>items.length?'<optgroup label="'+title+'">'+
+    items.map(d=>option(d.key,d.name,taskRange)).join('')+'</optgroup>':'';
+  const controls=`<div class="taskFilters">
+    <select id="taskScope" aria-label="任务范围">${option('company','全公司',taskRange)+option('mine','我的任务',taskRange)}
+      ${taskRange==='assigned'?option('assigned','我负责或协作',taskRange):''}
+      ${departmentOptions(groups.filter(d=>d.mine),'所属部门')}${departmentOptions(groups.filter(d=>!d.mine),'其他部门')}</select>
+    ${byPerson?`<select id="person" aria-label="选择员工">${option(0,'全部员工',person)}${members.map(p=>
+      option(p.id,fullName(p)+(p.id===me.id?'（我）':'')+(S.direct?' · #'+p.id:' · '+p.team),person)).join('')}</select>`:''}
+  </div>`;
+  return {includes,controls,filtered:taskRange!==initial||!!person};
+}
+document.addEventListener('change',e=>{
+  if(!S||page!=='tasks')return;
+  if(e.target.id==='taskScope'){
+    taskRange=e.target.value;person=0;
+    if(tab==='dayDone'||tab==='reviewMe'||tab==='active')tab='all';
+    if(taskTableActive())$('.taskScroll').scrollTop=0;
+    render();
+  }else if(e.target.id==='person'&&me.manager){
+    person=+e.target.value;
+    taskTableActive()?updateTaskTable():render();
+  }
+});
+function taskList(){
+  const scope=taskScope(),{tabs,body}=taskResults(scope);
+  if(!taskTableActive())return `<section class="card taskList" aria-label="全部任务">
+    <div class="taskListToolbar">${scope.controls}
+      ${search?btn('清除搜索 · '+search,'clearTaskSearch','','outline taskQuery','X'):''}
+      <div class="taskListFilters" role="group" aria-label="任务状态">${tabs}</div>
+    </div>${body}</section>`;
+  return `<section class="card taskPanel" aria-label="全部任务">
     <div class="taskToolbar">
       <div class="boardTabs" id="taskTabs">${tabs}</div>
-      <div class="taskFilters">
-        <select id="person" aria-label="筛选负责人或协作人"><option value="0">全部成员</option>${peopleOptions(person)}</select>
-      </div>
+      ${scope.controls}
     </div>
     <div class="taskScroll">${body}</div></section>`;
 }
-function taskResults(){
+function taskResults(scope=taskScope()){
   const q=search.trim().toLowerCase(),byNumber=q.match(/^[#＃](\d+)$/);
   const latest=new Map(),discussion=new Set();
   for(const e of S.events){
@@ -47,28 +96,31 @@ function taskResults(){
   }
   const names=new Map(S.people.map(p=>[p.id,fullName(p)])),goals=new Map(S.goals.map(g=>[g.id,g.name]));
   const found=S.tasks.filter(t=>{
-    if(person&&t.owner!==person&&!t.helpers.includes(person))return false;
+    if(!scope.includes(t))return false;
     if(byNumber)return t.id===+byNumber[1];
     return !q||String(t.id)===q||discussion.has(t.id)||[t.title,t.brief,t.deliverable,t.criteria,t.materials,t.context,t.scope,t.limits,
-      names.get(t.owner),names.get(t.reviewer),...t.helpers.map(id=>names.get(id)),...t.goals.map(id=>goals.get(id))]
+      names.get(t.owner),names.get(t.reviewer),names.get(t.creator),...t.helpers.map(id=>names.get(id)),...t.goals.map(id=>goals.get(id))]
       .join(' ').toLowerCase().includes(q);
   });
-  const discarded=discardedTasks();
+  const discarded=discardedTasks(scope);
   const tabs=Object.entries(taskFilters()).map(([key,label])=>{
+    if(!taskTableActive())return `<button type="button" class="btn ${key===tab?'chosen':''}" data-a="tab" data-id="${key}" aria-pressed="${key===tab}">${label}</button>`;
     const count=key==='discarded'?discarded.length:found.filter(t=>taskInTab(t,key)).length;
     return `<button type="button" data-a="tab" data-id="${key}" class="${key===tab?'current':''}" aria-pressed="${key===tab}">${label}<small>${count}</small></button>`;
   }).join('');
-  if(tab==='discarded')return {tabs,body:discardedRows(discarded)};
+  if(tab==='discarded')return {tabs,body:discardedRows(discarded,scope.filtered)};
   const list=found.filter(t=>taskInTab(t,tab));
-  const filtered=q||person||tab!=='all';
-  const body=list.length?`<table class="taskTable" aria-label="全部任务">
+  const filtered=q||scope.filtered||tab!=='all';
+  if(!list.length)return {tabs,body:empty(filtered?'没有匹配的任务':'暂无任务','ListChecks',
+    filtered?btn('清除筛选','clearTaskFilters','','outline'):'')+more()};
+  if(!taskTableActive())return {tabs,body:rows(list)+more()};
+  const body=`<table class="taskTable ${me.manager?'':'readOnly'}" aria-label="全部任务">
     <thead><tr><th scope="col">任务名称与进展</th><th class="taskOwner" scope="col">负责人</th>
       <th class="taskReviewer" scope="col">验收人</th><th class="taskPriority" scope="col">优先级</th>
       <th class="taskDeadline" scope="col">提交截止</th><th class="taskStatus" scope="col">状态</th>
       <th class="taskActions" scope="col">操作</th></tr></thead>
     <tbody>${list.map(t=>taskTableRow(t,latest.get(t.id)||t.brief)).join('')}</tbody>
-  </table>`:empty(filtered?'没有匹配的任务':'暂无任务','ListChecks',
-    filtered?btn('清除筛选','clearTaskFilters','','outline'):'');
+  </table>`;
   return {tabs,body:body+more()};
 }
 function taskTableRow(t,progress){
@@ -78,7 +130,7 @@ function taskTableRow(t,progress){
   const due=dueLabel(t.due);
   return `<tr data-task="${id}">
     <td><button type="button" class="taskSubject" data-a="task" data-id="${id}" title="${esc(t.title)}">
-      <b>${esc(t.title)}</b><small>#${id}　${esc(progress)}</small>
+      <b>${t.visibility?ic('Lock','taskLock'):''}${esc(t.title)}</b><small>#${id}　${esc(progress)}</small>
     </button></td>
     <td><div class="taskPerson" title="${esc(fullName(personOf(t.owner)))}">${avatar(t.owner)}<span>${nameOf(t.owner)}</span></div></td>
     <td class="taskReviewer" title="${t.mode==='none'?'无需验收':esc(fullName(personOf(t.reviewer)))}">${t.mode==='none'?'无需验收':t.pendingReviewer?'<span class="warning">待交接</span>':t.mode==='unconfirmed'?'待指定':t.mode==='self'?'自验':nameOf(t.reviewer)}</td>
@@ -87,7 +139,7 @@ function taskTableRow(t,progress){
       ${overdue?'<small>已逾期</small>':reviewLate?'<small class="urgent">验收逾期</small>':t.finished?'<small>'+when(t.finished)+' 完成</small>':''}</td>
     <td>${status(t)}</td>
     <td><div class="taskActions" role="group" aria-label="${esc(t.title)}">
-      ${btn('查看','task',id,'ghost')}${btn('编辑','edit',id,'ghost')}${btn('删除','deleteTask',id,'removeTask')}
+      ${btn('查看','task',id,'ghost')}${me.manager?btn('编辑','edit',id,'ghost')+btn('删除','deleteTask',id,'removeTask'):''}
     </div></td></tr>`;
 }
 function updateTaskTable(){
@@ -124,7 +176,7 @@ function tableEditor(t=null){
 }
 function confirmTaskDelete(id){
   const t=task(id);
-  if(!taskTableActive()||!t)return;
+  if(!canManageTable()||!t)return;
   const links=S.links.filter(l=>l.src===id||l.dst===id);
   const uses=S.adoptions.filter(a=>eventOf(a.output)?.task===id);
   const paused=children(t).filter(c=>open(c)&&c.mode==='self'&&c.parents.length===1);
@@ -142,17 +194,17 @@ function confirmTaskDelete(id){
   dialog.querySelector('form').returnToList=true;
   dialog.querySelector('.footer .outline').focus();
 }
-function discardedTasks(){
+function discardedTasks(scope){
   const q=search.trim().toLowerCase().replace(/^＃/,'#');
   return (S.trash||[]).filter(t=>{
-    if(person&&t.owner!==person&&!t.helpers.includes(person))return false;
+    if(!scope.includes(t))return false;
     if(/^#\d+$/.test(q))return t.id===+q.slice(1);
     return !q||[t.id,t.title,...[t.owner,t.actor,...t.helpers].map(id=>fullName(personOf(id)))].join(' ').toLowerCase().includes(q);
   });
 }
-function discardedRows(list){
+function discardedRows(list,filtered){
   if(!list.length)return empty(S.trash?.length?'没有匹配的已废弃任务':'暂无已废弃任务','Archive',
-    search||person?btn('清除筛选','clearTaskFilters','','outline'):'');
+    search||filtered?btn('清除筛选','clearTaskFilters','','outline'):'');
   return list.map(t=>`<article class="discardedRow" data-task="${t.id}">
     <div class="grow"><b>${esc(t.title)}</b>
       <p>#${t.id} · ${nameOf(t.owner)} 负责 · 废弃前为${stages[t.previousStatus]}</p>

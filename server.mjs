@@ -9,6 +9,7 @@ import {clearFlow} from './wecom/login.mjs';
 import {directInUse,directPhase} from './wecom/direct.mjs';
 import {clearLink} from './wecom/link.mjs';
 import {act,state,InputError,requireThat} from './work.mjs';
+import {taskAccess} from './visibility.mjs';
 import {workflowState,workflowAction,dispatchDue} from './workflows.mjs';
 import {setupMinutes,prepareImport,readMinutes,meetingState} from './minutes.mjs';
 import {seed} from './demo.mjs';
@@ -248,10 +249,9 @@ const server=createServer(async(req,res)=>{
       res.setHeader('Set-Cookie',adminId?[sessionCookie,clearLink,clearFlow]:sessionCookie);
       return send({ok:true});
     }
-    // A view belongs to a single session and never changes the authenticated person.
+    // Permissions always come from the current account, even for pre-upgrade sessions.
     const current=()=>{
-      const row=s.get(`SELECT p.*,v.digest IS NOT NULL AS employeeView FROM sessions a
-        JOIN people p ON a.person=p.id LEFT JOIN employee_sessions v ON v.digest=a.digest
+      const row=s.get(`SELECT p.* FROM sessions a JOIN people p ON a.person=p.id
         WHERE a.digest=? AND a.expires>? AND p.active=1`,sid,Date.now());
       if(!row)return;
       if(hasWecomSessions){
@@ -264,8 +264,6 @@ const server=createServer(async(req,res)=>{
         }
       }
       if(direct)row.direct=true;
-      row.canSwitch=!!row.manager;
-      if(row.employeeView)row.manager=0;
       return row;
     };
     const me=current();
@@ -281,7 +279,7 @@ const server=createServer(async(req,res)=>{
     }
     if(path==='/api/knowledge'){
       requireThat(draftEnabled,'当前环境未开启知识库',404);
-      if(!post)return send(knowledge(s,url.searchParams.get('id')));
+      if(!post)return send(knowledge(s,url.searchParams.get('id'),me));
       requireThat(req.headers['content-type']?.startsWith('application/json')&&+req.headers['content-length']<32768,'请缩短条目内容',413);
       const [p]=await decode(req),who=current();
       requireThat(who?.id===me.id&&p&&typeof p==='object','请重新登录');
@@ -316,7 +314,7 @@ const server=createServer(async(req,res)=>{
       res.on('close',()=>cancel.abort());
       const proposal=await drafting.run(me.id,cancel.signal,()=>{
         const person=current();
-        requireThat(person?.id===me.id&&person.manager===me.manager,'登录状态或视角已变化，请重新打开对话',409);
+        requireThat(person?.id===me.id&&person.manager===me.manager,'登录状态或权限已变化，请重新打开对话',409);
         return converse(s,person,p,current,cancel.signal);
       });
       if(proposal.applied)revision++;
@@ -328,25 +326,18 @@ const server=createServer(async(req,res)=>{
       const expired=sessionName+'='+opts+'; Max-Age=0';
       res.setHeader('Set-Cookie',adminId?[expired,clearFlow,clearLink]:expired);return send({ok:true});
     }
-    if(post&&path==='/api/view'){
-      const p=await readForm(),who=current();
-      requireThat(who?.canSwitch&&typeof p.employee==='boolean'&&Object.keys(p).length===1);
-      if(p.employee)staff.discard(sid);
-      if(p.employee)s.run('INSERT OR IGNORE INTO employee_sessions(digest) VALUES(?)',sid);
-      else s.run('DELETE FROM employee_sessions WHERE digest=?',sid);
-      return send({ok:true});
-    }
+    if(post&&path==='/api/view')return send({error:'面板已统一，请刷新后在「全部任务」选择范围。'},410);
     if(post&&path==='/api/workflows'){
-      requireThat(me.manager,'请在管理视角操作');
+      requireThat(me.manager,'仅管理员可操作任务编排');
       requireThat(req.headers['content-type']?.startsWith('application/json')&&+req.headers['content-length']<524288,'请缩短流程内容',413);
       const [p]=await decode(req),person=current();
-      requireThat(person?.id===me.id&&person.manager,'登录账号或视角已变更');
+      requireThat(person?.id===me.id&&person.manager,'登录账号或权限已变更');
       const result=s.tx(()=>workflowAction(s,person,p));
       revision++;
       return send(result);
     }
     if(!post&&path==='/api/state'){
-      const ver=[revision,me.id,me.employeeView].join('-')+'-'+new Date(Date.now()+28800000).toISOString().slice(0,16);
+      const ver=[revision,me.id,me.manager,url.searchParams.get('history')==='all'?'all':'recent'].join('-')+'-'+new Date(Date.now()+28800000).toISOString().slice(0,16);
       if(url.searchParams.get('v')===ver)return send({same:true});
       const info={...(stage?{}:accountData(s,me,demo)),...wx?.identity?.view(me,sid)};
       if(adminId&&me.manager&&!stage){
@@ -354,7 +345,7 @@ const server=createServer(async(req,res)=>{
         info.applications=[];
         info.accounts=info.accounts.map(({id,login})=>({id,login,primary:id===adminId,...wx.links.status(id)}));
       }
-      return send({...state(s,me,demo,url.searchParams.get('history')==='all'),ver,draftEnabled,canSwitch:me.canSwitch,employeeView:!!me.employeeView,...info,
+      return send({...state(s,me,demo,url.searchParams.get('history')==='all'),ver,draftEnabled,...info,
         ...(me.manager&&url.searchParams.get('workflows')==='1'?{workflows:workflowState(s,me)}:{}),
         ...(adminId?{wecomTeam:true,localAdmin:!!me.localAdmin}:{}),
         ...(wx?.only?{wecomOnly:true}:{}),
@@ -384,7 +375,7 @@ const server=createServer(async(req,res)=>{
       return res.end(row.content);
     }
     if(!post&&/^\/files\/\d+$/.test(path)){
-      const row=s.get(`SELECT a.* FROM attachments a JOIN events e ON a.event=e.id JOIN live_tasks t ON t.id=e.task WHERE a.id=?
+      const row=s.get(`SELECT a.* FROM attachments a JOIN events e ON a.event=e.id JOIN ${taskAccess(s,me).table} t ON t.id=e.task WHERE a.id=?
         AND (? OR NOT a.restricted OR ? IN(t.owner,t.reviewer,t.creator,e.actor) OR EXISTS(SELECT 1 FROM helpers h WHERE h.task=t.id AND h.person=?))`,Number(path.slice(7)),me.manager,me.id,me.id);
       requireThat(row,'附件不存在或没有权限',404);
       const filename=join(dir,'files',row.key);statSync(filename);

@@ -4,29 +4,53 @@ import {meetingAction} from './minutes.mjs';
 import {publish,changeLink,adopt,orderWork,planWork,manageTask} from './tasks.mjs';
 import {publishDrafts} from './drafts.mjs';
 import {advanceWorkflow} from './workflows.mjs';
+import {taskAccess,taskDepartments,setAudience} from './visibility.mjs';
 export {InputError,requireThat};
 export const memberFields='id,name,nickname,team,manager,intro,skills,interests,habits,active';
 export function state(s,me,demo,history=false){
   const id=me.id;
-  const subset=history?'SELECT id FROM live_tasks':`WITH RECURSIVE visible(id) AS (
-    SELECT id FROM live_tasks WHERE status!='done' OR finished>=date('now','+8 hours','-7 days')
-      OR id IN (SELECT id FROM live_tasks WHERE status='done' ORDER BY updated DESC LIMIT 60)
-    UNION SELECT l.src FROM live_links l JOIN visible v ON l.dst=v.id
-    UNION SELECT l.dst FROM live_links l JOIN visible v ON l.src=v.id
-    UNION SELECT e.task FROM live_adoptions a JOIN visible v ON a.task=v.id JOIN events e ON a.output=e.id
+  const groups=taskDepartments(s,{...me,manager:true});
+  const {table,hidden,restricted}=taskAccess(s,me,groups);
+  const subset=history?'SELECT id FROM '+table:`WITH RECURSIVE readable AS (SELECT id,status,finished,updated FROM ${table}), visible(id) AS (
+    SELECT id FROM readable WHERE status!='done' OR finished>=date('now','+8 hours','-7 days')
+      OR id IN (SELECT id FROM readable WHERE status='done' ORDER BY updated DESC LIMIT 60)
+    UNION SELECT l.src FROM live_links l JOIN visible v ON l.dst=v.id JOIN readable r ON r.id=l.src
+    UNION SELECT l.dst FROM live_links l JOIN visible v ON l.src=v.id JOIN readable r ON r.id=l.dst
+    UNION SELECT e.task FROM live_adoptions a JOIN visible v ON a.task=v.id JOIN events e ON a.output=e.id JOIN readable r ON r.id=e.task
   ) SELECT id FROM visible`;
   const tasks=s.all('SELECT t.*,a.* FROM tasks t JOIN agreements a ON t.id=a.task WHERE t.id IN ('+subset+') ORDER BY priority,due,id');
   const byId=new Map(tasks.map(t=>{
     delete t.task;delete t.parent;delete t.goal;
+    if(restricted.has(t.id))t.visibility=me.manager?restricted.get(t.id):{mode:'restricted'};
     return [t.id,Object.assign(t,{helpers:[],parents:[],goals:[]})];
   }));
-  const trash=me.manager?s.all(`SELECT t.id,t.title,t.owner,t.status,t.version,d.actor,d.deletedAt,d.previousStatus
+  const trash=me.manager?s.all(`SELECT t.id,t.title,t.owner,t.creator,t.reviewer,t.status,t.version,d.actor,d.deletedAt,d.previousStatus
     FROM task_trash d JOIN tasks t ON t.id=d.task ORDER BY d.deletedAt DESC,t.id DESC`):[];
   const discarded=new Map(trash.map(t=>[t.id,Object.assign(t,{helpers:[]})]));
   for(const h of s.all('SELECT * FROM helpers'))(byId.get(h.task)||discarded.get(h.task))?.helpers.push(h.person);
   for(const g of s.all('SELECT * FROM task_goals'))byId.get(g.task)?.goals.push(g.goal);
-  const links=s.all('SELECT * FROM live_links WHERE src IN ('+subset+')');
+  const links=s.all('SELECT * FROM live_links WHERE src IN ('+subset+')').filter(l=>{
+    if(byId.has(l.dst))return true;
+    if(l.kind==='part'&&byId.get(l.src).mode==='self')byId.get(l.src).hiddenParent=true;
+    return false;
+  });
   for(const l of links)if(l.kind==='part')byId.get(l.src).parents.push(l.dst);
+  const hiddenEvents=new Set();
+  if(hidden.size){
+    for(const e of s.all('SELECT id,task FROM events'))if(hidden.has(e.task))hiddenEvents.add(e.id);
+    // Hidden upstream tasks still enforce their original delivery conditions.
+    for(const l of s.all(`SELECT l.src,l.dst FROM live_links l JOIN live_tasks t ON t.id=l.src
+      WHERE l.kind IN ('part','before') AND (t.status!='done' OR (l.kind='before' AND NOT EXISTS(
+        SELECT 1 FROM live_adoptions a JOIN events e ON a.output=e.id WHERE a.task=l.dst AND e.task=l.src)))`)){
+      if(hidden.has(l.src)&&byId.has(l.dst))byId.get(l.dst).restrictedInput=true;
+    }
+  }
+  const events=s.all('SELECT * FROM events WHERE task IN ('+subset+') ORDER BY id DESC');
+  if(hidden.size)for(const e of events){
+    // Legacy link journal entries embed both task titles, even after unlinking.
+    if(['relation','impact'].includes(e.kind))e.body='任务关联已调整';
+    if(hiddenEvents.has(e.source)){e.source=null;e.body='涉及受限任务的记录'}
+  }
   const plans=s.all('SELECT task,day,position FROM plans WHERE person=?',id).filter(p=>byId.get(p.task)?.helpers.includes(id)||byId.get(p.task)?.owner===id);
   const files=s.all(`SELECT a.id,a.event,a.filename,a.bytes,a.restricted FROM attachments a JOIN events e ON e.id=a.event
     JOIN tasks t ON t.id=e.task WHERE t.id IN (${subset}) AND (? OR NOT a.restricted OR ? IN(t.owner,t.reviewer,t.creator,e.actor) OR
@@ -51,14 +75,19 @@ export function state(s,me,demo,history=false){
     people=people.filter(p=>roster.has(p.id)||referenced.has(p.id)).map(p=>roster.has(p.id)?p:
       {id:p.id,active:0,manager:0,name:'历史成员 #'+p.id,nickname:'',team:'待交接',skills:'',intro:'',interests:'',habits:''});
   }
-  return {me:id,demo,now:stamp(),tasks,more:tasks.length<s.get('SELECT count(*) n FROM live_tasks').n,
+  return {me:id,demo,now:stamp(),tasks,more:tasks.length<s.get('SELECT count(*) n FROM '+table).n,
+    taskDepartments:groups.filter(d=>me.manager||d.mine),
     ...(me.manager?{trash}:{}),
     goals:s.all(`SELECT g.*,count(t.id) total,count(t.finished) done FROM goals g
-      LEFT JOIN task_goals tg ON tg.goal=g.id LEFT JOIN live_tasks t ON t.id=tg.task GROUP BY g.id`),
-    links,plans,adoptions:s.all('SELECT * FROM live_adoptions WHERE task IN ('+subset+')'),
-    submissions:s.all('SELECT event,snapshot FROM submissions WHERE event IN (SELECT id FROM events WHERE task IN ('+subset+'))').map(r=>({event:r.event,...JSON.parse(r.snapshot)})),
+      LEFT JOIN task_goals tg ON tg.goal=g.id LEFT JOIN ${table} t ON t.id=tg.task GROUP BY g.id`),
+    links,plans,adoptions:s.all('SELECT * FROM live_adoptions WHERE task IN ('+subset+')').filter(a=>!hiddenEvents.has(a.output)),
+    submissions:s.all('SELECT event,snapshot FROM submissions WHERE event IN (SELECT id FROM events WHERE task IN ('+subset+'))').map(r=>{
+      const receipt={event:r.event,...JSON.parse(r.snapshot)};
+      if(receipt.sources)receipt.sources=receipt.sources.filter(id=>!hiddenEvents.has(id));
+      return receipt;
+    }),
     people:people.map(p=>p.id===me.id?{...p,manager:me.manager}:p),
-    events:s.all('SELECT * FROM events WHERE task IN ('+subset+') ORDER BY id DESC'),files,
+    events,files,
     // Older clients read this array. Retired requests remain in storage and the journal only.
     requests:[],
     focus:plans.filter(p=>p.day===today()).map(p=>p.task),
@@ -68,6 +97,11 @@ export function state(s,me,demo,history=false){
 export function act(s,me,p,files=[],demo=false,uploads=[]){
   const {get,run,all,event,insert}=s;
   const uid=me.id, admin=!!me.manager, kind=p.action;
+  if(kind==='visibility'){
+    requireThat(admin&&!p.dialogue&&!files.length);
+    return setAudience(s,me,Number(p.task),p.visibility,p.version);
+  }
+  if(Object.hasOwn(p,'visibility'))requireThat(admin&&['create','meetingPublish'].includes(kind)&&!p.dialogue);
   const who=v=>{
     const w=get("SELECT id,coalesce(nullif(nickname,''),name) name,manager FROM people WHERE id=? AND active=1",Number(v));
     check(w&&(!me.direct||get('SELECT 1 FROM wx_directory WHERE person=? AND status=1',w.id)),'请选择有效成员');return w;
@@ -120,7 +154,8 @@ export function act(s,me,p,files=[],demo=false,uploads=[]){
   if(kind==='create'||kind==='edit')return publish(s,me,p,who,attach);
   if(kind==='publishDrafts')return publishDrafts(s,me,p,who);
   if(kind==='order')return orderWork(s,me,p);
-  const t=get('SELECT t.*,a.* FROM live_tasks t JOIN agreements a ON a.task=t.id WHERE t.id=?',Number(p.task)||0);
+  const {table,hidden}=taskAccess(s,me);
+  const t=get('SELECT t.*,a.* FROM '+table+' t JOIN agreements a ON a.task=t.id WHERE t.id=?',Number(p.task)||0);
   check(!!t,'任务不存在或已废弃');
   if(kind==='link'||kind==='unlink')return changeLink(s,me,p,t);
   if(kind==='adopt')return adopt(s,me,p,t);
@@ -137,11 +172,12 @@ export function act(s,me,p,files=[],demo=false,uploads=[]){
     return ev;
   };
   const ready=()=>{
-    const missing=get(`SELECT l.kind,t.title FROM live_links l JOIN live_tasks t ON t.id=l.src
+    const missing=get(`SELECT l.kind,t.id,t.title FROM live_links l JOIN live_tasks t ON t.id=l.src
       WHERE dst=? AND kind IN('part','before') AND (t.status!='done' OR
         (kind='before' AND NOT EXISTS(SELECT 1 FROM adoptions a JOIN events e ON a.output=e.id
          WHERE a.task=? AND e.task=l.src))) LIMIT 1`,id,id);
-    if(missing)throw new InputError((missing.kind==='part'?'请先完成子任务「':'请先采用必需输入「')+missing.title+'」');
+    if(missing)throw new InputError(hidden.has(missing.id)?'存在受限的前置任务，请联系管理员核对。':
+      (missing.kind==='part'?'请先完成子任务「':'请先采用必需输入「')+missing.title+'」');
   };
   const complete=outputId=>{
     ready();

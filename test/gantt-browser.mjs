@@ -13,7 +13,7 @@ import {openStore,today} from '../db.mjs';
 import {seed} from '../demo.mjs';
 import {act} from '../work.mjs';
 
-test('全员进行中任务甘特图使用创建和提交截止时间，且仅限管理视角',async t=>{
+test('全员进行中任务甘特图使用创建和提交截止时间，且仅限管理员',async t=>{
   const {chromium}=createRequire(import.meta.url)(process.env.STATION_TEST_PLAYWRIGHT||'playwright');
   const dir=mkdtempSync(join(tmpdir(),'station-gantt-'));
   const store=openStore(dir,true);
@@ -118,18 +118,12 @@ test('全员进行中任务甘特图使用创建和提交截止时间，且仅�
   await loc('.ganttRow').last().click();
   await loc('dialog[open]').waitFor();
   await page.keyboard.press('Escape');
-  await click('header [data-a=toggleView]');
-  await loc('header [data-a=toggleView]').filter({hasText:'返回管理视角'}).waitFor();
-  assert.equal(await loc(link+',.gantt').count(),0);
-  await page.reload();
-  await loc('nav [data-id=home][aria-current]').waitFor({state:'attached'});
-  assert.equal(await loc(link+',.gantt').count(),0);
-  await click('header [data-a=toggleView]');
+  assert.equal(await loc('header [data-a=toggleView]').count(),0);
   await loc(link).waitFor({state:'attached'});
   await page.setViewportSize({width:1440,height:900});
   await click('header [data-a=demoRoles]');
   await click('dialog [data-id=lin]');
-  await loc('header [data-a=toggleView]').waitFor({state:'detached'});
+  await loc('aside .profile').filter({hasText:'林晓'}).waitFor();
   await page.reload();
   await loc('nav [data-id=home][aria-current]').waitFor();
   assert.equal(await loc(link+',.gantt').count(),0);

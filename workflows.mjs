@@ -210,7 +210,7 @@ function wire(s,me,p){
 }
 
 export function workflowAction(s,me,p){
-  requireThat(me.manager&&!me.employeeView&&me.id===p?.asUser,'请切换到管理视角后重试');
+  requireThat(me.manager&&me.id===p?.asUser,'请使用本人管理员账号操作');
   if(['retry','stop'].includes(p.action))return manageRun(s,me,p);
   if(['connect','disconnect'].includes(p.action))return wire(s,me,p);
   check(['save','start','pause','archive'].includes(p.action),'请选择编排操作');

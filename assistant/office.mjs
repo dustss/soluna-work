@@ -5,6 +5,7 @@ import {tmpdir} from 'node:os';
 import {join,resolve} from 'node:path';
 import {check,requireThat,InputError} from '../checks.mjs';
 import {taskLedger} from './ledger.mjs';
+import {taskAccess} from '../visibility.mjs';
 import {WorkQueue} from './capacity.mjs';
 
 const workers=new WorkQueue(2,16,120000);
@@ -81,6 +82,7 @@ export async function runOffice({s,me,model,route,input,signal,ask,allowHarness=
     const ledger=taskLedger(s,me,input);
     if(!ledger.artifact)return ledger;
     const data=ledger.artifact;
+    base.taskRefs=data.rows.map(r=>r[0]);
     const owners=/按(?:人|负责人|员工|成员|同事)|每(?:个人|人|位同事)|各(?:人|负责人|成员|员工)|人员分布/.test(input.text);
     const counts=new Map(owners?[]:[['进行中',0],['待验收',0],['已完成',0]]);
     for(const row of data.rows){
@@ -90,8 +92,9 @@ export async function runOffice({s,me,model,route,input,signal,ask,allowHarness=
     artifact={style:'bars',title:data.title.replace(/清单$/,owners?'按负责人统计':'状态分布'),unit:'项',
       rows:[...counts].map(([label,value])=>({label,value}))};
   }else if(style==='relations'){
+    const {table}=taskAccess(s,me);
     const edges=s.all(`SELECT a.id src,a.title upstream,b.id dst,b.title downstream,l.kind
-        FROM live_links l JOIN live_tasks a ON a.id=l.src JOIN live_tasks b ON b.id=l.dst
+        FROM live_links l JOIN ${table} a ON a.id=l.src JOIN ${table} b ON b.id=l.dst
         ORDER BY (b.status<>'done') DESC,b.updated DESC,l.src DESC`);
     const ref=Number(input.text.match(/[#＃](\d+)/)?.[1]);
     const matched=edges.filter(e=>ref?e.src===ref||e.dst===ref:input.text.includes(e.upstream)||input.text.includes(e.downstream));

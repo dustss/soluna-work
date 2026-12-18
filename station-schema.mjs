@@ -2,7 +2,7 @@
 // are independent of the legacy tree projection. Never infer consent from depth.
 export function migrateStation({db,tx,get}){
   const version=get('PRAGMA user_version').user_version;
-  if(version>8)throw Error('请使用匹配此数据库版本的任务驿站服务');
+  if(version>9)throw Error('请使用匹配此数据库版本的任务驿站服务');
   if(version<4)tx(()=>db.exec(`
     CREATE TABLE task_goals(
       task INTEGER NOT NULL REFERENCES tasks, goal INTEGER NOT NULL REFERENCES goals,
@@ -119,6 +119,15 @@ export function migrateStation({db,tx,get}){
     DROP TABLE agreements;
     ALTER TABLE agreements_v8 RENAME TO agreements;
     PRAGMA user_version=8;
+  `));
+  // The previous server must refuse to open a database with private tasks.
+  // Absence of a row keeps existing and newly created tasks public to the team.
+  if(version<9)tx(()=>db.exec(`
+    CREATE TABLE IF NOT EXISTS task_visibility(
+      task INTEGER PRIMARY KEY REFERENCES tasks,
+      audience TEXT NOT NULL CHECK(json_valid(audience))
+    );
+    PRAGMA user_version=9;
   `));
 }
 

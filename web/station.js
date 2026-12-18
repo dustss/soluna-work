@@ -12,7 +12,7 @@ function demoGate(){
   const role=(id,name,label,hint)=>`<button type="button" class="demoRole" data-a="demo" data-id="${id}">
     <span class="demoIcon">${ic(id==='lin'?'Compass':'BriefcaseBusiness')}</span>
     <span><b>${name} · ${label}</b><small>${hint}</small></span>${ic('ArrowRight')}</button>`;
-  return `<span class="localTag">本机演示</span><h1>欢迎来到任务驿站</h1><p>选择身份，体验同一份工作的不同视角。</p>
+  return `<span class="localTag">本机演示</span><h1>欢迎来到任务驿站</h1><p>选择一个演示账号，体验任务协作。</p>
     ${role('lin','林晓','员工','排今天的工作、更新进展、提交成果')}
     ${role('chen','陈川','主管','发布任务、调配资源、验收交付')}
     <details class="others"><summary>其他协作同事</summary><div class="wrap">${[['zhou','周宁 · 仓库'],['xu','许言 · 销售'],['he','何望 · 设计'],['tang','唐青 · 品质']].map(([id,l])=>btn(l,'demo',id,'outline')).join('')}</div></details>
@@ -29,7 +29,6 @@ function stationShell(views){
     ...(S.accounts?[['accounts','ShieldCheck','员工管理',S.applications.length]]:[])
   ];
   if(!views[page]||!links.some(n=>n[0]===page))page='home';
-  const toggle=S.canSwitch?btn(S.employeeView?'返回管理视角':'切换员工视角','toggleView','',S.employeeView?'viewToggle asStaff':'viewToggle outline',S.employeeView?'ShieldCheck':'UserRound'):'';
   const pageTitle=links.find(n=>n[0]===page)[2];
   const link=([p,i,l,count])=>`<button type="button" data-a="nav" data-id="${p}" ${page===p?'class="active" aria-current="page"':''}>${ic(i)}<span>${l}</span>${count?'<em>'+count+'</em>':''}</button>`;
   document.title=pageTitle+' · 任务驿站';
@@ -41,7 +40,7 @@ function stationShell(views){
     <button class="profile" data-a="profile" data-id="${me.id}">${avatar(me.id)}<span>${nameOf(me.id)}<small>${S.direct?'站内 #'+me.id:esc(me.team)} · ${me.manager?'管理员':'成员'}</small></span>${ic('ChevronsUpDown')}</button></div></aside>
     <div class="main"><header>${ico('菜单','menu','Menu')}<b>${pageTitle}</b>
       ${S.demo?btn('本机演示','demoRoles','','localTag'):''}<div class="grow"></div>
-      ${toggle}${taskTableActive()?taskSearchBox():'<button type="button" class="quickSearch" aria-label="搜索任务和成果" data-a="search">'+ic('Search')+'<span>搜索任务、成果</span><kbd>/</kbd></button>'}
+      ${taskTableActive()?taskSearchBox():'<button type="button" class="quickSearch" aria-label="搜索任务和成果" data-a="search">'+ic('Search')+'<span>搜索任务、成果</span><kbd>/</kbd></button>'}
       <div class="notice">${ico('工作消息','inbox','Bell')}${unread?'<i></i>':''}</div>
       <button type="button" aria-label="${S.direct?'企业微信资料':'个人说明书'}" class="mepic" data-a="profile" data-id="${me.id}">${avatar(me.id)}</button></header>
       <main class="body">${views[page]()}</main></div></div>`;
@@ -57,7 +56,8 @@ function adopted(l){return materialFrom(l.dst).some(a=>eventOf(a.output)?.task==
 function waiting(t){return S.links.filter(l=>l.dst===t.id&&l.kind==='before'&&!adopted(l))}
 function children(t){return S.tasks.filter(z=>z.parents.includes(t.id))}
 function blockers(t){
-  return [...(open(t)&&t.mode==='self'&&!t.parents.length?['自验需要有效的上级任务，请联系发布人核对关联或验收方式']:[]),
+  return [...(t.restrictedInput?['有受限的前置任务待处理，请联系管理员核对']:[]),
+    ...(open(t)&&t.mode==='self'&&!t.parents.length&&!t.hiddenParent?['自验需要有效的上级任务，请联系发布人核对关联或验收方式']:[]),
     ...children(t).filter(z=>z.status!=='done').map(z=>'待完成「'+z.title+'」'),
     ...waiting(t).map(l=>(task(l.src).status==='done'?'待采用':'等候')+'「'+task(l.src).title+'」')];
 }
@@ -168,7 +168,7 @@ function resultItem(e){
   return `<article class="entry"><div class="between"><button class="focusLink" data-a="task" data-id="${e.task}"><b>${esc(task(e.task)?.title)}</b> ${ic('ArrowUpRight')}</button>
     <span class="tag ${final?'done':'doing'}">${final?(task(e.task)?.mode==='none'?'已完成':'已验收'):'材料'}</span></div><p>${pretty(e.body)}</p>${files(e)}
     <div class="between"><small>${nameOf(e.actor)} · ${when(e.at)} ${final?'· 已用于 '+uses.length+' 项任务':''}</small>
-    ${final?btn('用作输入','adoptTo',e.id,'outline','Link')+(S.draftEnabled&&!S.files.some(f=>f.event===e.id&&f.restricted)?btn('整理为知识','fromOutput',e.id,'ghost','BookOpen'):''):''}</div>
+      ${final?btn('用作输入','adoptTo',e.id,'outline','Link')+(S.draftEnabled&&!task(e.task)?.visibility&&!S.files.some(f=>f.event===e.id&&f.restricted)?btn('整理为知识','fromOutput',e.id,'ghost','BookOpen'):''):''}</div>
     ${uses.map(a=>btn(task(a.task)?.title||'查看历史任务','task',a.task,'tiny','GitBranch')).join('')}</article>`;
 }
 function outputs(){
@@ -213,7 +213,7 @@ function journalRow(e,latest=false){
 function detail(id){
   const t=task(id);if(!t)return notify(S.more?'请先加载更早的记录':'任务不存在或已废弃');
   cur=t.id;
-  const events=S.events.filter(e=>e.task===cur),owner=t.owner===me.id,editable=taskTableActive()||!t.pendingReviewer&&open(t)&&(me.manager||owner&&t.creator===me.id);
+  const events=S.events.filter(e=>e.task===cur),owner=t.owner===me.id,editable=canManageTable()||!t.pendingReviewer&&open(t)&&(me.manager||owner&&t.creator===me.id);
   const canUpdate=open(t)&&mine(t),canLink=open(t)&&(me.manager||owner);
   const out=events.find(e=>e.kind==='output'),inputEvent=events.find(e=>e.kind==='input');
   const acceptedAt=events.find(e=>e.kind==='accept'),reviewLate=t.reviewDue&&(acceptedAt?.at||S.now).slice(0,16)>t.reviewDue;
@@ -225,6 +225,7 @@ function detail(id){
   show(`<div class="dialogtop">${status(t)}<small>任务 #${id}${t.priority===1?' · 紧急':''}</small><div class="grow"></div>${editable?ico('编辑任务','edit','Pencil',id):''}${ico('关闭','close','X')}</div>
     <div class="inside taskDetail">
     <h1>${esc(t.title)}</h1>
+    ${visibilityButton(t)}
     <div class="facts"><div>负责人<b>${nameOf(t.owner)}</b></div><div>${t.mode==='self'?'清单自验':'验收人'}<b>${t.mode==='none'?'无需验收':t.mode==='unconfirmed'?'待指定':nameOf(t.reviewer)}</b></div><div>提交截止<b class="${late(t)?'urgent':''}">${dueLabel(t.due)}</b></div></div>
     ${t.due!==t.originalDue?'<p>原定截止 '+deadlines.day(t.originalDue)+'</p>':''}
     ${t.reviewDue?'<p class="'+(reviewLate?'urgent':'')+'">验收期限 '+when(t.reviewDue)+(reviewLate?' · 验收超时':'')+'</p>':''}

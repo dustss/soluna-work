@@ -57,6 +57,45 @@ function choices(key,rows,chosen=[]){
 }
 const priorityOptions=priority=>['紧急','常规','较低'].map((n,i)=>option(i+1,n,priority||2)).join('');
 const requirementsLabel='交付物与验收标准';
+const audienceLabels={all:'全员可见',related:'仅任务相关人',custom:'指定部门或员工',restricted:'部分成员可见'};
+function audienceFields(value){
+  if(!me.manager)return '';
+  const mode=value?.mode||'all',custom=mode==='custom';
+  const departments=S.taskDepartments||[],people=S.people.filter(p=>p.active);
+  const gone=value?.departments?.some(key=>!departments.some(d=>d.key===key))||
+    value?.people?.some(id=>!people.some(p=>p.id===id));
+  return `<div class="audience">
+    <label>可见范围<select name="audienceMode">${['all','related','custom'].map(k=>option(k,audienceLabels[k],mode)).join('')}</select></label>
+    <p class="audienceNote" ${mode==='all'?'hidden':''}>管理员、发起人、负责人、协作人和验收人始终可见。受限附件保留原权限。</p>
+    <div class="audienceMore" ${custom?'':'hidden'}>
+      <small>额外开放给所选部门或员工，可多选。部门成员跟随通讯录更新。</small>
+      ${gone?'<p class="warning">部分部门或成员已失效，保存前请重新核对。</p>':''}
+      ${departments.length?'<b>部门</b>'+choices('viewDepartments',departments.map(d=>[d.key,d.name]),value?.departments):''}
+      <b>员工</b>${choices('viewPeople',people.map(p=>[p.id,fullName(p)+(S.direct?' · #'+p.id:' · '+p.team)]),value?.people)}
+    </div></div>`;
+}
+document.addEventListener('change',e=>{
+  if(e.target.name!=='audienceMode')return;
+  const box=e.target.closest('.audience');
+  box.querySelector('.audienceMore').hidden=e.target.value!=='custom';
+  box.querySelector('.audienceNote').hidden=e.target.value==='all';
+});
+function readAudience(root){
+  const mode=root.querySelector('[name=audienceMode]').value;
+  const checked=key=>Array.from(root.querySelectorAll('[name='+key+']:checked'),el=>el.value);
+  return mode==='custom'?{mode,departments:checked('viewDepartments'),people:checked('viewPeople').map(Number)}:{mode};
+}
+function visibilityButton(t){
+  const label=audienceLabels[t.visibility?.mode||'all'];
+  if(!me.manager)return t.visibility?'<p class="audienceStatus">'+ic('Lock')+label+'</p>':'';
+  return `<button type="button" class="audienceStatus" data-a="visibility" data-id="${t.id}">
+    ${ic(t.visibility?'Lock':'Users')}可见范围　<b>${label}</b>${ic('ChevronRight')}</button>`;
+}
+function editAudience(t){
+  if(!t||!me.manager)return;
+  form('visibility','任务可见范围','<b>'+esc(t.title)+'</b>'+audienceFields(t.visibility)+
+    '<small>只调整本任务。已下载的文件和已复制的内容无法收回。</small>',{task:t.id,version:t.version},'保存范围');
+}
 const requirementsField=value=>area(requirementsLabel,'requirements',value,true,
   '例如　提交一份库存清单，按型号列明现货、预留量和缺口，并注明盘点日期。');
 // Manual forms, draft cards and workflow steps use the same opt-in control.
@@ -89,6 +128,7 @@ function syncReview(choice,owner,locked=false){
 }
 function compose(t=null,parent=null,goal=null,wide=false){
   const owner=t?.owner??me.id,creator=t?.creator??me.id;
+  const fixedPeople=t?.visibility&&!me.manager;
   const goals=t?.goals??(parent?task(parent).goals:goal?[goal]:[]);
   const parents=t?.parents??(parent?[parent]:[]);
   const canGrant=me.manager&&me.id===creator&&parents.length&&parents.every(id=>task(id)?.creator===me.id);
@@ -106,9 +146,11 @@ function compose(t=null,parent=null,goal=null,wide=false){
     <div class="pair">${sel('优先级','priority',priorityOptions(t?.priority))}
     ${sel('任务影响','risk',[['normal','常规'],['low','低风险'],['high','高风险']].map(([id,n])=>option(id,n,t?.risk)).join(''))}</div>
     ${reviewChoice(t,'',allowSelf)}
+    ${fixedPeople?'<small>此任务已限制可见范围，调整协作人或验收人请联系管理员。</small>':''}
     ${t&&t.creator!==me.id&&t.mode!=='unconfirmed'?'<small>验收约定仅发布人可改</small>':''}
     ${allowSelf?`<div id="grantBox">${tick('grant','我已确认影响范围，并授权该负责人按以上清单逐项自验')}</div>`:''}
     ${choices('fileRequired',[[1,'完成时必须提交附件']],t?.fileRequired?[1]:[])}
+    ${t?'':audienceFields()}
     ${wide?'</div>':''}
     ${disclosure('关联目标与协作人',`${S.goals.length?'<b>支持的目标</b>'+choices('goals',S.goals.map(g=>[g.id,g.name]),goals):''}
       <b>共同参与的同事</b>${choices('helpers',S.people.filter(p=>p.active).map(p=>[p.id,fullName(p)]),t?.helpers)}`,!!goal)}
@@ -122,15 +164,19 @@ function compose(t=null,parent=null,goal=null,wide=false){
   if(!t)bindDeadline(f);
   else if(el.reviewDue)el.reviewDue.min=deadlines.at(t.due);
   const locked=t&&t.creator!==me.id&&t.mode!=='unconfirmed';
+  if(fixedPeople){
+    for(const box of f.querySelectorAll('[name=helpers]'))box.disabled=true;
+    f.meta={...f.meta,helpers:t.helpers,mode:t.mode,reviewer:t.reviewer};
+  }
   if(locked){
     for(const k of ['requirements','criteria','deliverable','risk','fileRequired','reviewDue'])if(el[k])el[k].disabled=true;
     f.meta={...f.meta,mode:t.mode,reviewer:t.reviewer,criteria:t.criteria,deliverable:t.deliverable,risk:t.risk,fileRequired:t.fileRequired,reviewDue:t.reviewDue};
   }
   function sync(e){
     const own=+el.owner.value;
-    const enabled=syncReview(f.querySelector('.reviewChoice'),own,locked);
+    const enabled=syncReview(f.querySelector('.reviewChoice'),own,locked||fixedPeople);
     const self=enabled&&el.reviewer.value==='self';
-    if(!locked){
+    if(!locked&&!fixedPeople){
       const reviewer=enabled?(self?own:+el.reviewer.value||null):null;
       const mode=!enabled?'none':self?'self':reviewer===creator?'publisher':'assigned';
       Object.assign(f.meta,{needsReview:enabled,mode,reviewer});

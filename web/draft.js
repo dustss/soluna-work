@@ -164,6 +164,7 @@ function newTask(parent=null,goal=null,saved=null,prefill=''){
       ${input('任务名称','title',d.title)}
       <div class="pair">${sel('负责人','owner',ownerOptions(d.owner))}${input('提交截止日期','due',deadlines.day(d.due||parentTask?.due||''),'date')}</div>
       ${reviewChoice(d)}
+      ${audienceFields(d.visibility)}
       ${area('工作目标','brief',d.brief)}
       ${requirementsField(d.requirements)}
       ${i?'<div class="inputChoice"><b>交付前需要采用哪些成果？</b>'+
@@ -186,11 +187,12 @@ function newTask(parent=null,goal=null,saved=null,prefill=''){
     data.helpers=data.helpers.filter(id=>id!==data.owner);
     data.parents=parent?[parent]:[];
     data.fileRequired=card.querySelector('[name=fileRequired]').checked;
+    if(me.manager){data.visibility=readAudience(card);delete data.audienceMode}
     return data;
   }
   function review(){
     const f=frame('review',`<div class="draftHeading">${ic('ListChecks')}<h3>核对 ${drafts.length} 项草稿</h3></div>
-      <p class="draftIntro">${drafts.length>1?'展开可修改或移除。':''}正式任务全员可见。本批各任务的发起人、负责人和指定协作人可查看本批任务的原始描述与补充。</p>
+      <p class="draftIntro">${drafts.length>1?'展开可修改或移除。':''}任务默认全员可见。发起人、负责人和协作人需可见整批任务才可查看本批原话。</p>
       ${saved?.assistant?'':`<div class="refine"><input name="refine" aria-label="补充修改" placeholder="还想调整？例如，第二项改到周五" maxlength="2000">
         <button type="submit" class="btn outline" data-refine="yes">按这句话调整</button></div>`}
       <div class="draftList">${drafts.map(buildCard).join('')}</div>
@@ -208,7 +210,7 @@ function newTask(parent=null,goal=null,saved=null,prefill=''){
       const missing=!d.owner||d.needsReview&&!d.reviewer||!d.title||!d.due||!d.brief||!d.requirements;
       const warning=missing?'待补充':d.due<deadlines.earliest(stationNow())?'请核对日期':'';
       const depend=d.inputs.map(n=>'需要第 '+n+' 项成果').join('、');
-      const details=[d.priority===1?'紧急':'',...d.helpers.map(nameOf).map(n=>n+' 协作'),depend].filter(Boolean);
+      const details=[d.visibility&&d.visibility.mode!=='all'?audienceLabels[d.visibility.mode]:'',d.priority===1?'紧急':'',...d.helpers.map(nameOf).map(n=>n+' 协作'),depend].filter(Boolean);
       card.querySelector('.cardDigest').innerHTML=`<b>${esc(d.title||'未命名任务')}${warning?'<em>'+warning+'</em>':''}</b>
         <span>${d.owner?nameOf(d.owner):'待指定'}负责 · ${d.due?dueLabel(d.due)+' 截止':'日期待定'} · ${d.reviewer?nameOf(d.reviewer)+'验收':d.needsReview?'验收人待定':'无需验收'}</span>
         <span class="digestOutput">交付　${esc(d.requirements||'待补充')}</span>

@@ -1,5 +1,6 @@
 // Decisions are suggestions. Resolve identities, targets and public search terms here.
 import {check} from '../checks.mjs';
+import {taskAccess} from '../visibility.mjs';
 const trim=(v,n=100)=>typeof v==='string'?v.trim().slice(0,n):'';
 const normalize=v=>v.toLowerCase().replace(/[^\p{L}\p{N}]/gu,'');
 const taskRefs=text=>[...new Set([...text.matchAll(/(?:[#＃]|任务(?:编号|号)?\s*[:：]?\s*第?)(\d{1,9})(?![\d件箱套分钟小时])/g)].map(m=>+m[1]))];
@@ -32,7 +33,7 @@ function chooseTask(s,me,text,hint,anchor){
   const refs=taskRefs(text);
   const tasks=s.all(`SELECT t.id,t.title,t.status,t.due,t.owner,p.name AS ownerName,
     t.owner=? OR t.reviewer=? OR EXISTS(SELECT 1 FROM helpers h WHERE h.person=? AND h.task=t.id) AS related
-    FROM live_tasks t JOIN people p ON t.owner=p.id ORDER BY related DESC, t.updated DESC,t.id DESC`,me.id,me.id,me.id);
+    FROM ${taskAccess(s,me).table} t JOIN people p ON t.owner=p.id ORDER BY related DESC, t.updated DESC,t.id DESC`,me.id,me.id,me.id);
   const candidates=(rows,body)=>({scope:'clarify',body,choices:rows.slice(0,6).map(({id,title,status,owner})=>({id,title,status,owner}))});
   if(refs.length>1)return candidates(tasks.filter(t=>refs.includes(t.id)),'这次想先处理哪一项？');
   if(refs.length===1){

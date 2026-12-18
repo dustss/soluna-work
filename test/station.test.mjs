@@ -530,7 +530,7 @@ test('旧库升级合并待开始，废弃任务按原状态恢复，重复启�
   const events=s.all('SELECT * FROM events');
   for(let i=0;i<2;i++){
     s.db.close();s=openStore(dir,true);
-    assert.equal(s.get('PRAGMA user_version').user_version,8);
+    assert.equal(s.get('PRAGMA user_version').user_version,9);
     const v=state(s,admin,true,true);
     assert.deepEqual(v.tasks.map(t=>[t.id,t.status,t.version]),[[active,'doing',1]]);
     assert.deepEqual(v.trash.sort((a,b)=>a.id-b.id).map(t=>[t.status,t.previousStatus]),
