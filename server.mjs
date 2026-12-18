@@ -11,7 +11,7 @@ import {clearLink} from './wecom/link.mjs';
 import {act,state,InputError,requireThat} from './work.mjs';
 import {taskAccess} from './visibility.mjs';
 import {workflowState,workflowAction,dispatchDue} from './workflows.mjs';
-import {setupMinutes,prepareImport,readMinutes,meetingState} from './minutes.mjs';
+import {setupMinutes,prepareImport,readMinutes,meetingState,maxMeetingText,transcriptInput,previewTranscript,confirmTranscript} from './minutes.mjs';
 import {seed} from './demo.mjs';
 import {knowledge,saveKnowledge} from './knowledge.mjs';
 import {officeFile} from './assistant/ledger.mjs';
@@ -126,7 +126,7 @@ setInterval(()=>{
   if(!direct&&expireRequests(s))revision++;
   for(const [ip,v] of clients) if(v.until<Date.now())clients.delete(ip);
 },900000).unref();
-async function decode(req){
+async function decode(req,jsonCap=req.url==='/api/workflows'?524288:65536){
   const size=Number(req.headers['content-length']),cap=26*1024*1024;
   requireThat(size>0&&size<=cap,'请求为空或文件总计超过 25 MB',413);
   const chunks=[];let total=0;
@@ -134,7 +134,7 @@ async function decode(req){
   const data=Buffer.concat(chunks);
   const type=req.headers['content-type']||'';
   try{
-    if(type.startsWith('application/json')&&size<(req.url==='/api/workflows'?524288:65536))return [JSON.parse(data.toString()),[]];
+    if(type.startsWith('application/json')&&size<jsonCap)return [JSON.parse(data.toString()),[]];
     if(type.startsWith('multipart/form-data')){
       const form=await new Response(data,{headers:{'content-type':type}}).formData();
       const files=form.getAll('files').filter(f=>f.size);
@@ -350,7 +350,34 @@ const server=createServer(async(req,res)=>{
         ...(adminId?{wecomTeam:true,localAdmin:!!me.localAdmin}:{}),
         ...(wx?.only?{wecomOnly:true}:{}),
         ...(wx?.check?.eligible({id:me.id,sid})?{canCheckWecom:true,wecomMatched:wx.check.take(sid)}:{}),
-        ...(me.manager?meetingState(s,me):{})});
+        ...(me.manager?{...meetingState(s,me),meetingTextLimit:draftEnabled?maxMeetingText:0}:{})});
+    }
+    if(post&&['/api/meeting-text/preview','/api/meeting-text/confirm'].includes(path)){
+      requireThat(me.manager,'仅管理员可从会议全文提取事项。');
+      const cap=2*1024**2;
+      requireThat(req.headers['content-type']?.startsWith('application/json'),'请提交会议文本。',400);
+      requireThat(+req.headers['content-length']<cap,'会议内容过长，请按议题分次提取。',413);
+      const [p]=await decode(req,cap);
+      const actor=()=>{
+        const person=current();
+        requireThat(person?.manager&&person.id===me.id&&p?.asUser===me.id,'登录账号或权限已变化，请重新打开会议事项。',409);
+        return person;
+      };
+      const person=actor(),input=transcriptInput(p);
+      if(path.endsWith('/confirm')){
+        const result=s.tx(()=>confirmTranscript(s,person,input,p));
+        if(result.saved)revision++;
+        return send(result);
+      }
+      requireThat(draftEnabled,'当前环境未开启 AI 整理。',503);
+      limit('draft:'+me.id,40);
+      limit('draft-total',900,3600000);
+      const cancel=new AbortController();
+      res.on('close',()=>cancel.abort());
+      const result=await drafting.run(me.id,cancel.signal,()=>previewTranscript(s,actor(),input,modelConfig(),cancel.signal));
+      if(cancel.signal.aborted)return;
+      actor();
+      return send(result);
     }
     if(post&&(path==='/api/import/preview'||path==='/api/import/confirm')){
       requireThat(me.manager&&!demo,'真实会议纪要仅限独立工作区管理员导入');

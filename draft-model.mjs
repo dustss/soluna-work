@@ -59,12 +59,12 @@ chat 模式下首条是全公司统计，其余只是按问题筛选的任务或
 plain 是一般问答，没有公司数据和互联网，不能冒充已查证。web 是本轮网页搜索摘要，不含内部资料，优先官方来源，核对发布时间，有分歧时说明。找不到证据就直说。结论明确，建议可执行。知识草稿去掉私密称呼、个人沟通与未证实判断。`;
 
 const requests=new WorkQueue(10,20);
-function fetchJson(config,url,body,signal){
-  return requests.run(config?.user||Symbol(),signal,()=>sendJson(config,url,body,signal));
+function fetchJson(config,url,body,signal,timeoutMs=45000){
+  return requests.run(config?.user||Symbol(),signal,()=>sendJson(config,url,body,signal,timeoutMs));
 }
-async function sendJson(config,url,body,signal){
+async function sendJson(config,url,body,signal,timeoutMs){
   requireThat(config?.key&&!config.invalid,'未连接 DeepSeek，请检查本机密钥或切换手动填写。',503);
-  const timeout=AbortSignal.timeout(45000);
+  const timeout=AbortSignal.timeout(timeoutMs);
   try{
     const response=await fetch(url,{method:'POST',redirect:'error',
       headers:{'Content-Type':'application/json',Authorization:'Bearer '+config.key},
@@ -115,12 +115,18 @@ export async function webSearch(config,text,signal){
 
 export async function queryModel(config,input,signal){
   const system=input.context?.kind==='office'?input.context.instructions:input.context?.kind==='route'?routeInstructions:!input.context?instructions:['task','daily'].includes(input.context.kind)?taskInstructions:chatInstructions;
+  return queryStructuredModel(config,system,input,signal,{maxTokens:input.context?.kind==='route'?420:5200});
+}
+
+export async function queryStructuredModel(config,system,input,signal,{maxTokens,timeoutMs,lengthError}={}){
   const body={model:config?.model,messages:[{role:'system',content:system},{role:'user',content:JSON.stringify(input)}],
-    stream:false,thinking:{type:'disabled'},max_tokens:input.context?.kind==='route'?420:5200,user_id:config?.user,response_format:{type:'json_object'}};
+    stream:false,thinking:{type:'disabled'},max_tokens:maxTokens,user_id:config?.user,response_format:{type:'json_object'}};
   for(let attempt=0;attempt<2;attempt++){
-    const result=await fetchJson(config,endpoint,body,signal);
+    const result=await fetchJson(config,endpoint,body,signal,timeoutMs);
+    const choice=result.choices?.[0];
+    if(lengthError&&choice?.finish_reason==='length')throw new InputError(lengthError,422);
     try{
-      const message=result.choices?.[0]?.message?.content;
+      const message=choice?.message?.content;
       const parsed=JSON.parse(message.trim().replace(/^\x60\x60\x60(?:json)?\s*/i,'').replace(/\s*\x60\x60\x60$/,''));
       if(parsed&&typeof parsed==='object'&&!Array.isArray(parsed))return parsed;
     }catch{} // Retry malformed model output once. Search and mutations are never replayed.
