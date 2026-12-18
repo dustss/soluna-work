@@ -29,6 +29,39 @@ function fixture(t){
   return {s,user,view,go,task,spec,create,submit,out,accept};
 }
 
+test('员工可指派同事、拆分自己的任务并交接自建任务，仍不能代交或改派别人的任务',t=>{
+  const {s,go,task,spec,view,out,create}=fixture(t);
+  const data={...spec,owner:3,helpers:[3],reviewer:1};
+  const id=go(1,'create',data).task;
+  assert.deepEqual(task(id).helpers,[]);
+  assert.equal(task(id).creator,1);
+  assert.equal(task(id).owner,3);
+  assert.equal(task(id).mode,'publisher');
+  assert.ok(view(3).events.some(e=>e.task===id&&e.kind==='input'&&e.target===3&&e.actor===1));
+  assert.throws(()=>go(1,'output',{task:id,body:'代交',version:1}),/负责人/);
+  for(const member of [1,3])assert.throws(()=>go(member,'edit',{...data,task:id,version:1,owner:4}),{status:403});
+  go(3,'output',{task:id,body:'已交付',version:1});
+  assert.equal(task(id).status,'review');
+  go(1,'accept',{task:id,source:out(id).id});
+  assert.equal(task(id).status,'done');
+  const parent=create();
+  assert.throws(()=>go(3,'create',{...data,parent}),/只能拆分/);
+  const child=go(1,'create',{...data,parent}).task;
+  assert.equal(task(child).owner,3);
+  assert.throws(()=>go(1,'create',{...data,parent,mode:'self',grant:true,risk:'low',reviewer:3}),/自验/);
+  const plain={...data,owner:1,helpers:[],reviewer:null,mode:'none'};
+  const own=go(1,'create',plain).task;
+  go(1,'edit',{...plain,owner:3,task:own,version:1});
+  assert.equal(task(own).owner,3);
+  assert.throws(()=>go(1,'edit',{...plain,task:own,version:2}),{status:403});
+  const closed=go(1,'create',plain).task;
+  go(2,'visibility',{task:closed,visibility:{mode:'related'},version:1});
+  assert.throws(()=>go(1,'edit',{...plain,owner:3,task:closed,version:task(closed).version}),/受限任务/);
+  assert.equal(task(closed).owner,1);
+  s.run('UPDATE people SET active=0 WHERE id=3');
+  assert.throws(()=>go(1,'create',data),/有效成员/);
+});
+
 test('新建任务只需合并的交付要求、指定验收人和提交截止日期，改派后按新验收人确认',t=>{
   const {go,task,spec,submit,view,out}=fixture(t);
   const {title,brief,priority,owner,due}=spec;

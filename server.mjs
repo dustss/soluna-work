@@ -6,6 +6,7 @@ import {openStore,token} from './db.mjs';
 import {callbackHost,callbackPath,appCallbackPath,receive,receiveApplication} from './wecom/protocol.mjs';
 import {configuredSuite,site} from './wecom/suite.mjs';
 import {clearFlow} from './wecom/login.mjs';
+import stationEntry from './web/entries.js';
 import {directInUse,directPhase} from './wecom/direct.mjs';
 import {clearLink} from './wecom/link.mjs';
 import {act,state,InputError,requireThat} from './work.mjs';
@@ -89,7 +90,7 @@ const staff=staffImports(s,!!wx?.links);
 setInterval(staff.purge,60000).unref();
 const hasWecomSessions=!!s.get("SELECT 1 FROM sqlite_master WHERE type='table' AND name='wx_session'");
 const types={'/directory.js':'text/javascript','/staff.js':'text/javascript','/staff.css':'text/css','/':'text/html','/station.js':'text/javascript','/minutes.js':'text/javascript','/forms.js':'text/javascript',
-  '/deadlines.js':'text/javascript','/task-table.js':'text/javascript','/task-table.css':'text/css',
+  '/entries.js':'text/javascript','/deadlines.js':'text/javascript','/task-table.js':'text/javascript','/task-table.css':'text/css',
   '/gantt.js':'text/javascript','/gantt.css':'text/css',
   '/workflows.js':'text/javascript','/flow-canvas.js':'text/javascript','/workflows.css':'text/css',
   '/conversation.js':'text/javascript','/office.js':'text/javascript','/draft.js':'text/javascript','/draft.css':'text/css',
@@ -203,7 +204,7 @@ const server=createServer(async(req,res)=>{
         try{
           limit('wecom:'+ip,80);
           if(path==='/auth/wecom'){
-            const flow=wx.begin(req.headers['user-agent']);
+            const flow=wx.begin(req.headers['user-agent'],stationEntry(url.searchParams));
             if(wx.links)wx.links.discard(req.headers.cookie||'');
             res.setHeader('Set-Cookie',wx.links?[flow.cookie,clearLink]:flow.cookie);location=flow.url;
           }else{
@@ -212,6 +213,7 @@ const server=createServer(async(req,res)=>{
               res.setHeader('Set-Cookie',clearFlow);location='/#employees';revision++;
             }else if(result?.id){
               res.setHeader('Set-Cookie',[clearFlow,startSession(result.id,result.member)]);
+              if(result.entry)location='/?entry='+encodeURIComponent(result.entry);
               if(direct)revision++;
             }
             else if(result?.linkCookie)res.setHeader('Set-Cookie',[clearFlow,result.linkCookie]);

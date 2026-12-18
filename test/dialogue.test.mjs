@@ -131,7 +131,7 @@ test('草稿不推定主管验收，明确要求验收时必须选人，取消�
   assert.equal(cancelled.items[0].reviewer,null);
   assert.equal(cancelled.items[0].needsReview,false);
 });
-test('缺时限、重名、未授权的自验和他人指派均需人工核对',async t=>{
+test('缺时限、重名、原话中不存在的人名与未授权自验均需人工核对',async t=>{
   const {s,person,ask,model}=fixture(t);
   s.run("UPDATE people SET nickname='小张' WHERE id IN(3,5)");
   const p=draftInput({text:'小张负责，我验收，昨天交付。'});
@@ -143,10 +143,30 @@ test('缺时限、重名、未授权的自验和他人指派均需人工核对',
   assert(!v.items[0].owner);
   const u=await ask(1,{text:meetings.at(-1).text},{tasks:[{...model,owner:'许言',reviewer:'陈川'}]});
   assert(!u.items[0].owner);assert(u.items[0].warnings.length);
+  assert.ok(u.questions.some(q=>q.field==='owner'));
+  const ambiguous=await ask(1,{text:'给小张新建一项任务，明天交清单。'},{tasks:[{...model,owner:'',reviewer:'',helpers:[]}]});
+  assert.equal(ambiguous.items[0].owner,null);
+  assert.ok(ambiguous.questions.some(q=>q.field==='owner'));
   const own=await ask(1,{text:'我负责，我验收'},{tasks:[{...model,owner:'我',reviewer:'我'}]});
   assert(!own.items[0].reviewer);
   assert.throws(()=>draftInput({text:'  '}));
   assert.throws(()=>draftInput({text:'ok',answers:[1,2,3]}));
+});
+test('员工在工作对话派给其他成员，原话匹配到本人时保留自建，发布前仍须确认',async t=>{
+  const {s,write,ask,model}=fixture(t);
+  const row={...model,owner:'许言',reviewer:'陈川',helpers:[]};
+  const r=await ask(1,{text:meetings.find(m=>m.row===114).text},{tasks:[row]});
+  assert.equal(r.items[0].owner,4);
+  assert.equal(r.items[0].reviewer,2);
+  assert.deepEqual(r.items[0].warnings,[]);
+  assert.equal(s.get('SELECT count(*) n FROM tasks').n,1);
+  const payload={action:'publishDrafts',asUser:1,request:r.dialogue.request,items:r.items};
+  assert.throws(()=>write(1,payload,r));
+  const result=write(1,{...payload,confirmed:true},r);
+  assert.equal(s.get('SELECT owner FROM tasks WHERE id=?',result.task).owner,4);
+  assert.equal(s.get('SELECT creator FROM tasks WHERE id=?',result.task).creator,1);
+  const mine=await ask(1,{text:'明天整理清单'},{tasks:[{...row,owner:'',reviewer:''}]});
+  assert.equal(mine.items[0].owner,1);
 });
 test('只有明确的单项普通进展自动写，否定、疑问、累计用时、幻觉数字和越权均不自动写',async t=>{
   const {ask,prompt,s,item,raw,task}=fixture(t);

@@ -141,12 +141,13 @@ function compose(t=null,parent=null,goal=null,wide=false){
     ${input('任务目标','brief',t?.brief,'text',true,'解决什么问题，结果交给谁使用？')}
     ${terms}
     ${wide?'</div><div class="taskFields">':''}
-    <div class="pair">${sel('负责人','owner',peopleOptions(owner,me.manager?S.people:[me]))}
+    <div class="pair">${sel('负责人','owner',peopleOptions(fixedPeople?me.id:owner,fixedPeople?[me]:S.people))}
     ${t?'<label>提交截止日期<span class="fixedDue">'+dueLabel(t.due)+'</span></label>':input('提交截止日期','due',due,'date')}</div>
+    ${!me.manager&&!fixedPeople?'<small class="ownerNote" aria-live="polite"></small>':''}
     <div class="pair">${sel('优先级','priority',priorityOptions(t?.priority))}
     ${sel('任务影响','risk',[['normal','常规'],['low','低风险'],['high','高风险']].map(([id,n])=>option(id,n,t?.risk)).join(''))}</div>
     ${reviewChoice(t,'',allowSelf)}
-    ${fixedPeople?'<small>此任务已限制可见范围，调整协作人或验收人请联系管理员。</small>':''}
+    ${fixedPeople?'<small>此任务已限制可见范围，调整负责人、协作人或验收人请联系管理员。</small>':''}
     ${t&&t.creator!==me.id&&t.mode!=='unconfirmed'?'<small>验收要求由发布人调整。</small>':''}
     ${allowSelf?`<div id="grantBox">${tick('grant','我已确认影响范围，并授权该负责人按以上清单逐项自验')}</div>`:''}
     ${choices('fileRequired',[[1,'完成时必须提交附件']],t?.fileRequired?[1]:[])}
@@ -166,6 +167,8 @@ function compose(t=null,parent=null,goal=null,wide=false){
   const locked=t&&t.creator!==me.id&&t.mode!=='unconfirmed';
   const fixedReviewer=fixedPeople||locked&&(!me.manager||t.mode==='self');
   if(fixedPeople){
+    el.owner.disabled=true;
+    f.meta.owner=me.id;
     for(const box of f.querySelectorAll('[name=helpers]'))box.disabled=true;
     f.meta.helpers=t.helpers;
   }
@@ -176,6 +179,14 @@ function compose(t=null,parent=null,goal=null,wide=false){
   }
   function sync(e){
     const own=+el.owner.value;
+    const note=f.querySelector('.ownerNote');
+    if(note)note.textContent=(t?'':'任务默认全员可见。')+(own!==me.id?
+      (t?'交接后你将不能再编辑这项任务。':'')+'由'+preferred(personOf(own))+'提交成果，可在「全部任务 → 我派出的」跟进。':'');
+    if(note)note.hidden=!note.textContent;
+    if(!fixedPeople)for(const box of f.querySelectorAll('[name=helpers]')){
+      box.disabled=+box.value===own;
+      if(box.disabled)box.checked=false;
+    }
     const enabled=syncReview(f.querySelector('.reviewChoice'),own,fixedReviewer,!!locked&&t.mode!=='none');
     const self=enabled&&el.reviewer.value==='self';
     if(!fixedReviewer){

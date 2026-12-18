@@ -302,6 +302,10 @@ dialog .inside h1{overflow-wrap:anywhere}
 }
 
 /* Task details and shared progress / result editor */
+.taskSharing{display:flex;align-items:start;gap:10px}
+.taskSharing h1{flex:1;min-width:0;overflow-wrap:anywhere}
+.taskSharing .btn{padding-inline:0;flex:none}
+@media(max-width:880px){.taskSharing .btn{min-height:44px}}
 .taskDetail .facts{grid-template-columns:repeat(3,minmax(0,1fr));padding:11px 13px;margin:12px 0}
 .taskDetail .facts b{margin-top:2px}
 .taskBrief{display:grid;gap:10px 15px;grid-template-columns:auto minmax(0,1fr);margin:20px 0 14px;font-size:13px;line-height:1.75}

@@ -27,11 +27,11 @@ export function createLogin(s,{scope,mode,corpId,site,grant,identify,members,che
   const person=(member,g)=>identity?.direct?identity.lookup(member,g):links?links.lookup(member,g):mapping.get(member);
   const available=()=>(only||checking)&&!!grant()?.agent;
   const ready=()=>only&&available()&&(!identity||identity.ready(grant()));
-  function start(ua,account,proof){
+  function start(ua,account,proof,entry){
     for(const [key,item] of flows)if(item.expires<=Date.now())flows.delete(key);
     if(!(account?checking&&eligible(account):ready())||flows.size>=2000)throw Error('Login unavailable');
     const state=token(),browser=token(),initial=grant();
-    flows.set(state,{browser,expires:Date.now()+300000,initial,account,proof});
+    flows.set(state,{browser,expires:Date.now()+300000,initial,account,proof,entry});
     const inside=/wxwork/i.test(ua||'');
     const url=new URL(inside?'https://open.weixin.qq.com/connect/oauth2/authorize':'https://login.work.weixin.qq.com/wwlogin/sso/login');
     url.search=new URLSearchParams({
@@ -66,9 +66,12 @@ export function createLogin(s,{scope,mode,corpId,site,grant,identify,members,che
     if(!links&&s.get('SELECT 1 FROM temporary_passwords WHERE person=?',id))return;
     return {id,member};
   }
-  const begin=ua=>start(ua);
+  const begin=(ua,entry)=>start(ua,undefined,undefined,entry);
   async function finish(url,cookies){
-    if(only)return resolve(url,consume(url,cookies));
+    if(!only)return;
+    const flow=consume(url,cookies);
+    const result=await resolve(url,flow);
+    return result?.id&&flow.entry?{...result,entry:flow.entry}:result;
   }
 
   // A check can only attest to the person already signed in by password.

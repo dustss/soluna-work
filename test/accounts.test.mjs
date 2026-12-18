@@ -154,7 +154,10 @@ test('真实 HTTP 流程，未通过、临时密码、旧会话均不能读取�
     await api('action',{action:'profile',nickname:'阿明'},admin);
     await api('action',{action:'profile',nickname:'超'.repeat(25)},admin,400);
     const details={action:'create',title:'本人任务',owner:1,reviewer:2,deliverable:'交付文档',helpers:[],priority:2,due:'2099-01-01T12:00',brief:'模拟输入',criteria:'文档'};
-    await api('action',details,user,403);
+    const delegated=await api('action',{...details,reviewer:null},user);
+    assert.equal((await api('state',null,admin)).tasks.find(t=>t.id===delegated.task).creator,2);
+    await api('action',{action:'output',task:delegated.task,version:1,body:'代交'},user,403);
+    await api('action',{action:'output',task:delegated.task,version:1,body:'完成'},admin);
     await api('action',{...details,reviewer:1},admin,400);
     const created=await api('action',details,admin);
     await api('action',{action:'output',task:created.task,version:1,body:'收到',minutes:22},admin);

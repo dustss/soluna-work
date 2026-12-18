@@ -149,7 +149,7 @@ function newTask(parent=null,goal=null,saved=null,prefill=''){
       dialog.removeEventListener('close',abort);stop.remove();go.innerHTML=original;f.removeAttribute('aria-busy');enabled.forEach(el=>el.disabled=false);
     }
   }
-  const ownerOptions=id=>option('','请选择',id)+peopleOptions(id,me.manager?S.people:[me]);
+  const ownerOptions=id=>option('','请选择',id)+peopleOptions(id);
   function buildCard(d,i){
     const more=sel('优先级','priority', ['紧急','常规','较低'].map((n,j)=>option(j+1,n,d.priority)).join(''))+
       sel('影响范围','risk',[['normal','常规'],['high','高风险'],['low','低风险']].map(([v,n])=>option(v,n,d.risk)).join(''))+

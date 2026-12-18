@@ -54,20 +54,17 @@ export function normalizeDraft(data,request,me,people){
     const reviewName=skipReview?'':keep(t.reviewer,60);
     const needsReview=!!reviewName||!skipReview&&t.needsReview===true;
     if(!ownerName&&tasks.length===1){
-      const explicit=[...source.matchAll(/(?:^|[，。；、\n\s])(?:请|请你|麻烦|帮我)?(?:给|为)\s*([^，。；\n\s]{2,16}?)\s*(?:新建|建|创建|新增|安排|分派)(?:一[项个条])?(?:任务|工作)/gu)];
+      const explicit=[...source.matchAll(/(?:^|[，。；、：:\s])(?:请|请你|麻烦|帮我)?(?:给|为)\s*([^，。；：:\s]{2,16}?)\s*(?:新建|建|创建|新增|安排|分派)(?:一[项个条])?(?:任务|工作)/gu)];
       const named=explicit.at(-1)?.[1];
-      if(named&&resolveName(named)&&!/(?:换人|取消|改派|改由|负责人改|移交|不再)/.test(source))ownerName=named;
+      if(named&&!/(?:换人|取消|改派|改由|负责人改|移交|不再)/.test(source))ownerName=named;
     }
     let owner=resolveName(ownerName),reviewer=resolveName(reviewName);
     if(me.manager&&owner===me.id&&['我','本人','我自己'].includes(ownerName)&&
       !/(?:我|本人)(?:自己|来|负责|要|会|先|处理|整理|把|明天|今天|后天|下周|做|跟进|完成|需要)|(?:交给|派给|指派给|安排给|负责人[是为]?|由)(?:我|本人)(?!来?验收)/.test(source))owner=null;
     if(!owner&&ownerName)warnings.push('未能唯一匹配负责人“'+ownerName+'”，请核对。');
-    if(!me.manager){
-      if(owner&&owner!==me.id){
-        owner=null;
-        warnings.push('普通成员只能为自己建任务。原文指定了“'+ownerName+'”，如需派给对方请联系主管。');
-      }else if(!ownerName)owner=me.id;
-    }
+    // Only unaddressed personal drafts default to the author. An unmatched
+    // or ambiguous name must stay unassigned until the author resolves it.
+    if(!me.manager&&!ownerName)owner=me.id;
     if(reviewName&&!reviewer)warnings.push('未能唯一匹配验收人“'+reviewName+'”，请核对。');
     if(reviewer&&reviewer===owner){
       reviewer=null;
@@ -109,7 +106,7 @@ export function normalizeDraft(data,request,me,people){
       for(const [i,t] of items.entries()){
         const suggestion=suggested.find(q=>q?.field===field&&q.task===i+1);
         if(t[field]&&!(suggestion&&['brief','deliverable','criteria'].includes(field)))continue;
-        if(field==='owner'&&!me.manager||field==='reviewer'&&!t.needsReview)continue;
+        if(field==='reviewer'&&!t.needsReview)continue;
         const prompt=field==='due'?'':clean(suggestion?.text);
         const question=prompt&&prompt.length<=160&&!/密码|口令|密钥|API.?Key|验证码|https?:/i.test(prompt)?prompt:prompts[field];
         if(t[field]&&request.answers.some(a=>a.question===question&&a.answer))continue;

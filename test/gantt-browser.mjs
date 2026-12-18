@@ -131,6 +131,7 @@ test('全员进行中任务甘特图使用创建和提交截止时间，且仅�
   assert.equal(await loc(link+',.gantt').count(),0);
   await click('header [data-a=demoRoles]');
   await click('dialog [data-id=chen]');
+  await loc('aside .profile').filter({hasText:'陈川'}).waitFor();
   await click('nav [data-id=tasks]');
   await click(link);
   await page.route('**/api/state**',async route=>{

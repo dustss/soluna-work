@@ -89,7 +89,6 @@ export function publish(s,me,p,who,attach,{workflowDue}={}){
     requireThat(admin||parent.owner===uid,'只能拆分你负责的任务');
   }
   const owner=who(p.owner).id;
-  requireThat(admin||owner===uid,'员工可以给自己追加任务，指派他人请联系主管');
   const helpers=ids(p.helpers??[]).map(i=>who(i).id).filter(i=>i!==owner);
   // Omitted fields on an edit preserve the existing agreement. Clearing the
   // reviewer explicitly is a change of agreement and uses the same permissions.
@@ -138,7 +137,7 @@ export function publish(s,me,p,who,attach,{workflowDue}={}){
     return {task:out.id};
   }
   if(!admin&&restricted.has(t.id)){
-    requireThat(t.reviewer===reviewer&&helpers.length===t.helpers.length&&helpers.every(id=>t.helpers.includes(id)),
+    requireThat(t.owner===owner&&t.reviewer===reviewer&&helpers.length===t.helpers.length&&helpers.every(id=>t.helpers.includes(id)),
       '受限任务请由管理员调整参与人员');
   }
   // A manager may assign a reviewer without removing another publisher's review requirement.

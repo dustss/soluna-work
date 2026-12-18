@@ -47,18 +47,37 @@ async function request(path,body,signal){
   if(res.status===401){login(obj.demo,obj.accepting,'',{direct:obj.direct,wecom:obj.wecom,wecomOnly:obj.wecomOnly,wecomPair:obj.wecomPair,adminLogin:obj.adminLogin});return null}
   if(!res.ok)throw Object.assign(Error(obj.error||'请求未完成'),{status:res.status});return obj;
 }
+const entryViews={
+  mine:['mine','all'],doing:['assigned','doing'],due:['assigned','due'],
+  sent:['sent','all'],review:['mine','reviewMe']
+};
+const currentEntry=()=>location.pathname==='/'?stationEntry(new URLSearchParams(location.search)):'';
+function wecomStart(){
+  const entry=currentEntry();
+  return '/auth/wecom'+(entry?'?entry='+encodeURIComponent(entry):'');
+}
 async function refresh(quiet=false,followLink=false){
   const n=++seq;
   const route=!S||followLink;
-  const hash=location.hash.slice(1);
+  const entry=route?currentEntry():'';
+  const hash=entry?(entryViews[entry]?'tasks':'home'):location.hash.slice(1);
   const target=route?hash:page;
   const flows=target==='workflows';
-  const all=historyAll||['tasks','goals','outputs','knowledge'].includes(target)||flows;
+  const all=historyAll||['tasks','goals','outputs','knowledge'].includes(target)||flows||entry.startsWith('task-');
   const r=await request('state?history='+(all?'all':'recent')+(flows?'&workflows=1':'')+'&v='+(quiet&&S?encodeURIComponent(S.ver):''));
   if(!r||r.same||seq!==n||quiet&&(dialog.open||saving||workflowPage.busy()))return;
   const manager=!!r.people.find(p=>p.id===r.me)?.manager;
   if(route){
     resetTaskFilters();
+    if(entry){
+      // Consume a shortcut only after authentication. Later refreshes,
+      // logout and account switches must not reopen a form or task.
+      history.replaceState(null,'',location.pathname);
+      if(entryViews[entry]){
+        const [range,status]=entryViews[entry];
+        resetTaskFilters(range);tab=status;
+      }
+    }
     page=['tasks','goals','team','outputs'].includes(hash)?hash:'home';
     if(hash==='employees')page='team';
     if(hash==='knowledge'&&r.draftEnabled){page='outputs';tab='knowledge'}
@@ -78,6 +97,16 @@ async function refresh(quiet=false,followLink=false){
   const recent=quiet&&S?.me===r.me?r.events.filter(e=>e.id>previousId&&e.actor!==r.me&&e.target===r.me&&
     (['accept','recognize','thanks','adopt'].includes(e.kind)||['output','reviewHandoff'].includes(e.kind)&&r.tasks.some(t=>t.id===e.task&&t.status==='review'&&t.reviewer===r.me))):[];
   S=r;stateReceivedAt=Date.now();me=personOf(r.me);if(S.accepting!==undefined)canApply=S.accepting;render();
+  if(entry==='new')compose();
+  if(entry==='talk'){
+    if(S.draftEnabled)talkHub();
+    else notify('当前未启用工作对话，可直接打开任务记录进展。');
+  }
+  if(entry.startsWith('task-')){
+    const id=Number(entry.slice(5));
+    if(task(id))detail(id);
+    else notify('任务不可用或你没有查看权限。');
+  }
   if(typeof S.wecomMatched==='boolean'){
     pop('企微身份核对',S.wecomMatched?'企微身份与当前账号匹配。你仍在使用账号密码登录。':
       '未能确认企微身份与当前账号匹配，请核对应用可见范围和员工绑定。登录方式未变。');
@@ -265,7 +294,7 @@ async function act(a,id){
       f.returnToList=!cur;
       return;
     }
-    case 'wecomLogin':return location.assign('/auth/wecom');
+    case 'wecomLogin':return location.assign(wecomStart());
     case 'wecomCheck':{
       if(!S?.canCheckWecom)return;
       const flow=await request('wecom/check',{});
@@ -307,6 +336,7 @@ async function act(a,id){
       if(!task(id)&&S.more){historyAll=true;await refresh()}
       return detail(+id);
     case 'plan':return planForm(+id);
+    case 'copyTaskLink':return copyTaskLink(+id);
     case 'pickDay':{
       const el=dialog.querySelector('[name=day]');el.value=id;el.oninput();return;
     }
@@ -460,5 +490,5 @@ refresh().then(()=>{
   }
   if(!loginMethods.wecom||!/wxwork/i.test(navigator.userAgent))return;
   try{if(Number(sessionStorage.getItem(wecomPause))>Date.now())return}catch{return}
-  if(pauseAutoLogin())location.replace('/auth/wecom');
+  if(pauseAutoLogin())location.replace(wecomStart());
 }).catch(()=>{app.innerHTML='<main class="signin"><div class="signBox">服务暂时不可用，请稍后刷新。<a class="btn outline" href="">刷新</a></div></main>'});

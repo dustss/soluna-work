@@ -468,6 +468,22 @@ test('Production-style startup and HTTP policy block legacy, ordinary, password 
 
 import {createRequire} from 'node:module';
 import {localResponse} from './wecom-browser.mjs';
+test('直达入口只保留登录前选定的站内视图，回调参数不能决定去向',async t=>{
+  const {s}=await armed(t),{http}=await serve(t,s);
+  for(const [search,expected] of [
+    ['entry=task-912','/?entry=task-912'],['entry=new&redirect=https://invalid.test','/?entry=new'],
+    ['entry=review','/?entry=review'],['entry=task-0','/'],['entry=task-9999999999999999','/'],
+    ['entry=new&entry=sent','/'],['entry=//invalid.test','/'],['entry=__proto__','/'],['entry=delete','/']
+  ]){
+    const start=await http('/auth/wecom?'+search,null,'',true);
+    const url=new URL(start.url);
+    assert.equal(url.searchParams.get('redirect_uri'),site+'/auth/callback');
+    const back='/auth/callback?state='+url.searchParams.get('state')+'&code=new&entry=sent';
+    const cookie=start.cookies[0].split(';')[0];
+    assert.equal((await http(back,null,cookie)).url,expected);
+    assert.equal((await http(back,null,cookie)).url,'/?wecom=failed');
+  }
+});
 if(process.env.STATION_TEST_PLAYWRIGHT)test('Offline Chrome: PC owner sync and mobile imported employee use one identity each',async t=>{
   const {s}=await armed(t),{port}=await serve(t,s);
   const {chromium}=createRequire(import.meta.url)(process.env.STATION_TEST_PLAYWRIGHT);
@@ -490,14 +506,25 @@ if(process.env.STATION_TEST_PLAYWRIGHT)test('Offline Chrome: PC owner sync and m
         back.searchParams.set('code',mobile?'new':'owner');
         return route.fulfill({contentType:'text/html',body:'<script>location.replace('+JSON.stringify(back.href)+')</script>'});
       });
-      await page.goto(site,{waitUntil:'commit'});
+      await page.goto(site+'/?entry='+(mobile?'new':'sent'),{waitUntil:'commit'});
       if(!mobile)await page.locator('[data-a=wecomLogin]').click();
       await page.locator('[data-a=profile]:visible').first().waitFor();
       assert.equal(await page.locator('#wecomPair,input[type=password],[data-a=member]').count(),0);
       if(mobile){
+        await page.locator('form[data-action=create]').waitFor();
+        assert.equal(await page.locator('dialog [name=owner]').inputValue(),'4');
+        assert.equal(await page.locator('dialog [name=owner] option').count(),2);
+        assert.equal(await page.locator('dialog [name=audienceMode]').count(),0);
+        await page.locator('dialog [name=owner]').selectOption('1');
+        await page.locator('dialog .ownerNote').filter({hasText:'我派出的'}).waitFor();
+        await page.keyboard.press('Escape');
+        await page.reload();
+        await page.locator('.personal').waitFor();
+        assert.equal(await page.locator('dialog[open]').count(),0);
         assert.equal(await page.locator('[data-a=nav][data-id=accounts]').count(),0);
         assert.equal(s.get('SELECT signed FROM wx_directory WHERE person=4').signed,1);
       }else{
+        assert.equal(await page.locator('#taskScope').inputValue(),'sent');
         assert.equal(await page.locator('[data-a=nav][data-id=accounts]').count(),0);
         await page.locator('[data-a=nav][data-id=team]').click();
         await page.locator('[data-a=syncDirectory]').click();
@@ -610,6 +637,25 @@ async function taskRoster(t){
   const other=create(lin,'制作产品图册');
   return {...f,nina,xu,lin,mine,peer,shared,other};
 }
+test('企微直登普通成员可以跨端指派另一名在职同事，不能指派已禁用或未激活成员',async t=>{
+  const {s,opts,nina,xu}=await taskRoster(t);
+  const {login,http}=await serve(t,s,opts);
+  const staff=await login('new',true),peer=await login('same');
+  assert(staff&&peer);
+  const task={action:'create',owner:xu,reviewer:nina,title:'安排同事核对样品',brief:'确认样品数量',
+    requirements:'提交数量清单',priority:2,due:today(2)};
+  const result=await http('/api/action',task,staff);
+  assert.equal(result.code,200);
+  const read=(await http('/api/state?history=all',null,peer)).data;
+  const row=read.tasks.find(t=>t.title===task.title);
+  assert.deepEqual([row.creator,row.owner,row.reviewer,row.mode],[nina,xu,nina,'publisher']);
+  for(const name of ['吴洋','李苏']){
+    const id=s.get('SELECT id FROM people WHERE name=?',name).id;
+    const blocked=await http('/api/action',{...task,owner:id},staff);
+    assert([400,403,404].includes(blocked.code),String(blocked.code));
+  }
+  assert.equal(s.get('SELECT COUNT(*) n FROM tasks WHERE title=?',task.title).n,1);
+});
 test('企微主部门、兼任部门和下级部门去重，转部门后重新核对授权，附件还有独立权限',async t=>{
   const {s,sync,opts,nina,xu,lin,other,person}=await taskRoster(t);
   const {login,http}=await serve(t,s,opts);
@@ -654,7 +700,8 @@ if(process.env.STATION_TEST_PLAYWRIGHT)test('统一面板按登录人默认选�
   const {port,login}=await serve(t,s,opts);
   const {chromium}=createRequire(import.meta.url)(process.env.STATION_TEST_PLAYWRIGHT);
   const browser=await chromium.launch({headless:true,executablePath:process.env.STATION_TEST_BROWSER});
-  t.after(()=>browser.close());
+  // Stop polling and finish intercepted requests before the loopback server's cleanup hook runs.
+  try{
   const errors=[];
   async function open(uid,width){
     const ctx=await browser.newContext({offline:true,serviceWorkers:'block',viewport:{width,height:844}});
@@ -711,6 +758,11 @@ if(process.env.STATION_TEST_PLAYWRIGHT)test('统一面板按登录人默认选�
   await admin.locator('[data-a=visibility]').waitFor();
   await screen(admin,'visibility-entry');
   await show('related');await save();
+  await staff.goto(site+'/?entry=task-'+other);
+  await staff.locator('#toast').filter({hasText:'没有查看权限'}).waitFor();
+  assert.equal(await staff.locator('dialog[open]').count(),0);
+  assert(!await staff.getByText('制作产品图册').count());
+  await staff.goto(site+'/#tasks');
   await staff.reload();await scope(staff).selectOption('company');
   assert.deepEqual(await ids(staff),[1,mine,peer,shared]);
   await staff.setViewportSize({width:1366,height:800});
@@ -737,6 +789,10 @@ if(process.env.STATION_TEST_PLAYWRIGHT)test('统一面板按登录人默认选�
     await admin.setViewportSize({width,height:844});await screen(admin,'scope-width-'+width);
   }
   assert.deepEqual(errors,[]);
+  }finally{
+    await Promise.all(browser.contexts().map(ctx=>ctx.unrouteAll({behavior:'wait'})));
+    await browser.close();
+  }
 });
 test('全员同步保留主部门、原顺序和负责人，分开名册、权限和本人联系方式',async t=>{
   const {opts,s,w,view,sync,person}=await fullRoster(t);

@@ -19,7 +19,9 @@ function run(t){
 }
 test('派单、协作、延期说明和验收回执，重复验收无效',t=>{
   const {s,go,user,id,sample}=run(t);
-  assert.throws(()=>go(3,'create',sample));
+  const delegated=go(3,'create',sample).task;
+  assert.equal(s.get('SELECT owner FROM tasks WHERE id=? AND creator=3',delegated).owner,1);
+  assert.throws(()=>go(3,'edit',{...sample,task:id,version:1,owner:3}),{status:403});
   const body='物料未到，预计延期 1 天';
   assert.throws(()=>go(1,'extension',{task:id,body,proposed:today(2)}),/更新进展/);
   go(1,'progress',{task:id,body});

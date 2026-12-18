@@ -1,0 +1,10 @@
+// Links select a view only. Both ends of the login flow accept the same
+// named destinations, never an arbitrary return URL or a write operation.
+const stationEntry=params=>{
+  const values=params.getAll('entry');
+  if(values.length!==1)return '';
+  const key=values[0];
+  if(['today','new','talk','mine','doing','due','sent','review'].includes(key))return key;
+  return /^task-[1-9]\d{0,15}$/.test(key)&&Number.isSafeInteger(Number(key.slice(5)))?key:'';
+};
+if(typeof module!=='undefined')module.exports=stationEntry;

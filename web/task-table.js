@@ -38,15 +38,17 @@ function taskSearchBox(){
 function taskScope(){
   const groups=S.taskDepartments||[],initial=me.manager?'company':'mine';
   const group=groups.find(d=>d.key===taskRange);
-  if(!group&&!['company','mine','assigned'].includes(taskRange))taskRange=initial;
+  const personal=['mine','assigned','sent'];
+  if(!group&&taskRange!=='company'&&!personal.includes(taskRange))taskRange=initial;
   const ids=group&&new Set(group.members);
-  const byPerson=me.manager&&!['mine','assigned'].includes(taskRange);
+  const byPerson=me.manager&&!personal.includes(taskRange);
   const roster=S.direct?new Set(S.directory.map(r=>r.id)):null;
   const members=byPerson?S.people.filter(p=>(roster?roster.has(p.id):p.active)&&(!ids||ids.has(p.id))):[];
   if(!members.some(p=>p.id===person))person=0;
   const involved=(t,id)=>t.owner===id||t.helpers.includes(id)||t.creator===id||reviewerOf(t)===id;
   const includes=t=>{
     if(taskRange==='assigned')return mine(t);
+    if(taskRange==='sent')return t.creator===me.id&&t.owner!==me.id;
     if(taskRange==='mine')return involved(t,me.id);
     if(ids&&!ids.has(t.owner)&&!t.helpers.some(id=>ids.has(id)))return false;
     return !person||involved(t,person);
@@ -55,7 +57,7 @@ function taskScope(){
     items.map(d=>option(d.key,d.name,taskRange)).join('')+'</optgroup>':'';
   const controls=`<div class="taskFilters">
     <select id="taskScope" aria-label="任务范围">${option('company','全公司',taskRange)+option('mine','我的任务',taskRange)}
-      ${taskRange==='assigned'?option('assigned','我负责或协作',taskRange):''}
+      ${option('assigned','我负责或协作',taskRange)}${option('sent','我派出的',taskRange)}
       ${departmentOptions(groups.filter(d=>d.mine),'所属部门')}${departmentOptions(groups.filter(d=>!d.mine),'其他部门')}</select>
     ${byPerson?`<select id="person" aria-label="选择员工">${option(0,'全部员工',person)}${members.map(p=>
       option(p.id,fullName(p)+(p.id===me.id?'（我）':'')+(S.direct?' · #'+p.id:' · '+p.team),person)).join('')}</select>`:''}

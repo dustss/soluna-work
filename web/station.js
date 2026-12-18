@@ -204,6 +204,23 @@ function journalRow(e,latest=false){
     ${snapshot?`<details class="snapshot"><summary>当次交付依据</summary><p>${snapshot.mode==='none'?'无需验收':'提交时的验收人 '+nameOf(snapshot.reviewer)} · ${deadlines.passed(snapshot.due,e.at)?'逾期提交':'按时提交'}<br>${esc(snapshot.deliverable)}${criteria===snapshot.deliverable?'':'<br>'+esc(criteria)}</p>
     ${snapshot.sources.map(id=>eventOf(id)?btn('查看输入 #'+id,'task',eventOf(id).task,'tiny'):'<small>输入 #'+esc(id)+' 暂不可用</small>').join('')}</details>`:''}</div></div>`;
 }
+async function copyTaskLink(id){
+  if(!dialog.open||cur!==id||!task(id))return;
+  const link=location.origin+'/?entry=task-'+id;
+  try{
+    await navigator.clipboard.writeText(link);
+    notify('已复制任务链接，查看权限不变');
+  }catch{
+    // Embedded browsers may not expose Clipboard. Keep any draft intact.
+    if(!dialog.open||cur!==id)return;
+    const field=dialog.querySelector('.taskShare');
+    if(!field)return;
+    field.hidden=false;
+    const input=field.querySelector('input');
+    input.value=link;input.focus();input.select();
+    field.scrollIntoView({block:'center'});
+  }
+}
 function detail(id){
   const t=task(id);if(!t)return notify(S.more?'请先加载更早的记录':'任务不存在或已废弃');
   cur=t.id;
@@ -220,7 +237,8 @@ function detail(id){
   const history=events.filter(e=>e!==out&&e!==inputEvent);
   show(`<div class="dialogtop">${status(t)}<small>任务 #${id}${t.priority===1?' · 紧急':''}</small><div class="grow"></div>${editable?ico('编辑任务','edit','Pencil',id):''}${ico('关闭','close','X')}</div>
     <div class="inside taskDetail">
-    <h1>${esc(t.title)}</h1>
+    <div class="taskSharing"><h1>${esc(t.title)}</h1>${btn('复制链接','copyTaskLink',t.id,'ghost','Link')}</div>
+    <label class="taskShare" hidden>请手动复制链接，查看权限不变<input readonly></label>
     ${visibilityButton(t)}
     <div class="facts"><div>负责人<b>${nameOf(t.owner)}</b></div><div>${t.mode==='self'?'清单自验':'验收人'}<b>${t.mode==='none'?'无需验收':t.mode==='unconfirmed'?'待指定':nameOf(t.reviewer)}</b></div><div>提交截止<b class="${late(t)?'urgent':''}">${dueLabel(t.due)}</b></div></div>
     ${t.due!==t.originalDue?'<p>原定截止 '+deadlines.day(t.originalDue)+'</p>':''}

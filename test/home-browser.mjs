@@ -128,6 +128,13 @@ test('我的驿站从唯一入口建任务，更新进展，保留输入并隔�
     await click('#reviewTasks');
     assert(await loc('dialog [name=needsReview]').isChecked());
     assert.equal(await loc('dialog [name=reviewer]').inputValue(),'2');
+    const draftOwner=loc('dialog [name=owner]');
+    assert.equal(await draftOwner.inputValue(),'1');
+    await draftOwner.selectOption('3');
+    assert.match(await loc('dialog .cardDigest').innerText(),/周宁负责/);
+    assert(await loc('dialog [name=helpers][value="3"]').isDisabled());
+    assert(await loc('dialog [name=reviewer] option[value="3"]').evaluate(opt=>opt.disabled));
+    await draftOwner.selectOption('1');
     await loc('dialog [name=needsReview]').uncheck();
     assert(await loc('dialog [name=reviewer]').isHidden());
     assert.match(await loc('dialog .cardDigest').innerText(),/无需验收/);
