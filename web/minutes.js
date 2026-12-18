@@ -25,6 +25,7 @@ function minuteUploadButton(){
 }
 function minutesPage(){
   const list=meetingItems(),n=list.filter(m=>m.title).length;
+  meetingPicks=new Set(list.filter(m=>meetingPicks.has(m.id)&&eligible(m)).map(m=>m.id));
   const filters={all:'全部记录',active:'待派发',published:'已转任务','已完成':'历史完成',review:'需核对',untitled:'无标题'};
   const teams=[...new Set(list.map(m=>m.team).filter(Boolean))];
   return title('会议事项',`仅管理员可见 · ${n} 条事项，${list.length-n} 条未归类资料。发布后员工只看到任务约定。`,
@@ -50,7 +51,8 @@ function minutesBody(){
           <span class="minuteTitle"><b>${esc(m.title||'未归类资料')}</b> ${m.flags.map(l=>'<small class="warning">'+esc(l)+'</small>').join(' ')}
           <p>${note?(note.kind==='result'?'交付结果 · ':'事件 · ')+esc(note.body):esc(last?.body||m.owner||'')}</p></span>
           <span class="minuteDue">${t?dueLabel(t.due):esc(m.due||'未约定')}<small>${t?nameOf(t.owner):esc(m.owner||'原时限')}</small></span>
-          <span class="tag ${t?t.status:m.inTrash?'discarded':m.status==='已完成'?'done':m.status==='进行中'?'doing':'todo'}">${esc(state)}</span>${ic('ChevronRight')}</button></article>`;
+          <span class="tag ${t?t.status:m.inTrash?'discarded':m.status==='已完成'?'done':m.status==='进行中'?'doing':'todo'}">${esc(state)}</span>${ic('ChevronRight')}</button>
+        ${btn('删除','meetingDelete',m.id,'ghost urgent minuteDelete')}</article>`;
     }).join('');
 }
 function archiveLink(f){
@@ -72,7 +74,8 @@ function openMinute(id){
     <h1>${esc(m.title||'未归类资料')}</h1>
     ${m.flags.length?'<p class="warning">'+m.flags.map(esc).join(' · ')+'</p>':''}
     <div class="wrap tools">${m.inTrash?btn('查看已废弃任务','discarded',m.task,'outline','Archive'):m.task?btn('查看正式任务','task',m.task,'primary','ArrowUpRight'):m.title?btn(m.status==='已完成'?'发起后续任务':'转为任务','meetingPublish',id,'primary','Send'):''}
-    ${btn('核对修订','meetingRevise',id,'outline','Pencil')}${btn('补充事件','meetingEvent',id,'outline','Plus')}${btn('补充交付结果','meetingResult',id,'outline','FolderCheck')}</div>
+    ${btn('核对修订','meetingRevise',id,'outline','Pencil')}${btn('补充事件','meetingEvent',id,'outline','Plus')}${btn('补充交付结果','meetingResult',id,'outline','FolderCheck')}
+    ${btn('删除事项','meetingDelete',id,'outline urgent')}</div>
     ${m.task&&task(m.task)?'<div class="goodbox">当前任务 · '+nameOf(task(m.task).owner)+' · '+stages[task(m.task).status]+'<p>'+esc(S.events.find(e=>e.task===m.task&&e.kind==='output')?.body||task(m.task).deliverable)+'</p></div>':''}
     ${m.task?S.events.filter(e=>e.task===m.task&&['progress','material','return','accept','complete','help','extension'].includes(e.kind)).slice(0,4).map(e=>'<div class="event"><small>'+when(e.at)+'</small><div class="grow"><b>'+nameOf(e.actor)+' · '+labels[e.kind]+'</b><p>'+esc(e.body)+'</p>'+files(e)+'</div></div>').join(''):''}
     <h3>新增记录 · ${m.notes.length}</h3>${m.notes.map(n=>`<div class="event">${ic(n.kind==='result'?'FolderCheck':'NotebookPen')}<div><b>${n.kind==='result'?'交付结果':'事件'}</b> <small>${esc(n.happened.replace('T',' '))} · ${nameOf(n.actor)} 记录</small><p>${pretty(n.body)}</p>
@@ -117,6 +120,13 @@ function meetingClick(a,id){
     case 'meetingNew':return form(a,'新增会议事项',input('岗位或部门','team',teamFilter)+input('要做的事','title')+
       area('详情（选填）','detail','',false)+input('原时限或阶段（选填）','dueText','','text',false)+
       '<p>可以先记录下来，明确交付约定后再派发给同事。</p>',{},'保存事项');
+    case 'meetingDelete':{
+      const m=list.find(m=>m.id===+id);
+      if(!m)return notify('事项已变更，请刷新查看');
+      return form(a,'删除会议事项',`<div class="warnbox"><b>确认删除「${esc(m.title||'未归类资料')}」？</b>
+        <p>删除后，条目和补记将从会议事项移除。原始导入文件和已派发的任务会保留。</p></div>`,
+        {meeting:m.id,version:m.versions[0].id,confirmed:true},'确认删除');
+    }
     case 'meetingRevise':{
       const m=list.find(m=>m.id===+id);
       return form(a,'核对会议记录',input('岗位或部门','team',m.team)+area('事项标题','title',m.title)+
@@ -149,17 +159,17 @@ async function confirmWorkbook(f,action,err){
     const result=await request('import/'+(preview?'preview':'confirm'),data);
     if(!result)return;
     if(result.previous){close();notify('这份文件已经导入，没有新增或覆盖记录');return}
-    const {fresh,revision,same}=result.counts;
+    const {fresh,revision,same,deleted}=result.counts;
     if(preview){
       const list=result.rows;
       form('meetingImport','核对导入内容',`<div class="goodbox"><b>${esc(file.name)}</b>
-      <p>新增 ${fresh} 条 · 变更 ${revision} 条 · 相同 ${same} 条</p>
+      <p>新增 ${fresh} 条 · 变更 ${revision} 条 · 相同 ${same} 条${deleted?' · 跳过已删除 '+deleted+' 条':''}</p>
       <p>${list.filter(r=>r.title).length} 条事项 · ${list.filter(r=>!r.title).length} 条未归类 · ${result.pictures} 张图片</p></div>
       <p>导入至管理员的会议事项。隐藏行保留标记，原表状态仅作历史记录，不会自动验收任务。同工作表、岗位和同名事项的变更保留为历史版本，不改动已发布任务。</p>
-      <div class="previewList">${list.map(r=>`<article><small>${minuteSource(r)} · ${esc(r.team)} · ${({fresh:'新增',revision:'变更',same:'相同'})[r.change]}</small><br><b>${esc(r.title||'未归类资料')}</b><p>${esc(r.status)} ${esc(r.due)} <span class="warning">${r.flags.map(esc).join(' · ')}</span></p></article>`).join('')}</div>`,{},'确认导入');
+      <div class="previewList">${list.map(r=>`<article><small>${minuteSource(r)} · ${esc(r.team)} · ${({fresh:'新增',revision:'变更',same:'相同',deleted:'已删除，跳过'})[r.change]}</small><br><b>${esc(r.title||'未归类资料')}</b><p>${esc(r.status)} ${esc(r.due)} <span class="warning">${r.flags.map(esc).join(' · ')}</span></p></article>`).join('')}</div>`,{},'确认导入');
       const confirm=dialog.querySelector('form');confirm.source=file;confirm.hash=result.hash;
     }else{
-      close();resetMinutes();await refresh();notify('已导入 · 新增 '+fresh+' 条，变更 '+revision+' 条');
+      close();resetMinutes();await refresh();notify('已导入 · 新增 '+fresh+' 条，变更 '+revision+' 条'+(deleted?'，跳过已删除 '+deleted+' 条':''));
     }
   }catch(e){err.textContent=e.message}finally{saving=false}
 }

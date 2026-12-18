@@ -183,6 +183,7 @@ dialog .inside h1{overflow-wrap:anywhere}
 .minuteRow{display:flex;align-items:center;gap:15px;padding:0 20px;border-top:1px solid var(--line)}
 .minuteRow input{margin:0;width:15px;height:15px;flex-shrink:0}
 .minuteRow:hover{background:#f9fbf7}
+.minuteRow .minuteDelete{flex-shrink:0;min-width:44px;min-height:44px;padding:4px}
 .minuteBody{display:grid;grid-template-columns:130px minmax(0,1fr) minmax(90px,13%) 75px 18px;gap:15px;align-items:center;flex:1;min-width:0;padding:15px 0}
 .minuteBody .tag{justify-self:start;overflow:hidden;text-overflow:ellipsis;max-width:100%}
 .minuteTitle p,.minuteTitle b{overflow:hidden;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow-wrap:anywhere}

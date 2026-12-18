@@ -372,6 +372,48 @@ test('会议预览不写入，按来源去重，更新保留旧值，补录不�
   assert.equal(view(1).tasks.find(t=>t.id===followup).status,'done');
 });
 
+test('管理员可删除会议事项，原文件与已派发任务保留，重导跳过已删除记录',t=>{
+  const {s,go,user,spec,view}=fixture(t);
+  const row={sheet:'表1',team:'仓库',title:'核对样品',row:3,cells:{D:'原始说明'},pictures:[],status:'进行中',flags:[]};
+  const load=(source,record)=>s.tx(()=>{
+    const input=[s,user(2),{sheets:[],pictures:[],rows:[record]},'来源.xlsx',Buffer.from(source)];
+    return prepareImport(...input,prepareImport(...input).hash);
+  });
+  const minutes=()=>meetingState(s,user(2));
+  const original=load('原文件',row);
+  const [{id,versions}]=minutes().meetings;
+  const pending=go(2,'meetingNew',{title:'临时事项',team:'仓库'}).meeting;
+  const publish={...spec,items:[id],versions:{[id]:versions[0].id}};
+  const note={meeting:id,happened:stamp().slice(0,16),kind:'event',body:'现场补记'};
+  go(2,'meetingNote',note,[],[{name:'现场记录.txt',bytes:Buffer.from('说明')}]);
+  const linked=go(2,'meetingPublish',publish).task;
+  const priorTask=view(1).tasks.find(task=>task.id===linked);
+  const deletion={meeting:id,version:versions[0].id,confirmed:true};
+  assert.throws(()=>go(1,'meetingDelete',deletion),e=>e.status===403);
+  assert.throws(()=>go(2,'meetingDelete',{...deletion,confirmed:false}),e=>e.status===400);
+  assert.throws(()=>go(2,'meetingDelete',{...deletion,version:0}),e=>e.status===409);
+  assert.equal(minutes().meetings.length,2);
+
+  go(2,'meetingDelete',deletion);
+  assert.deepEqual(minutes().meetings.map(item=>item.id),[pending]);
+  assert.deepEqual(minutes().meetingFiles,[]);
+  assert.equal(minutes().batches[0].id,original.batch);
+  assert.equal(s.get('SELECT actor FROM meeting_deletions WHERE item=?',id).actor,2);
+  assert.equal(s.get('SELECT task FROM meeting_items WHERE id=?',id).task,linked);
+  assert.deepEqual(view(1).tasks.find(task=>task.id===linked),priorTask);
+  assert.throws(()=>go(2,'meetingDelete',deletion),e=>e.status===409);
+  assert.throws(()=>go(2,'meetingNote',note),e=>e.status===409);
+  assert.throws(()=>go(2,'meetingRevise',deletion),e=>e.status===409);
+  assert.throws(()=>go(2,'meetingPublish',publish),e=>e.status===409);
+  const reimport=load('更新文件',{...row,cells:{D:'更新说明'}});
+  assert.deepEqual(reimport.counts,{fresh:0,revision:0,same:0,deleted:1});
+  assert.equal(s.get('SELECT count(*) n FROM meeting_versions WHERE item=?',id).n,1);
+  assert.deepEqual(minutes().meetings.map(item=>item.id),[pending]);
+
+  go(2,'meetingDelete',{meeting:pending,version:minutes().meetings[0].versions[0].id,confirmed:true});
+  assert.deepEqual(minutes().meetings,[]);
+});
+
 test('管理者对送审和完成任务只改基本信息，不能更改原约定、归属和交付快照',t=>{
   const {s,go,task,create,submit,accept,out,view,spec}=fixture(t);
   const id=create({helpers:[3],goals:[1]}),before=task(id);

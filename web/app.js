@@ -372,7 +372,7 @@ document.addEventListener('submit',async e=>{
   e.preventDefault();if(saving)return;
   const f=e.target,fd=new FormData(f),a=f.dataset.action,err=f.querySelector('.error');
   const p={...Object.fromEntries(fd),...(f.meta||{}),action:a};
-  const success={goal:'目标已新增',editGoal:'目标已更新',deleteGoal:'目标已删除',visibility:'可见范围已保存',plan:'个人安排已保存，交付日期不变',adopt:'已采用，原作者可以看到这次使用',create:'任务已发布',accept:'验收通过，成果已归档',output:'成果已提交，等待验收',progress:'进展已更新'};
+  const success={goal:'目标已新增',editGoal:'目标已更新',deleteGoal:'目标已删除',meetingDelete:'会议事项已删除',visibility:'可见范围已保存',plan:'个人安排已保存，交付日期不变',adopt:'已采用，原作者可以看到这次使用',create:'任务已发布',accept:'验收通过，成果已归档',output:'成果已提交，等待验收',progress:'进展已更新'};
   if(me?.manager&&fd.has('audienceMode')){
     p.visibility=readAudience(f);
     delete p.audienceMode;delete p.viewPeople;delete p.viewDepartments;
@@ -417,7 +417,7 @@ document.addEventListener('submit',async e=>{
     if(a==='plan'&&reopen)detail(reopen);
     if(completed)celebrate();else notify(r.created?'已发布 '+r.created+' 项任务':success[a]||'已保存');
   }catch(ex){
-    if((a==='editGoal'||a==='deleteGoal')&&ex.status===409){
+    if((a==='editGoal'||a==='deleteGoal'||a==='meetingDelete')&&ex.status===409){
       try{await refresh()}catch{}
     }
     if(f.returnToList&&ex.status===409){

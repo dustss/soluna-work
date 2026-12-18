@@ -369,7 +369,8 @@ const server=createServer(async(req,res)=>{
     if(!post&&archive){
       requireThat(me.manager);
       const row=s.get(archive[1]==='batch'?'SELECT original name,source content FROM meeting_batches WHERE id=?':
-        'SELECT file name,content FROM meeting_files WHERE id=?',Number(archive[2]));
+        `SELECT f.file name,f.content FROM meeting_files f LEFT JOIN meeting_notes n ON n.id=f.note
+          LEFT JOIN meeting_deletions d ON d.item=n.item WHERE f.id=? AND d.item IS NULL`,Number(archive[2]));
       requireThat(row,'资料不存在',404);
       res.writeHead(200,{'Content-Type':'application/octet-stream','Content-Disposition':"attachment; filename*=UTF-8''"+encodeURIComponent(row.name)});
       return res.end(row.content);
@@ -455,7 +456,7 @@ const server=createServer(async(req,res)=>{
       requireThat(p&&typeof p==='object'&&typeof p.action==='string','请填写操作内容',400);
       if(p.action==='publishDrafts'||p.dialogue)requireThat(draftEnabled,'当前环境未开启草稿发布',404);
       if(p.action==='publishDrafts')requireThat(p.dialogue?.id,'请先整理并核对任务');
-      if(p.dialogue)requireThat(!['meetingNote','meetingPublish','meetingRevise','meetingNew'].includes(p.action));
+      if(p.dialogue)requireThat(!['meetingNote','meetingPublish','meetingRevise','meetingNew','meetingDelete'].includes(p.action));
       if(p.action==='meetingNote'){
         const uploads=[];
         for(const file of attachments)uploads.push({name:file.name.slice(0,150),bytes:Buffer.from(await file.arrayBuffer())});

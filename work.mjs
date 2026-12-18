@@ -152,7 +152,7 @@ export function act(s,me,p,files=[],demo=false,uploads=[]){
   if(['help','commit','extension','resolve','reject','withdraw'].includes(kind))
     throw new InputError('请刷新任务，在「更新进展」中说明困难或延期原因和预计天数。');
   if(files.length)check(['create','meetingPublish','progress','comment','material','output','question','decision'].includes(kind),'此操作不接受附件');
-  if(['meetingNew','meetingNote','meetingRevise','meetingPublish'].includes(kind)){
+  if(['meetingNew','meetingNote','meetingRevise','meetingPublish','meetingDelete'].includes(kind)){
     if(kind==='meetingPublish'&&files.length)check(p.items?.length===1,'批量发布不支持附同一文件');
     return meetingAction(s,me,p,who,attach,uploads);
   }

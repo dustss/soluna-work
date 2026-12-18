@@ -17,6 +17,9 @@ export function setupMinutes(s){
     CREATE TABLE IF NOT EXISTS meeting_items(
       id INTEGER PRIMARY KEY, identity TEXT UNIQUE NOT NULL, task INTEGER UNIQUE REFERENCES tasks
     );
+    CREATE TABLE IF NOT EXISTS meeting_deletions(
+      item INTEGER PRIMARY KEY REFERENCES meeting_items, actor INTEGER NOT NULL REFERENCES people, at TEXT NOT NULL
+    );
     CREATE TABLE IF NOT EXISTS meeting_versions(
       id INTEGER PRIMARY KEY, item INTEGER NOT NULL REFERENCES meeting_items,
       batch INTEGER REFERENCES meeting_batches, actor INTEGER REFERENCES people,
@@ -70,13 +73,14 @@ export function prepareImport(s,me,book,original,bytes,confirmHash=null){
     const occurrence=seen.get(base)||0;
     seen.set(base,occurrence+1);
     const identity=hash([base,occurrence]);
-    const known=s.get(`SELECT i.id,v.fingerprint FROM meeting_items i JOIN meeting_versions v ON v.item=i.id
-      WHERE identity=? AND v.batch IS NOT NULL ORDER BY v.id DESC LIMIT 1`,identity);
+    const known=s.get(`SELECT i.id,v.fingerprint,d.item deleted FROM meeting_items i JOIN meeting_versions v ON v.item=i.id
+      LEFT JOIN meeting_deletions d ON d.item=i.id WHERE identity=? AND v.batch IS NOT NULL ORDER BY v.id DESC LIMIT 1`,identity);
+    if(known?.deleted)return {record:r,change:'deleted'};
     const fingerprint=hash([r.title,r.team,r.status,r.owner,r.due,r.cells,r.flags,r.pictures.map(n=>digest(book.pictures[n-1].data))]);
     const change=previous||known?.fingerprint===fingerprint?'same':known?'revision':'fresh';
     return {record:r,identity,fingerprint,change,known:known?.id};
   });
-  const counts={fresh:0,revision:0,same:0};
+  const counts={fresh:0,revision:0,same:0,deleted:0};
   for(const r of rows)counts[r.change]++;
   const summary={hash:key,counts,sheets:book.sheets,pictures:book.pictures.length,previous:previous?.id};
   if(confirmHash===null)return {...summary,rows:rows.map(({record,change})=>({...record,change}))};
@@ -84,7 +88,7 @@ export function prepareImport(s,me,book,original,bytes,confirmHash=null){
   const now=stamp();
   const batch=s.insert('INSERT INTO meeting_batches(hash,original,actor,imported,sheets,source) VALUES(?,?,?,?,?,?)',key,original,me.id,now,JSON.stringify(book.sheets),bytes);
   for(const r of rows){
-    if(r.change==='same')continue;
+    if(r.change==='same'||r.change==='deleted')continue;
     const item=r.known||s.insert('INSERT INTO meeting_items(identity) VALUES(?)',r.identity);
     s.run('INSERT INTO meeting_versions(item,batch,actor,fingerprint,record,at) VALUES(?,?,?,?,?,?)',item,batch,me.id,r.fingerprint,JSON.stringify(r.record),now);
   }
@@ -94,16 +98,20 @@ export function prepareImport(s,me,book,original,bytes,confirmHash=null){
 
 export function meetingState(s,me){
   requireThat(me.manager);
-  const meetings=s.all('SELECT * FROM meeting_items ORDER BY id').map(({id,task})=>({id,task,versions:[],notes:[]}));
+  const meetings=s.all('SELECT id,task FROM meeting_items WHERE id NOT IN (SELECT item FROM meeting_deletions) ORDER BY id')
+    .map(({id,task})=>({id,task,versions:[],notes:[]}));
   const byId=new Map(meetings.map(m=>[m.id,m]));
-  for(const v of s.all('SELECT id,item,batch,actor,record,at,fingerprint FROM meeting_versions ORDER BY id DESC')){
+  for(const v of s.all(`SELECT id,item,batch,actor,record,at,fingerprint FROM meeting_versions
+    WHERE item NOT IN (SELECT item FROM meeting_deletions) ORDER BY id DESC`)){
     const m=byId.get(v.item);
     if(m.versions.at(-1)?.fingerprint===v.fingerprint)continue;
     m.versions.push({...v,record:JSON.parse(v.record)});
   }
-  for(const note of s.all('SELECT * FROM meeting_notes ORDER BY happened DESC,id DESC'))byId.get(note.item).notes.push(note);
+  for(const note of s.all(`SELECT * FROM meeting_notes WHERE item NOT IN (SELECT item FROM meeting_deletions)
+    ORDER BY happened DESC,id DESC`))byId.get(note.item).notes.push(note);
   return {meetings,batches:s.all('SELECT id,original,imported,actor FROM meeting_batches ORDER BY id DESC'),
-    meetingFiles:s.all('SELECT id,batch,note,label,file FROM meeting_files ORDER BY id')};
+    meetingFiles:s.all(`SELECT f.id,f.batch,f.note,f.label,f.file FROM meeting_files f LEFT JOIN meeting_notes n ON n.id=f.note
+      LEFT JOIN meeting_deletions d ON d.item=n.item WHERE d.item IS NULL ORDER BY f.id`)};
 }
 
 export function meetingAction(s,me,p,who,attach,uploads){
@@ -118,9 +126,17 @@ export function meetingAction(s,me,p,who,attach,uploads){
   }
   const lookup=id=>{
     const v=s.get(`SELECT i.id,i.task,v.id version,v.record FROM meeting_items i JOIN meeting_versions v ON v.item=i.id
-      WHERE i.id=? ORDER BY v.id DESC LIMIT 1`,id);
-    check(v,'没有找到这条事项');return {...v,record:JSON.parse(v.record)};
+      WHERE i.id=? AND i.id NOT IN (SELECT item FROM meeting_deletions) ORDER BY v.id DESC LIMIT 1`,id);
+    requireThat(v,'事项已变更，请关闭窗口后重新查看',409);
+    return {...v,record:JSON.parse(v.record)};
   };
+  if(p.action==='meetingDelete'){
+    check(p.confirmed===true,'请先确认删除会议事项');
+    const m=lookup(+p.meeting);
+    requireThat(m.version===p.version,'事项已更新，请关闭窗口后重新查看',409);
+    s.run('INSERT INTO meeting_deletions(item,actor,at) VALUES(?,?,?)',m.id,me.id,stamp());
+    return {};
+  }
   if(p.action==='meetingRevise'){
     const m=lookup(+p.meeting);
     requireThat(m.version===p.version,'原始事项有更新，请重新打开核对',409);
