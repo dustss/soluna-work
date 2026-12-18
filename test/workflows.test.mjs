@@ -67,6 +67,28 @@ test('汇合节点在所有上游验收后才创建，需采用正确成果，�
   assert.equal(s.all('PRAGMA foreign_key_check').length,0);
 });
 
+test('编排每步独立选择验收，无需验收的上游直接完成，后续可采用且仅派发一次',t=>{
+  const {s,doFlow,start,view,task,action,submit,accept}=setup(t);
+  start.definition.nodes[0].reviewer=null;
+  delete start.definition.nodes[2].reviewer;
+  doFlow(start);
+  assert.equal(task(1).reviewer,null);
+  assert.equal(task(1).status,'doing');
+  submit(1);
+  assert.equal(task(1).status,'done');
+  const first=s.get("SELECT id FROM events WHERE kind='output' AND task=1").id;
+  assert.equal(view().runs[0].nodes[2].task,null);
+  const second=accept(2);
+  const next=view().runs[0].nodes[2].task;
+  assert.equal(task(next).reviewer,null);
+  assert.throws(()=>submit(next),/请先采用/);
+  for(const source of [first,second])action(4,{action:'adopt',source,task:next});
+  submit(next);
+  assert.equal(task(next).status,'done');
+  assert.equal(s.get('SELECT count(*) n FROM workflow_steps').n,3);
+  assert.equal(s.get("SELECT count(*) n FROM events WHERE kind='accept'").n,1);
+});
+
 test('已有任务默认普通关联，不限制提交。必需输入检查版本、环路和验收状态',t=>{
   const {s,doFlow,start,view,task,action,accept,submit}=setup(t);
   start.definition.edges=[];
@@ -134,7 +156,7 @@ test('启动时的换人仅本次有效。人员失效不撤销上游验收，�
   assert.equal(view().templates[0].nodes[2].owner,4);
 });
 
-test('上游在回收站时等待恢复，恢复不重复创建。停止某次只阻止本次后续派发',t=>{
+test('上游任务已废弃时等待恢复，恢复不重复创建。停止某次只阻止本次后续派发',t=>{
   const {s,start,doFlow,action,task,accept,view}=setup(t);
   const {id}=doFlow(start);
   const trash=()=>action(2,{action:'delete',task:1,version:task(1).version,confirmed:true});
@@ -233,7 +255,7 @@ test('定时派发重新核对管理员、成员及企微目录，失效时整�
   assert.equal(dispatchDue(s,true,def.schedule.start),2);
   assert.equal(view().runs.length,1);
   assert.equal(s.get('SELECT count(*) n FROM tasks').n,1);
-  assert.match(view().templates.find(r=>r.id===1).fault,/负责人和验收人/);
+  assert.match(view().templates.find(r=>r.id===1).fault,/有效的负责人/);
   s.run('UPDATE people SET manager=0 WHERE id=2');
   dispatchDue(s,true,today(2)+'T11:00');
   assert.equal(view().runs.length,1);

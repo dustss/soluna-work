@@ -24,7 +24,7 @@ const workflowPage=(()=>{
     const flow={name:presets.find(p=>p[0]===key)[1],preset:key,nodes:[],edges:[],schedule:{kind:'manual'}};
     function add(title,brief,deliverable,criteria,hours,owner,sources=[]){
       const id=flow.nodes.length+1;
-      flow.nodes.push({id,title,brief,deliverable,criteria,hours,priority:2,materials:'',owner:S.demo?owner:0,reviewer:me.id});
+      flow.nodes.push({id,title,brief,deliverable,criteria,hours,priority:2,materials:'',owner:S.demo?owner:0,reviewer:null});
       for(const src of sources)flow.edges.push({src,dst:id,purpose:''});
     }
     if(key==='case'){
@@ -106,11 +106,11 @@ const workflowPage=(()=>{
     const ready=waits.some(l=>task(l.src)?.status==='done');
     let stage,color;
     if(tpl){
-      stage=!ins.length?'启动时创建':ins.length===1?'上游通过后':ins.length+' 项全部通过后';
+      stage=!ins.length?'启动时创建':ins.length===1?'上游完成后':ins.length+' 项全部完成后';
       color=!ins.length?'start':!out?'finish':'step';
     }else if(!issued){
       const done=ins.filter(e=>task(graph.nodes.find(t=>t.id===e.src).task)?.status==='done').length;
-      stage=n.task?'在回收站':graph.run.stopped?'已停止':graph.run.fault?'已暂停':'待触发 '+done+'/'+ins.length;
+      stage=n.task?'已废弃':graph.run.stopped?'已停止':graph.run.fault?'已暂停':'待触发 '+done+'/'+ins.length;
       color='pending';
     }else{
       stage=waits.length?(ready?'待采用':'等输入'):stages[issued.status];
@@ -143,7 +143,7 @@ const workflowPage=(()=>{
       const timing=draft.nextAt?'下次 '+shortTime(draft.nextAt)+'（北京时间）':
         rule.kind==='manual'?'':rule.kind==='once'&&rule.start<S.now?'此时间已过':'定时未启用';
       const info=stale?'模板已被更新，当前修改可另存为新流程':draft.fault?'自动派发已暂停。'+draft.fault:
-        nodes.length?'启动时创建 '+first+' 项'+(nodes.length>first?'，其余 '+(nodes.length-first)+' 项等上游验收通过后自动创建':''):'请先添加一项任务';
+        nodes.length?'启动时创建 '+first+' 项'+(nodes.length>first?'，其余 '+(nodes.length-first)+' 项等上游完成后自动创建':''):'请先添加一项任务';
       return `<div class="wfBar"><div class="wfDoc">${templatePicker()}
         <span class="wfDirty" ${dirty?'':'hidden'}>未保存</span>
         ${ico('更多流程操作','wf-more','Ellipsis')}</div>
@@ -203,12 +203,12 @@ const workflowPage=(()=>{
     if(template())return nodeForm(byId(id));
     if(mode==='live')return detail(id);
     const n=graph.nodes.find(n=>n.id===id);
-    if(n.task)return task(n.task)?detail(n.task):notify('这项任务在回收站中');
+    if(n.task)return task(n.task)?detail(n.task):act('discarded',n.task);
     const parents=upstream(graph,id).map(e=>graph.nodes.find(n=>n.id===e.src));
-    const info=graph.run.stopped?'已停止后续派发。':graph.run.fault?'请先修正本次派发异常。':'下列任务全部通过验收后，系统会自动创建这项任务。';
+    const info=graph.run.stopped?'已停止后续派发。':graph.run.fault?'请先修正本次派发异常。':'下列任务全部完成后，系统会自动创建这项任务。';
     pop(n.title,'<p>'+info+'</p>'+parents.map(p=>'<div class="entry">'+esc(p.title)+' · '+
-      (p.task?task(p.task)?status(task(p.task)):'在回收站':'待触发')+'</div>').join('')+
-      '<div class="wfPreview">'+nameOf(n.owner)+' 负责 · '+nameOf(n.reviewer)+' 验收 · 派发后 '+n.hours+' 小时内提交<p>'+esc(n.deliverable)+'</p></div>');
+      (p.task?task(p.task)?status(task(p.task)):'已废弃':'待触发')+'</div>').join('')+
+      '<div class="wfPreview">'+nameOf(n.owner)+' 负责 · '+(n.reviewer?nameOf(n.reviewer)+' 验收':'无需验收')+' · 派发后 '+n.hours+' 小时内提交<p>'+esc(n.deliverable)+'</p></div>');
   }
   function mount(){
     if(!graph||!$('.wfViewport'))return;
@@ -223,7 +223,7 @@ const workflowPage=(()=>{
     if(scopeBox)scopeBox.onchange=()=>{scope=scopeBox.value;clearCanvas();render()};
     if(runBox)runBox.onchange=()=>{runId=+runBox.value;clearCanvas();render()};
     const emptyText=template()?empty('添加第一项任务，设置交付物和负责人。','GitBranch',btn('添加任务','wf-add','','primary','Plus')):
-      mode==='runs'?empty(graph.run?'本次任务均已移入回收站':'启动流程后，可在这里逐次查看交付进度。','Clock3',btn('查看流程模板','wf-tab','templates','outline')):
+      mode==='runs'?empty(graph.run?'本次任务均已废弃':'启动流程后，可在这里逐次查看交付进度。','Clock3',btn('查看流程模板','wf-tab','templates','outline')):
       empty('当前范围内没有任务','ListChecks',btn('新建任务','create','','outline','Plus'));
     canvas=flowCanvas.mount({...graph,view:viewport,card:nodeCard,emptyText,wire,inspect,
       edit:openNode,readonly:mode==='runs',
@@ -251,6 +251,13 @@ const workflowPage=(()=>{
       <div class="footer">${extra}<div class="grow"></div>${btn('取消','close','','outline')}<button class="btn primary">${esc(submit)}</button></div></form>`);
     if(large)dialog.classList.add('wfLarge');
     const f=dialog.querySelector('form'),err=f.querySelector('.error');
+    for(const choice of f.querySelectorAll('.reviewChoice')){
+      const owner=f.elements['owner'+choice.dataset.suffix];
+      const update=()=>syncReview(choice,+owner.value);
+      owner.addEventListener('change',update);
+      choice.addEventListener('change',update);
+      update();
+    }
     f.onsubmit=async e=>{
       e.preventDefault();e.stopPropagation();
       if(saving)return;
@@ -280,14 +287,14 @@ const workflowPage=(()=>{
     const rows=S.tasks.map(n=>`<label class="check"><input type="checkbox" name="selected" value="${n.id}" ${selected.has(n.id)?'checked':''}>
       <span>#${n.id}　${esc(n.title)} · ${nameOf(n.owner)}</span></label>`).join('');
     const f=editor('提取为流程模板',input('流程名称','name',mode==='runs'&&graph.run?graph.run.name:'')+
-      '<p>带入任务目标、交付物、验收标准和所选任务间的必需输入。请重新核对负责人、验收人和时限。历史成果、讨论和附件保留在原任务中。</p>'+
+      '<p>带入任务目标、交付物、完成标准和所选任务间的必需输入。请重新核对负责人、验收方式和时限。历史成果、讨论和附件保留在原任务中。</p>'+
       input('查找任务','query','','search',false,'输入编号、名称或负责人')+
       '<div class="wfChecklist">'+rows+'</div>','生成草稿',(p,fd)=>{
         const ids=new Set(fd.getAll('selected').map(Number));
         if(!ids.size||ids.size>50)throw Error('请选择 1 至 50 项任务');
         const nodes=S.tasks.filter(t=>ids.has(t.id)).map(t=>({
           id:t.id,title:t.title,brief:t.brief,deliverable:t.deliverable,criteria:t.criteria,materials:t.materials||'',
-          owner:personOf(t.owner).active?t.owner:0,reviewer:t.owner!==t.reviewer&&personOf(t.reviewer).active?t.reviewer:0,
+          owner:personOf(t.owner).active?t.owner:0,reviewer:t.mode==='none'?null:t.reviewer,
           priority:t.priority,fileRequired:!!t.fileRequired,hours:Math.max(1,Math.min(8760,Math.ceil((Date.parse(deadlines.at(t.due)+'Z')-Date.parse(t.created+'Z'))/3600000)||24))
         }));
         const edges=S.links.filter(l=>l.kind==='before'&&ids.has(l.src)&&ids.has(l.dst)).map(({src,dst,purpose})=>({src,dst,purpose}));
@@ -299,45 +306,46 @@ const workflowPage=(()=>{
     };
   }
 
-  function assignment(n,key,label,mandatory=false){
-    const id=n[key],valid=personOf(id).active;
-    return `<label>${label}<select name="${key}${n.id}" ${mandatory?'required':''}>
+  function assignment(n,mandatory=false){
+    const id=n.owner,valid=personOf(id).active;
+    return `<label>负责人<select name="owner${n.id}" ${mandatory?'required':''}>
       ${option('',id&&!valid?'待交接，请重新指定':'待分配',!valid?'':null)}${peopleOptions(id)}</select></label>`;
   }
   function assignments(nodes,required=false){
     return `<div class="wfAssignments">${nodes.map(n=>`<div class="wfAssign"><div><b>${esc(n.title)}</b>
-      <small>派发后 ${n.hours} 小时内提交</small></div>${assignment(n,'owner','负责人',required)}${assignment(n,'reviewer','验收人',required)}</div>`).join('')}</div>`;
+      <small>派发后 ${n.hours} 小时内提交</small></div>${assignment(n,required)}${reviewChoice(n,n.id)}</div>`).join('')}</div>`;
   }
   function assigned(nodes,p,required){
     return nodes.map(n=>{
-      const owner=+p['owner'+n.id],reviewer=+p['reviewer'+n.id];
-      if(required&&(!owner||!reviewer))throw Error('请为「'+n.title+'」分配负责人和验收人');
+      const owner=+p['owner'+n.id],reviewer=p['needsReview'+n.id]?+p['reviewer'+n.id]:null;
+      if(required&&!owner)throw Error('请为「'+n.title+'」分配负责人');
+      if(reviewer!==null&&!reviewer)throw Error('请为「'+n.title+'」选择验收人');
       if(owner&&owner===reviewer)throw Error('「'+n.title+'」请指定另一位同事验收');
       return {...n,owner,reviewer};
     });
   }
   function nodeForm(current){
     if(!current&&draft.nodes.length>=50)return notify('每个模板最多 50 项任务');
-    const n=current||{id:newNode(),owner:0,reviewer:me.id,hours:24,priority:2};
+    const n=current||{id:newNode(),owner:0,reviewer:null,hours:24,priority:2};
     const parents=draft.edges.filter(e=>e.dst===n.id).map(e=>e.src);
     const options=draft.nodes.filter(t=>t.id!==n.id);
-    const upstream=options.length?'<div class="wfSources"><b>上游任务</b><small>上游全部通过验收后才创建本任务。默认传递成果，点击连线可改为仅触发。</small>'+
+    const upstream=options.length?'<div class="wfSources"><b>上游任务</b><small>上游全部完成后才创建本任务。默认传递成果，点击连线可改为仅触发。</small>'+
       choices('parents',options.map(t=>[t.id,t.title+' · '+t.deliverable]),parents)+'</div>':'';
     editor(current?'编辑流程任务':'添加流程任务',
       input('任务名称','title',n.title,'text',true,'例如　核对备件库存')+
       input('任务目标','brief',n.brief,'text',true,'这一步要解决什么问题？')+
-      '<div class="pair">'+assignment(n,'owner','负责人')+assignment(n,'reviewer','验收人')+'</div>'+
+      '<div class="pair">'+assignment(n)+reviewChoice(n,n.id)+'</div>'+
       '<div class="pair"><label>派发后几小时内提交<input type="number" name="hours" min="1" max="8760" required value="'+n.hours+'"></label>'+
       sel('优先级','priority',priorityOptions(n.priority))+'</div>'+
       input('交付物 · 可提供给下游','deliverable',n.deliverable,'text',true,'例如　可发备件清单')+
-      area('验收标准 · 每行一项','criteria',n.criteria)+
+      area('完成标准 · 每行一项','criteria',n.criteria)+
       choices('fileRequired',[[1,'提交时必须附上文件']],n.fileRequired?[1]:[])+
       upstream+disclosure('补充输入资料',area('资料说明或链接','materials',n.materials,false),!!n.materials),
       current?'应用修改':'添加到画布',(p,fd)=>{
         const [base]=assigned([n],p,false);
         const node={...base,hours:+p.hours,priority:+p.priority,fileRequired:fd.has('fileRequired')};
         for(const key of ['title','brief','deliverable','criteria','materials'])node[key]=p[key].trim();
-        if(!node.title||!node.brief||!node.deliverable||!node.criteria)throw Error('请填写任务名称、目标、交付物和验收标准');
+        if(!node.title||!node.brief||!node.deliverable||!node.criteria)throw Error('请填写任务名称、目标、交付物和完成标准');
         if(node.title.length>120)throw Error('任务名称最多 120 字');
         const sources=fd.getAll('parents').map(Number);
         const edges=draft.edges.filter(e=>e.dst!==node.id||sources.includes(e.src));
@@ -367,7 +375,7 @@ const workflowPage=(()=>{
     if(!template())return connect(src,dst);
     try{validateWire(src,dst,graph.edges)}catch(e){return notify(e.message)}
     draft.edges.push({src,dst,purpose:''});mark();render();
-    notify('已设为验收后触发并传递成果，点击连线可修改');
+    notify('已设为完成后触发并传递成果，点击连线可修改');
   }
   function payload(src,dst){
     return {src,dst,srcVersion:task(src).version,dstVersion:task(dst).version};
@@ -408,7 +416,7 @@ const workflowPage=(()=>{
       preview.hidden=!required;
       preview.innerHTML=ic('Box')+esc(a.deliverable)+(deadlines.at(a.due)>deadlines.at(b.due)&&open(a)?'<p class="warning">上游截止晚于下游，请协调交付时间。</p>':'');
       f.querySelector('.wfHelp').textContent=!required?'两项任务可以互相查看，不影响提交，也不会创建新任务。':
-        !open(b)?'已送审或已完成的任务不能新增必需输入。':'上游通过验收后，下游负责人需确认采用该版本才能提交。附件沿用原权限。';
+        !open(b)?'已送审或已完成的任务不能新增必需输入。':'上游完成后，下游负责人需确认采用该版本才能提交。附件沿用原权限。';
       f.querySelector('.footer .primary').disabled=required&&!open(b);
     };
     f.onchange=sync;sync();
@@ -419,7 +427,7 @@ const workflowPage=(()=>{
     const pair='<div class="wfPreview"><b>'+esc(a.title)+'</b>'+(kind==='related'?'　↔　':'<p>'+esc(a.deliverable)+'</p>'+ic('ArrowDown'))+'<b>'+esc(b.title)+'</b></div>';
     if(template()){
       const handoff=edge.handoff!==false;
-      const f=editor('上游通过验收后',pair+
+      const f=editor('上游完成后',pair+
         sel('触发规则','rule',option('input','创建下游任务，并把成果作为必需输入',handoff?'input':'')+option('order','仅触发下游任务',handoff?'':'order'))+
         '<p class="wfHelp"></p>'+area('用途（选填）','purpose',purpose,false),'应用规则',
         p=>{
@@ -427,8 +435,8 @@ const workflowPage=(()=>{
           edge.handoff=p.rule==='input';edge.purpose=p.purpose.trim();mark();close();render();
         },{extra:btn('移除连线','wf-unwire',draft.edges.indexOf(edge),'wfRed')});
       f.elements.rule.onchange=()=>{f.querySelector('.wfHelp').textContent=f.elements.rule.value==='input'?
-        '下游负责人提交前需要确认采用上游成果。若有多个上游，全部通过后才创建下游任务。':
-        '只等待上游验收，不要求下游采用该成果。若有多个上游，仍要等全部通过。'};
+        '下游负责人提交前需要确认采用上游成果。若有多个上游，全部完成后才创建下游任务。':
+        '只等待上游完成，不要求下游采用该成果。若有多个上游，仍要等全部完成。'};
       f.elements.rule.onchange();
       return;
     }
@@ -497,7 +505,7 @@ const workflowPage=(()=>{
   function settings(){
     if(!draft.nodes.length)return notify('请先添加至少一项任务');
     const f=editor('触发与分工',scheduleFields()+'<b>任务分工 · 时限从各自派发时算起</b>'+assignments(draft.nodes)+
-      '<p>每项任务由另一位同事验收。未分配的模板可以保存，启动或启用定时前需补齐。变更仅对后续派发生效。</p>',
+      '<p>每项任务可单独勾选验收。启动或启用定时前，请补齐负责人。变更只影响后续派发。</p>',
       '保存模板',(p,fd)=>{
         const enabled=fd.has('enabled');
         const def={...draft,name:p.name.trim(),schedule:rule(),nodes:assigned(draft.nodes,p,enabled)};
@@ -515,7 +523,7 @@ const workflowPage=(()=>{
       input(caseFlow?'售后单号或问题简称':'本次名称','label',caseFlow?'':shortTime(S.now),'text',true,caseFlow?'例如　SH-001':'例如　12 月第 3 周')+
       area('本次输入说明（选填，团队可见）','note','',false,'只填写本次处理所需的信息，请勿录入客户隐私。')+
       '<div class="wfPreview">立即创建　'+roots.map(n=>esc(n.title)).join('、')+
-        (roots.length<draft.nodes.length?'<p>其余 '+(draft.nodes.length-roots.length)+' 项等上游全部验收后再创建，时限从各自派发时起算。</p>':'')+'</div>'+
+        (roots.length<draft.nodes.length?'<p>其余 '+(draft.nodes.length-roots.length)+' 项等上游全部完成后再创建，时限从各自派发时起算。</p>':'')+'</div>'+
       assignments(draft.nodes,true)+'<p>'+tip+active+'</p>',
       '启动并派发 '+roots.length+' 项',p=>{
         const nodes=assigned(draft.nodes,p,true);

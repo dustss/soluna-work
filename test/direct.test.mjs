@@ -172,6 +172,22 @@ test('PC basic edits, trash and restore keep the original identity and pending h
   run({...handoff,version:4});
   assert.equal(s.get('SELECT reviewer FROM tasks').reviewer,id);
 });
+test('企微成员可以编辑和完成明确无需验收的任务',async t=>{
+  const {s,go,person}=await setup(t);
+  await go();
+  const run=p=>s.tx(()=>act(s,person(1),p));
+  const form={title:'盘点',brief:'核对样品',requirements:'填写盘点清单',owner:1,
+    due:'2099-01-10',priority:2,reviewer:null,needsReview:false};
+  const {task}=run({...form,action:'create'});
+  const row=()=>state(s,person(1),false).tasks.find(r=>r.id===task);
+  assert.equal(row().mode,'none');
+  assert.equal(row().reviewer,null);
+  assert(!row().pendingReviewer);
+  run({...form,action:'edit',task,version:row().version,title:'盘点样品'});
+  run({action:'output',task,version:row().version,body:'盘点完成'});
+  assert.equal(row().status,'done');
+  assert(state(s,person(1),false).tasks.find(r=>r.id===1).pendingReviewer);
+});
 test('Pending reviewer stays intact, ordinary edits and output blocked, explicit handoff keeps history',async t=>{
   const {s,go,person}=await setup(t);
   const before=s.get('SELECT * FROM tasks');
@@ -459,8 +475,11 @@ if(process.env.STATION_TEST_PLAYWRIGHT)test('Offline Chrome: PC owner sync and m
         await page.locator('tr[data-task="1"] [data-a=deleteTask]').click();
         await page.locator('dialog .footer .primary').click();
         await page.locator('tr[data-task="1"]').waitFor({state:'detached'});
-        await page.locator('[data-a=trash]').click();
-        await page.locator('[data-a=restoreTask]').click();
+        await page.locator('#taskTabs [data-id=discarded]').click();
+        const discarded=page.locator('.discardedRow').filter({hasText:'核对记录'});
+        await discarded.locator('[data-a=restoreTask]').click();
+        await discarded.waitFor({state:'detached'});
+        await page.locator('#taskTabs [data-id=all]').click();
         await page.locator('tr[data-task="1"] .taskReviewer').getByText('待交接').waitFor();
         assert.equal(s.get('SELECT reviewer FROM tasks').reviewer,2);
         await page.locator('[data-a=task][data-id="1"]').first().click();

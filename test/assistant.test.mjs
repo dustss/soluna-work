@@ -168,7 +168,14 @@ test('按截止日、负责人和未完成状态导出清单，图表总数与�
   const rows=exported.artifact.rows;
   assert.equal(rows.length,s.get("SELECT count(*) n FROM tasks WHERE status<>'done'").n);
   assert.ok(rows.every(r=>r[3]!=='已完成'&&r.length===8));
-  assert.ok(rows.some(r=>r[6].includes('求助')));
+  assert.ok(rows.every(r=>!r[6].includes('求助')));
+  assert.ok(rows.every(r=>['逾期','—'].includes(r[6])));
+  const delay=await ask(1,'导出延期申请中的任务',{intent:'ledger'});
+  assert.equal(delay.artifact,undefined);
+  assert.match(delay.body,/任务进展/);
+  const oldFilter=await ask(1,'导出待处理求助的任务',{intent:'ledger'});
+  assert.equal(oldFilter.artifact,undefined);
+  assert.match(oldFilter.body,/任务进展/);
   const chart=await ask(1,'把未完成任务按负责人画分布图',{intent:'visual',style:'status'});
   for(const bar of chart.artifact.rows)assert.equal(bar.value,rows.filter(r=>r[2]===bar.label).length);
   const personal=await ask(1,'导出今天到期的我的任务到 Excel',{intent:'ledger'});

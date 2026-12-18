@@ -105,10 +105,15 @@ test('管理视角任务编排、模板派发、周期设置与员工权限',asy
     assert((await loc(node(1)).boundingBox()).y<p.y-20);
     await click(wf('save'));
     await field('name').fill('售后处理');
+    assert.equal(await field('needsReview1').isChecked(),false);
+    await field('needsReview1').check();
+    await field('reviewer1').selectOption('2');
     await submit();
     await loc('#wfPicker option[value="1"]').waitFor({state:'attached'});
     const saved=(await getState()).workflows.templates[0];
     assert.equal(saved.name,'售后处理');
+    assert.equal(saved.nodes[0].reviewer,2);
+    assert.equal(saved.nodes[1].reviewer,null);
     assert(Number.isFinite(saved.nodes[0].y));
     assert.equal(saved.nextAt,null);
     await page.reload();

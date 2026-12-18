@@ -23,11 +23,10 @@ export function publishDrafts(s,me,p,who){
       check(row&&typeof row==='object'&&!Array.isArray(row),'任务内容不完整');
       const {title,brief,requirements,deliverable,criteria,owner,reviewer,due,helpers,goals,parents,priority,
         materials,limits,context,scope,risk,reviewDue,fileRequired}=row;
-      check(!row.grant&&(!row.mode||['assigned','publisher'].includes(row.mode)),'自验请在手动表单中明确授权');
+      check(!row.grant&&(!row.mode||['none','assigned','publisher'].includes(row.mode)),'自验请在手动表单中明确授权');
       const terms=requirements===undefined?[deliverable,criteria]:[requirements];
       check([title,brief,...terms].every(v=>typeof v==='string'&&v.trim()),'请填写任务名称、目标、交付物与验收标准');
-      const mode=Number(reviewer)===me.id?'publisher':'assigned';
-      const {task}=publish(s,me,{action:'create',title,brief,requirements,deliverable,criteria,owner,reviewer,mode,due,
+      const {task}=publish(s,me,{action:'create',title,brief,requirements,deliverable,criteria,owner,reviewer,needsReview:row.needsReview,due,
         helpers,goals,parents,priority,materials,limits,context,scope,risk,reviewDue,fileRequired:fileRequired===true},who,()=>{});
       // Dependencies use 1-based positions in the confirmed list, never database IDs.
       for(const no of ids(row.inputs??[])){

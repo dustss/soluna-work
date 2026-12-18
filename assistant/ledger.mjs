@@ -5,7 +5,7 @@ import {check,InputError,requireThat} from '../checks.mjs';
 import deadlines from '../web/deadlines.js';
 import {WorkQueue} from './capacity.mjs';
 
-const statuses={todo:'待开始',doing:'进行中',review:'待验收',done:'已完成'};
+const statuses={doing:'进行中',review:'待验收',done:'已完成'};
 const exportsQueue=new WorkQueue(2,16,30000);
 const types={document:['docx','wordprocessingml.document'],ledger:['xlsx','spreadsheetml.sheet']};
 
@@ -34,34 +34,39 @@ export function taskLedger(s,me,input){
   const matches=people.filter(p=>[p.name,p.nickname].some(n=>n&&n.length>1&&text.includes(n)));
   const reply=body=>({action:'answer',body,questions:[],warnings:[]});
   if(matches.length>1)return reply('有多位同事符合这个称呼。请换用唯一的姓名，或导出全公司清单后筛选。');
+  if(/废弃|已删除|回收站/.test(text)&&!/(?:不含|不包括|排除|去掉)(?:已)?(?:废弃|删除|回收站)/.test(text))
+    return reply('已废弃任务不计入导出，管理员可在「全部任务」的「已废弃」中查看。');
+  if(/求助|需要协助|待协助|阻塞|延期/.test(text))
+    return reply('延期、阻塞和求助写在任务进展里，可在「全部任务」中搜索关键词。逾期按正式截止日期计算。');
   if(/本季度|指定项目|只要.*项目|(?:本周|上周|昨天|本月|今天|今日)(?:新建|完成|发布|创建)的/.test(text))
-    return reply('当前可按负责人、任务状态、逾期或待处理求助筛选。导出的表格可以按截止日期和目标继续筛选。');
+    return reply('当前可按负责人、任务状态或逾期筛选。导出的表格可以按截止日期和目标继续筛选。');
   const window=dueWindow(text,now);
   const owner=matches[0]?.id||(/我(?:的|负责|手头|名下)/.test(text)?me.id:null);
   const name=matches[0]?.name||(owner?'我':'全公司');
+  const noReview=/无需验收|不需要验收/.test(text);
+  const accepted=!noReview&&/已验收|验收通过/.test(text);
   const scope=/未完成|未结束|待办|在手|没完成|未关闭/.test(text)?'未完成':
-    /已完成|已验收/.test(text)?'已完成':/待验收/.test(text)?'待验收':/进行中/.test(text)?'进行中':/未开始|待开始/.test(text)?'待开始':'';
-  const overdue=/逾期|超期/.test(text),help=/待处理求助|需要协助|有求助|求助中/.test(text);
-  const title=name+(owner?'负责的':'')+(window?window[0]+'到期的':'')+(scope||'')+(overdue?'逾期':'')+(help?'求助中':'')+'任务清单';
-  const records=s.all(`SELECT t.id,t.title,coalesce(nullif(p.nickname,''),p.name) ownerName,t.priority,t.status,t.due,
-    EXISTS(SELECT 1 FROM requests r WHERE r.task=t.id AND r.status='open' AND kind='help') helping,
-    EXISTS(SELECT 1 FROM requests r WHERE r.task=t.id AND r.status='open' AND kind='extension') extension,
+    accepted||/已完成/.test(text)?'已完成':/待验收/.test(text)?'待验收':/进行中|未开始|待开始/.test(text)?'进行中':'';
+  const overdue=/逾期|超期/.test(text);
+  const title=name+(owner?'负责的':'')+(window?window[0]+'到期的':'')+(noReview?'无需验收的':'')+(accepted?'已验收':scope)+(overdue?'逾期':'')+'任务清单';
+  const records=s.all(`SELECT t.id,t.title,coalesce(nullif(p.nickname,''),p.name) ownerName,t.priority,t.status,t.due,agreement.mode,
     (SELECT group_concat(g.name,'、') FROM task_goals a JOIN goals g ON g.id=a.goal WHERE a.task=t.id) goals
-    FROM live_tasks t JOIN people p ON p.id=t.owner WHERE (? IS NULL OR t.owner=?)
+    FROM live_tasks t JOIN people p ON p.id=t.owner JOIN agreements agreement ON agreement.task=t.id WHERE (? IS NULL OR t.owner=?)
     ORDER BY ownerName,t.priority,t.due,t.id`,owner,owner);
   const rows=[];
   for(const r of records){
+    if(noReview&&r.mode!=='none'||accepted&&r.mode==='none')continue;
     if(window&&(r.due<window[1]||r.due>=window[2]))continue;
-    const late=['todo','doing'].includes(r.status)&&deadlines.passed(r.due,now);
-    if(overdue&&!late||help&&!r.helping)continue;
+    const late=r.status==='doing'&&deadlines.passed(r.due,now);
+    if(overdue&&!late)continue;
     if(scope==='未完成'?r.status==='done':scope&&scope!==statuses[r.status])continue;
     rows.push([r.id,r.title,r.ownerName,statuses[r.status],['','紧急','常规','较低'][r.priority],deadlines.day(r.due),
-      [late?'逾期':'',r.helping?'求助待处理':'',r.extension?'延期申请中':''].filter(Boolean).join('、')||'—',r.goals||'']);
+      late?'逾期':'—',r.goals||'']);
   }
   if(!rows.length)return reply(title+'为空。');
   if(rows.length>1000)return reply('符合条件的任务超过 1000 项，请按负责人或状态缩小范围。');
   return {...reply(title+'，共 '+rows.length+' 项。'),engine:'本机数据',
-    artifact:{style:'ledger',title,at:now.replace('T',' '),columns:['编号','任务名称','负责人','状态','优先级','截止日期','风险与请求','关联目标'],rows}};
+    artifact:{style:'ledger',title,at:now.replace('T',' '),columns:['编号','任务名称','负责人','状态','优先级','截止日期','逾期情况','关联目标'],rows}};
 }
 
 export async function officeFile(s,me,id,revision,signal){

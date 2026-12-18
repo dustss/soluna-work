@@ -3,7 +3,7 @@ import {taskLedger} from './assistant/ledger.mjs';
 import {runOffice} from './assistant/office.mjs';
 import {randomUUID,createHash} from 'node:crypto';
 import {stamp,today} from './db.mjs';
-import {check,requireThat,dateValue,submissionDate,InputError} from './checks.mjs';
+import {check,requireThat,dateValue,InputError} from './checks.mjs';
 import deadlines from './web/deadlines.js';
 import {chatPlan,companyContext} from './knowledge.mjs';
 import {draftInput,normalizeDraft,priorityOf} from './draft-shape.mjs';
@@ -11,7 +11,16 @@ import {modelConfig,queryModel,webSearch} from './draft-model.mjs';
 import {act} from './work.mjs';
 
 const clean=(v,n=3000)=>typeof v==='string'?v.trim().slice(0,n):'';
-const actions=['progress','report','edit','output','accept','return','help','extension','plan','material','question','comment','decision','answer'];
+const actions=['progress','report','edit','output','accept','return','plan','material','question','comment','decision','answer'];
+// Old, unconfirmed suggestions can be edited as progress. Never rewrite a saved receipt.
+function progressDraft(plan){
+  if(!['help','extension'].includes(plan?.action)||plan.receipt)return plan;
+  let body=clean(plan.body);
+  const date=deadlines.day(plan.date);
+  if(plan.action==='extension'&&/^\d{4}-\d\d-\d\d$/.test(date)&&!body.includes(date)&&!/[\d一二两三四五六七八九十半几]\s*(?:个?工作)?天/.test(body))
+    body+=(body?'\n':'')+'预计提交日期 '+date;
+  return {...plan,body,action:'progress',target:null,date:'',questions:[],certain:false};
+}
 const header=(s,id)=>s.get('SELECT * FROM conversations WHERE id=?',id);
 const rows=(s,id)=>s.all('SELECT revision,input,proposal,at FROM conversation_turns WHERE thread=? ORDER BY revision',id)
   .map(t=>({...t,input:JSON.parse(t.input),proposal:JSON.parse(t.proposal)}));
@@ -19,13 +28,16 @@ const involved=`EXISTS(SELECT 1 FROM conversation_tasks ct JOIN live_tasks t ON 
  WHERE ct.thread=c.id AND (t.owner=? OR t.creator=? OR EXISTS(SELECT 1 FROM helpers h WHERE h.task=t.id AND h.person=?)))`;
 export function history(s,me,id=null,target=null){
   const task=Number(target)||0;
-  if(task)requireThat(s.get('SELECT 1 FROM live_tasks WHERE id=?',task),'任务不存在或已删除',404);
+  if(task)requireThat(s.get('SELECT 1 FROM live_tasks WHERE id=?',task),'任务不存在或已废弃',404);
   const args=[me.id,me.id,me.id,me.id];
   const access='(c.author=? OR c.confirmed IS NOT NULL AND '+involved+')';
   if(id){
     const c=s.get('SELECT c.* FROM conversations c WHERE c.id=? AND '+access,id,...args);
     requireThat(c,'此对话不存在或不在可见范围',404);
-    return {...c,confirmed:c.confirmed?JSON.parse(c.confirmed):null,turns:rows(s,c.id)};
+    const turns=rows(s,c.id),latest=turns.at(-1);
+    const confirmed=c.confirmed?JSON.parse(c.confirmed):null;
+    if(latest&&(!confirmed||confirmed.action==='progress'))latest.proposal=progressDraft(latest.proposal);
+    return {...c,confirmed,turns};
   }
   const list=s.all(`SELECT c.id,c.author,c.kind,c.target,c.updated,c.revision,c.confirmed IS NOT NULL AS done,
     substr(json_extract(m.input,'$.text'),1,90) AS title
@@ -39,9 +51,9 @@ function contextOf(s,me,kind,target,now){
   if(['chat','web','plain'].includes(kind))return {kind,sources:[]};
   if(kind==='create')return null;
   if(kind==='daily'){
-    const items=s.all(`SELECT t.title,t.status,t.due,t.owner=? AS responsible,t.id,
+    const items=s.all(`SELECT t.title,t.status,t.due,a.mode,t.owner=? AS responsible,t.id,
       EXISTS(SELECT 1 FROM events WHERE task=t.id AND actor=? AND at>=?) AS activeToday
-      FROM live_tasks t WHERE (t.owner=? OR EXISTS(SELECT 1 FROM helpers WHERE task=t.id AND person=?)
+      FROM live_tasks t JOIN agreements a ON a.task=t.id WHERE (t.owner=? OR EXISTS(SELECT 1 FROM helpers WHERE task=t.id AND person=?)
         OR EXISTS(SELECT 1 FROM events WHERE task=t.id AND actor=? AND at>=?))
       AND (t.status!='done' OR t.finished>=? OR t.updated>=?)
       ORDER BY activeToday DESC,t.updated DESC LIMIT 40`,me.id,me.id,today(),me.id,me.id,me.id,today(),today(),today());
@@ -58,14 +70,14 @@ function contextOf(s,me,kind,target,now){
     });
     return {kind,minutes,tasks:tasks.filter(t=>t.activeToday||t.status!=='done'&&t.due.slice(0,10)<=today(1)),tomorrow:today(1)};
   }
-  const t=s.get(`SELECT t.title,t.brief,t.criteria,a.deliverable,t.status,t.due,t.version,
+  const t=s.get(`SELECT t.title,t.brief,t.criteria,a.deliverable,a.mode,t.status,t.due,t.version,
     t.owner=? AS responsible,t.reviewer=? AS reviewer FROM live_tasks t JOIN agreements a ON t.id=a.task WHERE t.id=?`,me.id,me.id,target);
   check(t,'没有找到任务');
   const events=s.all(`SELECT e.kind,substr(e.body,1,500) AS text,e.at,e.minutes,e.actor=? AS mine FROM events e
     WHERE e.task=? AND NOT EXISTS(SELECT 1 FROM attachments WHERE event=e.id AND restricted=1)
     ORDER BY e.id DESC LIMIT 20`,me.id,target).reverse();
   const helpers=s.all('SELECT person FROM helpers WHERE task=?',target).map(r=>r.person);
-  return {kind,...t,due:deadlines.day(t.due),overdue:['todo','doing'].includes(t.status)&&deadlines.passed(t.due,now),events,helpers};
+  return {kind,...t,due:deadlines.day(t.due),overdue:t.status==='doing'&&deadlines.passed(t.due,now),events,helpers};
 }
 function reportedMinutes(text){
   if(/总计|累计|一共|总共|预计|还要|还需|计划|上次/.test(text))return null;
@@ -75,6 +87,7 @@ function reportedMinutes(text){
   return hours?Number(hours)*60+Number(extra||0):minutes?+minutes:30;
 }
 function taskPlan(data,request,me,people){
+  data=progressDraft(data);
   let action=clean(data?.action,24);
   if(!actions.includes(action))action='answer';
   if(request.context.kind==='daily')action='report';
@@ -110,14 +123,10 @@ function taskPlan(data,request,me,people){
   let date=clean(data?.date,20);
   if(action==='plan'){
     try{dateValue(date+'T00:00');if(date<request.now.slice(0,10))date=''}catch{date=''}
-  }else if(action==='extension'){
-    try{date=submissionDate(date);if(date<deadlines.earliest(request.now,request.context.due))date=''}catch{date=''}
-  }else if(action==='help'){
-    try{date=dateValue(date);if(date<=request.now)date=''}catch{date=''}
   }else date='';
-  if((action==='plan'||action==='extension')&&!date&&!questions.length)questions.push({field:'due',task:1,question:action==='extension'?'希望延期到哪一天？':'你想安排在哪一天？'});
+  if(action==='plan'&&!date&&!questions.length)questions.push({field:'due',task:1,question:'你想安排在哪一天？'});
   const minutes=Number.isInteger(data?.minutes)&&data.minutes>0&&data.minutes<=1440?data.minutes:0;
-  const target=resolve(clean(data?.target,60));
+  const target=action==='progress'?null:resolve(clean(data?.target,60));
   if(action==='progress'&&minutes&&reportedMinutes(request.text)!==minutes)warnings.push('请核对本次新增的用时，累计或预计用时不计入。');
   if(action==='progress'&&/\d/.test(body)){
     const figures=request.text.match(/\d+(?:\.\d+)?/g)||[];
@@ -188,7 +197,7 @@ export function applyProposal(s,me,p,files=[],demo=false){
   const c=header(s,clean(d.id,40));
   requireThat(c?.author===me.id,'只能确认本人的对话');
   const turn=s.get('SELECT proposal FROM conversation_turns WHERE thread=? AND revision=?',c.id,c.revision);
-  const plan=JSON.parse(turn.proposal);
+  const plan=progressDraft(JSON.parse(turn.proposal));
   requireThat(c.revision===d.revision,'对话已更新，请重新核对。',409);
   if(c.confirmed||plan.receipt){
     const saved=plan.receipt||JSON.parse(c.confirmed);
@@ -210,12 +219,12 @@ export function applyProposal(s,me,p,files=[],demo=false){
   if(kind==='daily')requireThat(c.updated.slice(0,10)===today(),'日期已变化，请重新整理今日回顾',409);
   const result=act(s,me,p,files,demo);
   const targets=action==='plan'?[]:result.tasks||[target].filter(Boolean);
-  const keys=['title','brief','requirements','deliverable','criteria','owner','reviewer','priority','due','reviewDue','risk','mode',
+  const keys=['title','brief','requirements','deliverable','criteria','owner','reviewer','needsReview','priority','due','reviewDue','risk','mode',
     'goals','parents','helpers','inputs','materials','limits','scope','context','fileRequired'];
   const select=(record,names)=>Object.fromEntries(names.filter(k=>Object.hasOwn(record,k))
-    .map(k=>[k,k==='due'||k==='proposed'?deadlines.day(record[k]):record[k]]));
+    .map(k=>[k,k==='due'?deadlines.day(record[k]):record[k]]));
   const values=action==='publishDrafts'?{items:p.items.map(t=>select(t,keys))}:
-    select(p,action==='edit'?keys:['body','minutes','target','source','day','needed','proposed','onsite','checked']);
+    select(p,action==='edit'?keys:action==='progress'?['body','minutes']:['body','minutes','target','source','day','onsite','checked']);
   const record={action,at:stamp(),request:d.request,result,values};
   if(unified){saveSnapshot(s,c,plan,record,targets);return result}
   for(const task of targets)s.run('INSERT INTO conversation_tasks(task,thread) VALUES(?,?)',task,c.id);
@@ -311,14 +320,15 @@ export async function converse(s,me,p,current,signal,ask=queryModel,search=webSe
     }
   }
   if(kind==='daily'){
-    const status={todo:'待开始',doing:'进行中',review:'待验收',done:'已验收'};
+    const status={doing:'进行中',review:'待验收',done:'已验收'};
     const mine=context.tasks.filter(t=>t.activeToday);
     const facts=mine.map(t=>{
       const event=t.events[0];
       const proof=event&&event.kind==='output'&&event.mine?'　'+event.note.slice(0,82):'';
-      return '· '+t.title+'（'+status[t.status]+'）'+proof;
+      const label=t.status==='done'&&t.mode==='none'?'已完成 · 无需验收':status[t.status];
+      return '· '+t.title+'（'+label+'）'+proof;
     });
-    const next=context.tasks.filter(t=>['todo','doing'].includes(t.status)&&t.due.startsWith(context.tomorrow));
+    const next=context.tasks.filter(t=>t.status==='doing'&&t.due.startsWith(context.tomorrow));
     const due=next.length?'\n明日到期\n'+next.slice(0,4).map(t=>'· '+t.title).join('\n'):'';
     const heading=mine.length?'今日有记录的任务'+(context.minutes?' · 已记录 '+context.minutes+' 分钟':'')+'\n'+facts.slice(0,8).join('\n'):'今天还没有我的任务动态';
     const factsBlock=[heading.slice(0,450),due.slice(0,170)].filter(Boolean).join('\n');
@@ -338,7 +348,7 @@ export async function converse(s,me,p,current,signal,ask=queryModel,search=webSe
     if(kind==='task'&&input.text.length<=3000&&p.quick===true&&(unified?route.explicit&&!prior&&!query:!c.revision)&&plan.certain&&plan.body&&
       !plan.questions.length&&!plan.warnings.length&&!risky.test(input.text)&&!risky.test(plan.body)&&
       /已|今天|完成|正在|正在做|目前|进[展度]|刚刚|做了|核对了|整理了|更新了|还差/.test(input.text)){
-      const t=s.get("SELECT * FROM live_tasks WHERE id=? AND status IN('todo','doing')",taskId);
+      const t=s.get("SELECT * FROM live_tasks WHERE id=? AND status='doing'",taskId);
       if(t&&t.version===plan.version&&(t.owner===me.id||s.get('SELECT 1 FROM helpers WHERE person=? AND task=?',me.id,t.id))){
         const minutes=reportedMinutes(input.text)===plan.minutes?plan.minutes:0;
         if(unified){

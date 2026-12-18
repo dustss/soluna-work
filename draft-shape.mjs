@@ -50,7 +50,9 @@ export function normalizeDraft(data,request,me,people){
   const items=tasks.map((t,index)=>{
     const warnings=[];
     let ownerName=keep(t.owner,60);
-    const reviewName=keep(t.reviewer,60);
+    const skipReview=tasks.length===1&&/(?:不需要|无需|不用|取消|不必|免去)(?:指定|设置|安排|走)?验收|验收人(?:留空|为空|取消|清空)/.test(request.text);
+    const reviewName=skipReview?'':keep(t.reviewer,60);
+    const needsReview=!!reviewName||!skipReview&&t.needsReview===true;
     if(!ownerName&&tasks.length===1){
       const explicit=[...source.matchAll(/(?:^|[，。；、\n\s])(?:请|请你|麻烦|帮我)?(?:给|为)\s*([^，。；\n\s]{2,16}?)\s*(?:新建|建|创建|新增|安排|分派)(?:一[项个条])?(?:任务|工作)/gu)];
       const named=explicit.at(-1)?.[1];
@@ -70,10 +72,6 @@ export function normalizeDraft(data,request,me,people){
     if(reviewer&&reviewer===owner){
       reviewer=null;
       warnings.push('负责人不能直接自验，请另选验收人。');
-    }
-    if(!reviewName&&owner){
-      const other=roster.filter(p=>p.manager&&p.id!==owner);
-      reviewer=me.manager&&owner!==me.id?me.id:other.length===1?other[0].id:null;
     }
     let due='';
     if(clean(t.due)){
@@ -99,7 +97,7 @@ export function normalizeDraft(data,request,me,people){
     const title=keep(t.title,120),brief=keep(t.brief,3000);
     check(title||brief,'没有可用的任务内容，请补充描述。');
     return {title,brief:brief||title,deliverable:keep(t.deliverable),criteria:keep(criteria),
-      owner,reviewer,due,helpers:unique(helpers),materials:keep(t.materials,2000),limits:keep(t.limits,2000),
+      owner,reviewer,needsReview,due,helpers:unique(helpers),materials:keep(t.materials,2000),limits:keep(t.limits,2000),
       priority:priorityOf(tasks.length===1?source:'',[1,2,3].includes(t.priority)?t.priority:2),inputs,warnings};
   });
   const questions=[];
@@ -111,8 +109,7 @@ export function normalizeDraft(data,request,me,people){
       for(const [i,t] of items.entries()){
         const suggestion=suggested.find(q=>q?.field===field&&q.task===i+1);
         if(t[field]&&!(suggestion&&['brief','deliverable','criteria'].includes(field)))continue;
-        
-        if(field==='owner'&&!me.manager)continue;
+        if(field==='owner'&&!me.manager||field==='reviewer'&&!t.needsReview)continue;
         const prompt=field==='due'?'':clean(suggestion?.text);
         const question=prompt&&prompt.length<=160&&!/密码|口令|密钥|API.?Key|验证码|https?:/i.test(prompt)?prompt:prompts[field];
         if(t[field]&&request.answers.some(a=>a.question===question&&a.answer))continue;

@@ -39,14 +39,16 @@ function definition(input){
     graph.set(n.id,new Set());
     const title=str(n,'title',120);
     const criteria=criteriaList(str(n,'criteria',1500));
-    check(criteria.length&&criteria.length<=30&&new Set(criteria).size===criteria.length,'「'+title+'」请填写 1 至 30 条不重复的验收标准');
+    check(criteria.length&&criteria.length<=30&&new Set(criteria).size===criteria.length,'「'+title+'」请填写 1 至 30 条不重复的完成标准');
     check(positive(n.hours)&&n.hours<=8760,'「'+title+'」请设置 1 至 8760 小时内提交');
     check([1,2,3].includes(n.priority),'优先级无效');
-    for(const k of ['owner','reviewer'])check(positive(n[k])||n[k]===0,'请选择负责人和验收人');
-    check(!n.owner||n.owner!==n.reviewer,'「'+title+'」负责人和验收人不能是同一人');
+    check(positive(n.owner)||n.owner===0,'请选择负责人');
+    const reviewer=n.reviewer==null||n.reviewer===0||n.reviewer===''?null:n.reviewer;
+    check(positive(reviewer)||reviewer===null&&!n.needsReview,'「'+title+'」请选择验收人');
+    check(n.owner!==reviewer,'「'+title+'」负责人和验收人不能是同一人');
     const node={id:n.id,title,brief:str(n,'brief'),deliverable:str(n,'deliverable',1500),
       criteria:criteria.join('\n'),materials:str(n,'materials',2000,false),priority:n.priority,
-      owner:n.owner,reviewer:n.reviewer,hours:n.hours,fileRequired:n.fileRequired===true};
+      owner:n.owner,reviewer,hours:n.hours,fileRequired:n.fileRequired===true};
     if(n.x!==undefined||n.y!==undefined){
       for(const key of ['x','y']){
         check(Number.isInteger(n[key])&&Math.abs(n[key])<=50000,'请重新整理任务布局');
@@ -82,8 +84,8 @@ function member(s,direct,id){
 function checkRoster(s,me,def){
   requireThat(member(s,me.direct,me.id)?.manager,'派发人已停用或无管理权限，请由管理员重新启用');
   for(const node of def.nodes){
-    check(member(s,me.direct,node.owner)&&member(s,me.direct,node.reviewer),
-      '请为「'+node.title+'」指定有效的负责人和验收人');
+    check(member(s,me.direct,node.owner),'请为「'+node.title+'」指定有效的负责人');
+    if(node.reviewer)check(member(s,me.direct,node.reviewer),'请为「'+node.title+'」指定有效的验收人');
   }
 }
 
@@ -115,7 +117,7 @@ function withAssignments(def,assignments){
   }));
   return definition({...def,nodes:def.nodes.map(n=>{
     const a=overrides.get(n.id);
-    return a?{...n,owner:a.owner,reviewer:a.reviewer}:n;
+    return a?{...n,owner:a.owner,reviewer:Object.hasOwn(a,'reviewer')?a.reviewer:n.reviewer,needsReview:a.needsReview}:n;
   })});
 }
 
@@ -134,7 +136,7 @@ function issueReady(s,run,direct,now){
   const context=['流程 · '+def.name+' / '+run.label,run.note].filter(Boolean).join('\n');
   for(const n of ready){
     const suffix=' · '+run.label;
-    const {task}=publish(s,me,{...n,action:'create',mode:n.reviewer===me.id?'publisher':'assigned',
+    const {task}=publish(s,me,{...n,action:'create',reviewer:n.reviewer||null,
       title:n.title.length+suffix.length<=120?n.title+suffix:n.title,
       context},id=>member(s,me.direct,id),()=>{},{workflowDue:wallTime(ms(now)+n.hours*3600000)});
     s.run('INSERT INTO workflow_steps(run,node,task) VALUES(?,?,?)',run.id,n.id,task);

@@ -10,10 +10,19 @@ soluna.dusts.me {
 		X-Robots-Tag "noindex, nofollow, noarchive"
 		-Server
 	}
+	# Optional exact paths for public domain-ownership files, managed outside releases.
+	import /etc/caddy/soluna-domain/*.caddy
 	handle {
 		reverse_proxy 127.0.0.1:8721 {
 			header_up X-Real-IP {remote_host}
 		}
+	}
+}
+
+http://soluna.dusts.me {
+	import /etc/caddy/soluna-domain/*.caddy
+	handle {
+		redir https://soluna.dusts.me{uri} 308
 	}
 }
 

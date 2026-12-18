@@ -26,9 +26,9 @@ export function saveKnowledge(s,me,p){
   let sources=existing?JSON.parse(s.get('SELECT sources FROM knowledge_versions WHERE article=? AND revision=?',existing.id,existing.revision).sources):[];
   if(p.output){
     const out=s.get(`SELECT t.id,t.title,e.id AS output FROM live_tasks t JOIN events e ON e.task=t.id
-      WHERE e.kind='output' AND e.id=? AND t.status='done' AND EXISTS(SELECT 1 FROM events a WHERE a.source=e.id AND a.kind='accept')
+      WHERE e.kind='output' AND e.id=? AND t.status='done' AND EXISTS(SELECT 1 FROM events a WHERE a.source=e.id AND a.task=t.id AND a.kind IN ('accept','complete'))
       AND NOT EXISTS(SELECT 1 FROM attachments f WHERE f.event=e.id AND f.restricted=1)`,Number(p.output));
-    requireThat(out,'请使用已验收且无受限附件的成果');
+    requireThat(out,'请使用已归档且无受限附件的成果');
     sources.push({kind:'task',...out});
   }
   if(p.origin){
@@ -69,20 +69,18 @@ export function companyContext(s,query,me){
   const terms=words(query);
   const now=stamp().slice(0,16);
   const totals=s.get(`SELECT count(*) total,coalesce(sum(status='done'),0) done,
-    coalesce(sum(status='review'),0) review,coalesce(sum(status='todo'),0) todo,
-    coalesce(sum(status='doing'),0) doing,
-    (SELECT count(DISTINCT task) FROM requests WHERE status='open' AND task IN (SELECT id FROM live_tasks)) waiting FROM live_tasks`);
+    coalesce(sum(status='review'),0) review,
+    coalesce(sum(status='doing'),0) doing FROM live_tasks`);
   totals.overdue=0;
   const goals=s.all('SELECT name,metric FROM goals ORDER BY id DESC LIMIT 20');
   const sources=[{kind:'summary',title:'公司任务统计 · '+now,facts:{totals,goals}}];
-  const tasks=s.all(`SELECT t.id,t.title,t.status,t.due,t.priority,t.brief,t.updated,t.owner,
+  const tasks=s.all(`SELECT t.id,t.title,t.status,t.due,t.priority,t.brief,t.updated,t.owner,a.mode,
     coalesce(nullif(p.nickname,''),p.name) AS ownerName,
-    (SELECT group_concat(r.kind) FROM requests r WHERE r.task=t.id AND r.status='open') waiting,
     (SELECT group_concat(g.name) FROM task_goals a JOIN goals g ON g.id=a.goal WHERE a.task=t.id) goals,
     (SELECT group_concat(u.title) FROM live_links l JOIN live_tasks u ON u.id=l.src WHERE l.dst=t.id AND u.status<>'done' AND l.kind IN ('before','part')) pendingInputs
-    FROM live_tasks t JOIN people p ON t.owner=p.id ORDER BY t.updated DESC,t.id DESC`);
+    FROM live_tasks t JOIN people p ON t.owner=p.id JOIN agreements a ON a.task=t.id ORDER BY t.updated DESC,t.id DESC`);
   const logs=s.all(`SELECT e.task,e.kind,substr(e.body,1,460) AS text,e.at FROM events e JOIN live_tasks t ON t.id=e.task
-    WHERE e.kind IN ('progress','report','decision','help','extension','resolve','output','accept','return','material','adopt','comment','question')
+    WHERE e.kind IN ('progress','report','decision','help','extension','resolve','output','accept','complete','return','material','adopt','comment','question')
     AND NOT EXISTS(SELECT 1 FROM attachments a WHERE a.event=e.id AND a.restricted=1)
     ORDER BY e.id DESC`);
   const events=new Map();
@@ -94,13 +92,13 @@ export function companyContext(s,query,me){
   const risks=/卡[在哪点]|延期|阻塞|延误|逾期|风险|障碍|求助|难点|优先/.test(query);
   for(const t of tasks){
     const notes=events.get(t.id)||[];
-    const late=['todo','doing'].includes(t.status)&&deadlines.passed(t.due,now);
+    const late=t.status==='doing'&&deadlines.passed(t.due,now);
     if(late)totals.overdue++;
     t.overdue=late;
     t.due=deadlines.day(t.due);
     t.score=rank(t.title,terms)*4+rank([t.brief,t.goals,t.ownerName,...notes.map(x=>x.text)].join(' '),terms)
       +Number(query.includes(t.ownerName))*7+Number(/我的|我负责/.test(query)&&me.id===t.owner)*6
-      +(risks?(t.waiting?10:0)+(late?8:0)+(t.pendingInputs?6:0)+(t.priority===1&&t.status!=='done'?2:0):0);
+      +(risks?(late?8:0)+(t.pendingInputs?6:0)+(t.priority===1&&t.status!=='done'?2:0):0);
   }
   const docs=articles(s).map(d=>({...d,score:rank(d.title,terms)*4+rank(d.body,terms)}));
   for(const d of docs.sort((a,b)=>b.score-a.score).filter(d=>d.score||/知识库|条目/.test(query)).slice(0,5))

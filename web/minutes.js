@@ -42,7 +42,7 @@ function minutesBody(){
     ${meetingPicks.size?btn('派发所选 '+meetingPicks.size+' 项','meetingBatch','','primary','Send'):'<small>隐藏行、图片及异常记录请逐项核对</small>'}</div>`+
     list.map(m=>{
       const t=m.task&&task(m.task),note=m.notes[0],last=m.versions[0].record.notes.at(-1);
-      const state=t?stages[t.status]:m.inTrash?'已删除':m.task?'已转任务':m.status||'待核对';
+      const state=t?stages[t.status]:m.inTrash?stages.discarded:m.task?'已转任务':m.status||'待核对';
       return `<article class="minuteRow">
         <input type="checkbox" data-pick="${m.id}" aria-label="选择第 ${m.row||m.id} 行" ${meetingPicks.has(m.id)?'checked':''} ${eligible(m)?'':'disabled'}>
         <button data-a="meetingView" data-id="${m.id}" class="minuteBody">
@@ -50,7 +50,7 @@ function minutesBody(){
           <span class="minuteTitle"><b>${esc(m.title||'未归类资料')}</b> ${m.flags.map(l=>'<small class="warning">'+esc(l)+'</small>').join(' ')}
           <p>${note?(note.kind==='result'?'交付结果 · ':'事件 · ')+esc(note.body):esc(last?.body||m.owner||'')}</p></span>
           <span class="minuteDue">${t?dueLabel(t.due):esc(m.due||'未约定')}<small>${t?nameOf(t.owner):esc(m.owner||'原时限')}</small></span>
-          <span class="tag ${t?t.status:m.status==='已完成'?'done':m.status==='进行中'?'doing':'todo'}">${esc(state)}</span>${ic('ChevronRight')}</button></article>`;
+          <span class="tag ${t?t.status:m.inTrash?'discarded':m.status==='已完成'?'done':m.status==='进行中'?'doing':'todo'}">${esc(state)}</span>${ic('ChevronRight')}</button></article>`;
     }).join('');
 }
 function archiveLink(f){
@@ -71,10 +71,10 @@ function openMinute(id){
   show(`<div class="dialogtop"><span class="tag todo">仅管理员</span><small>${minuteSource(m)}</small><div class="grow"></div>${ico('关闭','close','X')}</div><div class="inside">
     <h1>${esc(m.title||'未归类资料')}</h1>
     ${m.flags.length?'<p class="warning">'+m.flags.map(esc).join(' · ')+'</p>':''}
-    <div class="wrap tools">${m.inTrash?btn('任务已删除 · 查看回收站','trash',m.task,'outline','Archive'):m.task?btn('查看正式任务','task',m.task,'primary','ArrowUpRight'):m.title?btn(m.status==='已完成'?'发起后续任务':'转为任务','meetingPublish',id,'primary','Send'):''}
+    <div class="wrap tools">${m.inTrash?btn('查看已废弃任务','discarded',m.task,'outline','Archive'):m.task?btn('查看正式任务','task',m.task,'primary','ArrowUpRight'):m.title?btn(m.status==='已完成'?'发起后续任务':'转为任务','meetingPublish',id,'primary','Send'):''}
     ${btn('核对修订','meetingRevise',id,'outline','Pencil')}${btn('补充事件','meetingEvent',id,'outline','Plus')}${btn('补充交付结果','meetingResult',id,'outline','FolderCheck')}</div>
     ${m.task&&task(m.task)?'<div class="goodbox">当前任务 · '+nameOf(task(m.task).owner)+' · '+stages[task(m.task).status]+'<p>'+esc(S.events.find(e=>e.task===m.task&&e.kind==='output')?.body||task(m.task).deliverable)+'</p></div>':''}
-    ${m.task?S.events.filter(e=>e.task===m.task&&['progress','material','return','accept','help','extension'].includes(e.kind)).slice(0,4).map(e=>'<div class="event"><small>'+when(e.at)+'</small><div class="grow"><b>'+nameOf(e.actor)+' · '+labels[e.kind]+'</b><p>'+esc(e.body)+'</p>'+files(e)+'</div></div>').join(''):''}
+    ${m.task?S.events.filter(e=>e.task===m.task&&['progress','material','return','accept','complete','help','extension'].includes(e.kind)).slice(0,4).map(e=>'<div class="event"><small>'+when(e.at)+'</small><div class="grow"><b>'+nameOf(e.actor)+' · '+labels[e.kind]+'</b><p>'+esc(e.body)+'</p>'+files(e)+'</div></div>').join(''):''}
     <h3>新增记录 · ${m.notes.length}</h3>${m.notes.map(n=>`<div class="event">${ic(n.kind==='result'?'FolderCheck':'NotebookPen')}<div><b>${n.kind==='result'?'交付结果':'事件'}</b> <small>${esc(n.happened.replace('T',' '))} · ${nameOf(n.actor)} 记录</small><p>${pretty(n.body)}</p>
     ${S.meetingFiles.filter(f=>f.note===n.id).map(archiveLink).join('')}</div></div>`).join('')||'<p>可以继续记录发生的事情和实际交付，补录不会改变正式任务的验收结果。</p>'}
     <h3>${v.record.correction?'核对后的记录':'原始记录'}</h3>${sourceBlock(v)}
@@ -98,13 +98,13 @@ function publishMinutes(list){
     const m=list[0];
     el.title.value=m.title;
     el.brief.value=m.title;
-    fields.insertAdjacentHTML('afterbegin',`<div class="warnbox">${esc(m.team)} · ${esc(m.status||'状态待核')} · 原时限 ${esc(m.due||'空')}<p>${esc(m.detail)}</p>请核对公开标题、目标、人员和提交截止日期。原始详情、历史状态和图片仅管理员可见。</div>`);
+    fields.insertAdjacentHTML('afterbegin',`<div class="warnbox">${esc(m.team)} · ${esc(m.status||'状态待核')} · 原时限 ${esc(m.due||'空')}<p>${esc(m.detail)}</p>请核对公开标题、目标、人员和时间。原始详情、历史状态和图片仅管理员可见。</div>`);
   }else{
     el.title.parentElement.remove();el.brief.parentElement.remove();
-    fields.insertAdjacentHTML('afterbegin',`<div class="warnbox">以下事项分别按原标题和同名目标发布，共用本次填写的交付约定。请确认适合相同负责人、时限和验收标准。${list.map(m=>'<p>'+esc(m.title)+' · 原时限 '+esc(m.due||'空')+'</p>').join('')}</div>`);
+    fields.insertAdjacentHTML('afterbegin',`<div class="warnbox">以下事项分别按原标题和同名目标发布，共用本次填写的交付约定。请确认适合相同负责人、时限和完成标准。${list.map(m=>'<p>'+esc(m.title)+' · 原时限 '+esc(m.due||'空')+'</p>').join('')}</div>`);
     f.querySelector('[type=file]').closest('label').remove();
   }
-  fields.insertAdjacentHTML('beforeend','<label class="check"><input type="checkbox" required>已核实公开内容、负责人、提交截止日期与验收人</label>');
+  fields.insertAdjacentHTML('beforeend','<label class="check"><input type="checkbox" required>已核实公开内容、负责人、期限与验收方式</label>');
 }
 function meetingClick(a,id){
   if(!me.manager)return;
@@ -131,7 +131,7 @@ function meetingClick(a,id){
       return form('meetingNote',result?'补充交付结果':'补充事件','<b>'+esc(m.title||'未归类资料')+'</b>'+
         input('实际发生时间 · 北京时间','happened',S.now.slice(0,16),'datetime-local')+
         area(result?'交付的内容、去向与证明':'发生了什么，后续需要谁跟进？','body')+
-        '<label>附件 · 仅管理员可见<input type="file" name="files" multiple></label><p>记入会议历史。正式任务仍需按约定提交和验收。</p>',
+        '<label>附件 · 仅管理员可见<input type="file" name="files" multiple></label><p>记入会议历史。正式任务仍需按约定提交成果。</p>',
         {meeting:m.id,kind:result?'result':'event'},'添加记录');
     }
     case 'meetingHistory':return pop('导入历史',S.batches.map(b=>`<article class="entry"><b>${esc(b.original)}</b><p>${esc(b.imported.replace('T',' '))} · ${b.actor?nameOf(b.actor):'本机初始化'}</p>

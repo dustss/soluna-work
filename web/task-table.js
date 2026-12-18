@@ -34,19 +34,17 @@ function taskTable(){
       <div class="boardTabs" id="taskTabs">${tabs}</div>
       <div class="taskFilters">
         <select id="person" aria-label="筛选负责人或协作人"><option value="0">全部成员</option>${peopleOptions(person)}</select>
-        ${btn('回收站'+(S.trash?.length?' '+S.trash.length:''),'trash','','ghost','Archive')}
       </div>
     </div>
     <div class="taskScroll">${body}</div></section>`;
 }
 function taskResults(){
   const q=search.trim().toLowerCase(),byNumber=q.match(/^[#＃](\d+)$/);
-  const latest=new Map(),discussion=new Set(),issues=new Map();
+  const latest=new Map(),discussion=new Set();
   for(const e of S.events){
     if(!latest.has(e.task)&&['progress','material','return','output'].includes(e.kind))latest.set(e.task,e.body);
     if(q&&!byNumber&&e.body?.toLowerCase().includes(q))discussion.add(e.task);
   }
-  for(const r of S.requests)if(r.status==='open'&&!issues.has(r.task))issues.set(r.task,r.kind==='extension'?'延期申请':'待协助');
   const names=new Map(S.people.map(p=>[p.id,fullName(p)])),goals=new Map(S.goals.map(g=>[g.id,g.name]));
   const found=S.tasks.filter(t=>{
     if(person&&t.owner!==person&&!t.helpers.includes(person))return false;
@@ -55,10 +53,12 @@ function taskResults(){
       names.get(t.owner),names.get(t.reviewer),...t.helpers.map(id=>names.get(id)),...t.goals.map(id=>goals.get(id))]
       .join(' ').toLowerCase().includes(q);
   });
+  const discarded=discardedTasks();
   const tabs=Object.entries(taskFilters()).map(([key,label])=>{
-    const count=found.filter(t=>taskInTab(t,key)).length;
+    const count=key==='discarded'?discarded.length:found.filter(t=>taskInTab(t,key)).length;
     return `<button type="button" data-a="tab" data-id="${key}" class="${key===tab?'current':''}" aria-pressed="${key===tab}">${label}<small>${count}</small></button>`;
   }).join('');
+  if(tab==='discarded')return {tabs,body:discardedRows(discarded)};
   const list=found.filter(t=>taskInTab(t,tab));
   const filtered=q||person||tab!=='all';
   const body=list.length?`<table class="taskTable" aria-label="全部任务">
@@ -66,22 +66,22 @@ function taskResults(){
       <th class="taskReviewer" scope="col">验收人</th><th class="taskPriority" scope="col">优先级</th>
       <th class="taskDeadline" scope="col">提交截止</th><th class="taskStatus" scope="col">状态</th>
       <th class="taskActions" scope="col">操作</th></tr></thead>
-    <tbody>${list.map(t=>taskTableRow(t,latest.get(t.id)||t.brief,issues.get(t.id))).join('')}</tbody>
+    <tbody>${list.map(t=>taskTableRow(t,latest.get(t.id)||t.brief)).join('')}</tbody>
   </table>`:empty(filtered?'没有匹配的任务':'暂无任务，点击右上角「新建任务」开始派发','ListChecks',
     filtered?btn('清除筛选','clearTaskFilters','','outline'):'');
   return {tabs,body:body+more()};
 }
-function taskTableRow(t,progress,issue){
+function taskTableRow(t,progress){
   const id=t.id,overdue=late(t);
   const priority=['','紧急','常规','较低'][t.priority];
   const reviewLate=t.status==='review'&&t.reviewDue&&t.reviewDue<S.now.slice(0,16);
   const due=dueLabel(t.due);
   return `<tr data-task="${id}">
     <td><button type="button" class="taskSubject" data-a="task" data-id="${id}" title="${esc(t.title)}">
-      <b>${esc(t.title)}</b><small>#${id}　${issue?'<span class="warning">'+issue+' · </span>':''}${esc(progress)}</small>
+      <b>${esc(t.title)}</b><small>#${id}　${esc(progress)}</small>
     </button></td>
     <td><div class="taskPerson" title="${esc(fullName(personOf(t.owner)))}">${avatar(t.owner)}<span>${nameOf(t.owner)}</span></div></td>
-    <td class="taskReviewer" title="${esc(fullName(personOf(t.reviewer)))}">${t.pendingReviewer?'<span class="warning">待交接</span>':t.mode==='unconfirmed'?'待指定':t.mode==='self'?'自验':nameOf(t.reviewer)}</td>
+    <td class="taskReviewer" title="${t.mode==='none'?'无需验收':esc(fullName(personOf(t.reviewer)))}">${t.mode==='none'?'无需验收':t.pendingReviewer?'<span class="warning">待交接</span>':t.mode==='unconfirmed'?'待指定':t.mode==='self'?'自验':nameOf(t.reviewer)}</td>
     <td class="taskPriority">${t.priority===1?'<span class="urgentMark">'+ic('Flag')+priority+'</span>':priority}</td>
     <td class="taskDeadline ${overdue?'urgent':''}" title="${esc(deadlines.day(t.due))}">${esc(due)}
       ${overdue?'<small>已逾期</small>':reviewLate?'<small class="urgent">验收逾期</small>':t.finished?'<small>'+when(t.finished)+' 完成</small>':''}</td>
@@ -102,7 +102,6 @@ document.addEventListener('input',e=>{
     search=e.target.value;
     updateTaskTable();
   }
-  if(e.target.id==='trashSearch')$('#trashRows').innerHTML=trashRows(e.target.value);
 });
 function tableEditor(t=null){
   const basic=t&&(!open(t)||t.pendingReviewer||t.mode==='self'&&t.creator!==me.id);
@@ -131,37 +130,34 @@ function confirmTaskDelete(id){
   const paused=children(t).filter(c=>open(c)&&c.mode==='self'&&c.parents.length===1);
   const notes=[
     links.length&&'与其他任务的 '+links.length+' 条关联将暂停，关联任务不会被删除。',
-    links.some(l=>l.src===id&&l.kind!=='related'&&open(task(l.dst)))&&'删除期间，后续任务可跳过这项前置条件提交。',
+    links.some(l=>l.src===id&&l.kind!=='related'&&open(task(l.dst)))&&'任务废弃期间，后续任务可跳过这项前置条件提交。',
     paused.length&&paused.length+' 项子任务将暂停自验，直至恢复上级或调整验收方式。',
-    uses.length&&uses.length+' 项任务已采用这里的成果，恢复前无法打开原件。',
-    pending(id).length&&pending(id).length+' 条待处理申请也将暂停。'
+    uses.length&&uses.length+' 项任务已采用这里的成果，恢复前无法打开原件。'
   ].filter(Boolean);
   form('delete','删除任务',
     `<div class="taskNote">${status(t)}<p>#${id} · ${nameOf(t.owner)} 负责</p></div><b>${esc(t.title)}</b>
-      <p>这项任务将从团队列表、待办和统计中移除。管理员可从回收站恢复，原进度、附件和验收记录都会保留。</p>
+      <p>删除后，任务将进入「已废弃」，移出待办和统计。原进度、附件和验收记录都会保留，管理员可恢复到「${stages[t.status]}」。</p>
       ${notes.length?'<div class="warnbox">'+notes.map(n=>'<p>'+n+'</p>').join('')+'</div>':''}`,
     {task:id,version:t.version,confirmed:true},'确认删除');
   dialog.querySelector('form').returnToList=true;
   dialog.querySelector('.footer .outline').focus();
 }
-function trashRows(word=''){
-  const q=word.trim().toLowerCase().replace(/^＃/,'#');
-  const list=S.trash.filter(t=>/^#\d+$/.test(q)?t.id===+q.slice(1):
-    [t.id,t.title,fullName(personOf(t.owner)),fullName(personOf(t.actor))].join(' ').toLowerCase().includes(q));
-  return list.map(t=>`<article class="trashRow">
-    <div class="grow"><b>${esc(t.title)}</b>
-      <p>#${t.id} · ${nameOf(t.owner)} 负责 · ${stages[t.status]}</p>
-      <small>${nameOf(t.actor)} 于 ${esc(t.deletedAt.slice(0,16).replace('T',' '))} 删除</small>
-    </div>${btn('恢复','restoreTask',t.id,'outline','RefreshCcw')}</article>`).join('')||
-    empty(S.trash.length?'没有匹配的任务':'回收站是空的','Archive');
+function discardedTasks(){
+  const q=search.trim().toLowerCase().replace(/^＃/,'#');
+  return (S.trash||[]).filter(t=>{
+    if(person&&t.owner!==person&&!t.helpers.includes(person))return false;
+    if(/^#\d+$/.test(q))return t.id===+q.slice(1);
+    return !q||[t.id,t.title,...[t.owner,t.actor,...t.helpers].map(id=>fullName(personOf(id)))].join(' ').toLowerCase().includes(q);
+  });
 }
-function openTrash(id){
-  if(!me.manager)return;
-  const query=id?'#'+id:'';
-  pop('回收站 · '+S.trash.length,
-    (S.trash.length?'<input type="search" id="trashSearch" value="'+esc(query)+'" placeholder="搜索任务、编号或成员" aria-label="搜索回收站">':'')+
-    '<div id="trashRows">'+trashRows(query)+'</div>');
-  dialog.classList.add('trashDialog');
+function discardedRows(list){
+  if(!list.length)return empty(S.trash?.length?'没有匹配的已废弃任务':'暂无已废弃任务','Archive',
+    search||person?btn('清除筛选','clearTaskFilters','','outline'):'');
+  return list.map(t=>`<article class="discardedRow" data-task="${t.id}">
+    <div class="grow"><b>${esc(t.title)}</b>
+      <p>#${t.id} · ${nameOf(t.owner)} 负责 · 废弃前为${stages[t.previousStatus]}</p>
+      <small>${nameOf(t.actor)} 于 ${esc(t.deletedAt.slice(0,16).replace('T',' '))} 废弃</small>
+    </div>${status(t)}${btn('恢复','restoreTask',t.id,'outline','RefreshCcw')}</article>`).join('');
 }
 async function restoreTask(id){
   const t=S.trash?.find(t=>t.id===id);
@@ -171,17 +167,16 @@ async function restoreTask(id){
     const r=await request('action',{action:'restore',task:id,version:t.version});
     if(!r)return;
     close();await refresh();
-    if(taskTableActive())tableSaved(r,'restore');
-    else notify('任务已恢复');
+    notify('任务 #'+id+' 已恢复到「'+stages[t.previousStatus]+'」');
   }catch(e){
-    if(e.status===409){close();await refresh();return notify('回收站已更新，请重新查看')}
+    if(e.status===409){close();await refresh();return notify('任务已更新，请重新查看')}
     throw e;
   }finally{saving=false}
 }
 function tableSaved(r,action){
-  if(r.deleted)return notify('任务 #'+r.deleted+' 已移入回收站');
-  const id=r.restored||r.task,row=$('.taskTable tr[data-task="'+id+'"]');
-  const message=action==='create'?'已发布':r.restored?'已恢复':'已保存';
+  if(r.deleted)return notify('任务 #'+r.deleted+' 已移入「已废弃」');
+  const id=r.task,row=$('.taskTable tr[data-task="'+id+'"]');
+  const message=action==='create'?'已发布':'已保存';
   if(row){
     row.scrollIntoView({block:'nearest'});
     row.classList.add('taskSaved');

@@ -2,7 +2,7 @@
 // are independent of the legacy tree projection. Never infer consent from depth.
 export function migrateStation({db,tx,get}){
   const version=get('PRAGMA user_version').user_version;
-  if(version>6)throw Error('请使用匹配此数据库版本的任务驿站服务');
+  if(version>8)throw Error('请使用匹配此数据库版本的任务驿站服务');
   if(version<4)tx(()=>db.exec(`
     CREATE TABLE task_goals(
       task INTEGER NOT NULL REFERENCES tasks, goal INTEGER NOT NULL REFERENCES goals,
@@ -90,6 +90,35 @@ export function migrateStation({db,tx,get}){
       task INTEGER NOT NULL UNIQUE REFERENCES tasks, PRIMARY KEY(run,node)
     );
     PRAGMA user_version=6;
+  `));
+  // Preserve the exact state to restore, including submissions awaiting review.
+  // No synthetic progress, completion or deletion events during conversion.
+  if(version<7)tx(()=>db.exec(`
+    UPDATE tasks SET status='doing' WHERE status='todo';
+    ALTER TABLE task_trash ADD COLUMN previousStatus TEXT NOT NULL DEFAULT 'doing'
+      CHECK(previousStatus IN ('doing','review','done'));
+    UPDATE task_trash SET previousStatus=(SELECT status FROM tasks WHERE id=task_trash.task);
+    UPDATE tasks SET status='discarded' WHERE id IN (SELECT task FROM task_trash);
+    DROP VIEW live_tasks;
+    CREATE VIEW live_tasks AS SELECT * FROM tasks WHERE status!='discarded';
+    PRAGMA user_version=7;
+  `));
+  // An explicit no-review agreement is different from a legacy task awaiting
+  // confirmation or a reviewer who has left the company. Keep every old mode.
+  if(version<8)tx(()=>db.exec(`
+    CREATE TABLE agreements_v8(
+      task INTEGER PRIMARY KEY REFERENCES tasks,
+      deliverable TEXT NOT NULL, context TEXT NOT NULL DEFAULT '', scope TEXT NOT NULL DEFAULT '',
+      materials TEXT NOT NULL DEFAULT '', limits TEXT NOT NULL DEFAULT '',
+      mode TEXT NOT NULL CHECK(mode IN('none','publisher','assigned','self','unconfirmed')),
+      risk TEXT NOT NULL CHECK(risk IN('low','normal','high')),
+      grantedBy INTEGER REFERENCES people, fileRequired INTEGER NOT NULL DEFAULT 0,
+      reviewDue TEXT
+    );
+    INSERT INTO agreements_v8 SELECT task,deliverable,context,scope,materials,limits,mode,risk,grantedBy,fileRequired,reviewDue FROM agreements;
+    DROP TABLE agreements;
+    ALTER TABLE agreements_v8 RENAME TO agreements;
+    PRAGMA user_version=8;
   `));
 }
 

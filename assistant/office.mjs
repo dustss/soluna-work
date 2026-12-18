@@ -82,7 +82,7 @@ export async function runOffice({s,me,model,route,input,signal,ask,allowHarness=
     if(!ledger.artifact)return ledger;
     const data=ledger.artifact;
     const owners=/按(?:人|负责人|员工|成员|同事)|每(?:个人|人|位同事)|各(?:人|负责人|成员|员工)|人员分布/.test(input.text);
-    const counts=new Map(owners?[]:[['待开始',0],['进行中',0],['待验收',0],['已完成',0]]);
+    const counts=new Map(owners?[]:[['进行中',0],['待验收',0],['已完成',0]]);
     for(const row of data.rows){
       const label=row[owners?2:3];counts.set(label,(counts.get(label)||0)+1);
     }

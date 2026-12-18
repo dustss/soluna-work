@@ -4,10 +4,9 @@ const deadlines=(()=>{
   const day=value=>typeof value==='string'?value.slice(0,10):'';
   const at=value=>value?.length===10?value+'T19:00':value;
   const next=date=>new Date(Date.parse(day(date)+'T00:00Z')+86400000).toISOString().slice(0,10);
-  function earliest(now,previous=''){
+  function earliest(now){
     const today=day(now);
-    const first=now<at(today)?today:next(today);
-    return previous&&day(previous)>=first?next(previous):first;
+    return now<at(today)?today:next(today);
   }
   function passed(value,now){
     if(!value)return false;

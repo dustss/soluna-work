@@ -149,7 +149,7 @@
  .wfZoom{bottom:10px;right:10px}
  .wfKeys{gap:6px 12px}
  .wfAssign,.wfDates{grid-template-columns:repeat(2,minmax(0,1fr));gap:7px}
- .wfAssign>div{grid-column:1/-1}
+ .wfAssign>div:first-child{grid-column:1/-1}
  .wfAssign small{display:inline;margin-left:6px}
  .wfEditor .footer{gap:4px;flex-wrap:wrap}
  .wfEditor .footer .btn{padding:6px 9px}

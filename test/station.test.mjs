@@ -6,7 +6,7 @@ import {tmpdir} from 'node:os';
 import {DatabaseSync} from 'node:sqlite';
 import {openStore,today,stamp} from '../db.mjs';
 import {act,state} from '../work.mjs';
-import {companyContext} from '../knowledge.mjs';
+import {companyContext,saveKnowledge} from '../knowledge.mjs';
 import {taskLedger} from '../assistant/ledger.mjs';
 import deadlines from '../web/deadlines.js';
 import {setupMinutes,meetingState,prepareImport,readMinutes} from '../minutes.mjs';
@@ -33,7 +33,7 @@ test('新建任务只需合并的交付要求、指定验收人和提交截止�
   const {go,task,spec,submit,view,out}=fixture(t);
   const {title,brief,priority,owner,due}=spec;
   const form={title,brief,priority,owner,due,reviewer:2,requirements:'  提交清单  \n\n 按型号汇总  '};
-  for(const invalid of [{requirements:''},{requirements:'  '},{reviewer:owner},{reviewer:undefined},{due:''}])
+  for(const invalid of [{requirements:''},{requirements:'  '},{reviewer:owner},{reviewer:undefined,needsReview:true},{due:''}])
     assert.throws(()=>go(2,'create',{...form,...invalid}));
   const id=go(2,'create',form).task;
   const first=task(id);
@@ -75,12 +75,12 @@ test('旧任务分开记录的交付物、验收清单和验收期限在普通�
   assert.equal(task(id).reviewDue,reviewDue);
 });
 
-test('北京 19 点切换可选日期，跨年、闰日和延期均按自然日计算',()=>{
+test('北京 19 点切换可选日期，跨年和闰日均按自然日计算',()=>{
   assert.equal(deadlines.earliest('2026-12-31T18:59:59'),'2026-12-31');
   assert.equal(deadlines.earliest('2026-12-31T19:00:00'),'2027-01-01');
   assert.equal(deadlines.earliest('2028-02-28T23:59:59'),'2028-02-29');
-  assert.equal(deadlines.earliest('2028-02-29T00:01:00','2028-02-28'),'2028-02-29');
-  assert.equal(deadlines.earliest('2028-02-28T13:20:00','2028-02-29T12:00'),'2028-03-01');
+  assert.equal(deadlines.earliest('2028-02-29T00:01:00'),'2028-02-29');
+  assert.equal(deadlines.next('2028-02-29T12:00'),'2028-03-01');
   assert(!deadlines.passed('2026-12-31','2026-12-31T18:59:59'));
   assert(deadlines.passed('2026-12-31','2026-12-31T19:00:00'));
   assert(!deadlines.passed('2026-12-31T21:00','2026-12-31T19:30:00'));
@@ -114,27 +114,123 @@ test('手动输入只保存日期，发布、验收、逾期统计和导出采�
   assert.equal(totals().overdue,0);
 });
 
-test('延期须晚于原截止日，审批时复核有效期及另约的验收时刻',t=>{
-  let now='2027-01-01T10:00';
-  t.mock.method(Date,'now',()=>Date.parse(now+'+08:00'));
-  const {go,create,task,view}=fixture(t);
-  const id=create({due:today(),reviewDue:today(1)+'T12:00'});
-  const request=proposed=>go(1,'extension',{task:id,proposed,body:'补充资料'});
-  assert.throws(()=>request(today()+'T23:59'),/原截止日期/);
-  request(today(1)+'T08:30');
-  const pending=view(1).requests[0];
-  assert.equal(pending.proposed,today(1));
-  const approve=reviewDue=>go(2,'resolve',{task:id,request:pending.id,body:'同意延期',reviewDue});
-  assert.throws(()=>approve(today(1)+'T18:59'),/验收期限/);
-  assert.equal(task(id).due,today());
-  approve(today(1)+'T20:30');
-  assert.equal(task(id).due,today(1));
-  assert.equal(task(id).originalDue,today());
-  assert.equal(task(id).reviewDue,today(1)+'T20:30');
-  request(today(2));
-  now='2027-01-03T19:00';
-  assert.throws(()=>go(2,'resolve',{task:id,request:view(1).requests[0].id,body:'同意延期'}),/申请日期已过/);
-  assert.equal(task(id).due,'2027-01-02');
+function oldExtension(s,id){
+  const event=s.event(id,1,'extension','补充资料');
+  const request=s.insert("INSERT INTO requests(task,event,applicant,kind,proposed) VALUES(?,?,1,'extension',?)",id,event,today(2));
+  return s.get('SELECT * FROM requests WHERE id=?',request);
+}
+
+test('延期只记进展，历史申请不可处理，不改截止、验收时间或阻止交付',t=>{
+  const {go,create,task,view,s,spec,submit,accept}=fixture(t);
+  const id=create({reviewDue:today(2)+'T12:00'});
+  const pending=oldExtension(s,id);
+  const before=task(id),events=view(1).events;
+  for(const [user,action] of [[1,'extension'],[1,'withdraw'],[2,'resolve'],[2,'reject']])
+    assert.throws(()=>go(user,action,{task:id,request:pending.id,body:'补充',proposed:today(3)}),/更新进展/);
+  assert.throws(()=>go(2,'edit',{...spec,task:id,version:before.version,due:today(3)}),/不能直接修改/);
+  assert.deepEqual(view(1).events,events);
+  assert.deepEqual(task(id),before);
+  const body='仓库停电，预计延期 2 天。';
+  go(1,'progress',{task:id,body});
+  assert.equal(view(2).events[0].kind,'progress');
+  assert.equal(view(2).events[0].body,body);
+  assert.deepEqual(view(2).requests,[]);
+  assert.deepEqual(view(1).requests,[]);
+  submit(id);accept(id);
+  assert.equal(task(id).status,'done');
+  for(const key of ['due','originalDue','reviewDue'])assert.equal(task(id)[key],before[key]);
+  assert.deepEqual(s.get('SELECT * FROM requests WHERE id=?',pending.id),pending);
+});
+
+test('进展和交付都能只上传文件，仍遵守必交附件约定',t=>{
+  const {go,create,view,submit,out}=fixture(t);
+  const id=create({fileRequired:true});
+  go(1,'progress',{task:id},[{filename:'现场.jpg',bytes:4,key:'initial'}]);
+  assert.equal(view(1).events[0].body,'已添加进展附件');
+  assert.throws(()=>submit(id),/约定的成果文件/);
+  submit(id,{body:''},[{filename:'结果.pdf',bytes:8,key:'final'}]);
+  assert.equal(out(id).body,'已提交成果附件');
+  assert.equal(view(2).files.length,2);
+});
+
+test('无验收人时提交即完成，保留交付约束、文件和可采用版本，不生成验收通过记录',t=>{
+  const {s,go,create,task,submit,out,view,user,spec}=fixture(t);
+  const {reviewer,mode,...data}=spec;
+  const id=go(1,'create',{...data,helpers:[3],goals:[1],fileRequired:true}).task;
+  const before=task(id);
+  assert.equal(before.status,'doing');
+  assert.equal(before.mode,'none');
+  assert.equal(before.reviewer,null);
+  const dst=create({title:'使用核对结果',reviewer:null,reviewDue:today(2)+'T12:00'});
+  assert.equal(task(dst).mode,'none');
+  assert.equal(task(dst).reviewDue,null);
+  go(2,'link',{task:dst,kind:'before',other:id});
+  go(3,'progress',{task:id,body:'清点完毕'});
+  assert.equal(task(id).status,'doing');
+  assert.throws(()=>go(3,'output',{task:id,version:task(id).version,body:'替交'}),/负责人/);
+  assert.throws(()=>submit(id),/成果文件/);
+  assert.throws(()=>submit(dst),/请先采用/);
+  submit(id,{body:''},[{filename:'核对结果.txt',bytes:9,key:'final-direct'}]);
+  const done=task(id),event=out(id),v=view(1);
+  assert.equal(done.status,'done');
+  assert.ok(done.submitted&&done.finished);
+  assert.equal(event.target,null);
+  assert.equal(v.goals[0].done,1);
+  assert.equal(v.files[0].event,event.id);
+  assert.equal(v.submissions[0].mode,'none');
+  assert.equal(v.submissions[0].reviewer,null);
+  assert.deepEqual(v.events.filter(e=>e.task===id&&e.source===event.id).map(e=>e.kind),['complete']);
+  assert(!v.events.some(e=>e.kind==='accept'));
+  assert.throws(()=>go(2,'accept',{task:id,source:event.id}));
+  assert.throws(()=>submit(id));
+  go(1,'adopt',{task:dst,source:event.id});
+  assert.throws(()=>submit(dst,{body:'',onsite:true}),/成果说明/);
+  submit(dst);
+  assert.equal(task(dst).status,'done');
+  assert.deepEqual(view(1).submissions.find(r=>r.event===out(dst).id).sources,[event.id]);
+  assert.ok(saveKnowledge(s,user(1),{asUser:1,confirmed:true,title:'核对方式',body:'逐一复核',output:event.id}).id);
+});
+
+test('勾选须指定验收人，未勾选无验收时间，验收变更仅限发布人并防止绕过原约定',t=>{
+  const {go,task,create,spec,view,submit,out}=fixture(t);
+  assert.throws(()=>create({needsReview:true,reviewer:null,mode:'assigned'}),/验收人/);
+  assert.throws(()=>create({needsReview:true,reviewer:null,mode:'publisher'}),/验收人/);
+  assert.throws(()=>create({mode:'none',reviewer:2}),/验收人/);
+  assert.throws(()=>create({mode:'assigned',reviewer:88}),/有效成员/);
+  const id=create({mode:'none',reviewer:null});
+  const review={...spec,mode:'assigned',reviewer:3,needsReview:true,reviewDue:today(2)+'T12:00'};
+  go(2,'edit',{...review,task:id,version:1});
+  assert.equal(task(id).reviewer,3);
+  assert.throws(()=>submit(id,{version:1}),e=>e.status===409);
+  const clear={...spec,mode:'none',reviewer:null,needsReview:false,task:id,version:2};
+  assert.throws(()=>go(4,'edit',clear),/发布人/);
+  assert.throws(()=>go(1,'edit',clear));
+  const {reviewer,mode,...unchanged}=spec;
+  go(2,'edit',{...unchanged,task:id,version:2,title:'标题调整'});
+  assert.equal(task(id).reviewer,3);
+  assert.equal(task(id).reviewDue,review.reviewDue);
+  submit(id,{mode:'none',reviewer:null});
+  assert.equal(task(id).status,'review');
+  assert.equal(out(id).target,3);
+  assert.throws(()=>go(2,'accept',{task:id,source:out(id).id}));
+  go(3,'return',{task:id,source:out(id).id,body:'请重新核对'});
+  assert.equal(task(id).status,'doing');
+  go(2,'edit',{...clear,version:task(id).version});
+  assert.equal(task(id).reviewDue,null);
+  assert.match(view(1).events[0].body,/无需验收/);
+  submit(id);
+  assert.equal(task(id).status,'done');
+  assert.deepEqual(view(1).submissions.map(r=>r.reviewer),[3,null]);
+});
+
+test('已完成清单包含两种流程，已验收清单只包含实际验收的任务',t=>{
+  const {s,user,create,submit,accept}=fixture(t);
+  const direct=create({reviewer:''}),reviewed=create();
+  submit(direct);submit(reviewed);accept(reviewed);
+  const ids=text=>taskLedger(s,user(2),{text,now:stamp()}).artifact.rows.map(r=>r[0]);
+  assert.deepEqual(ids('导出已完成任务，不含已废弃'),[direct,reviewed]);
+  assert.deepEqual(ids('导出已验收任务'),[reviewed]);
+  assert.deepEqual(ids('导出无需验收的任务'),[direct]);
 });
 
 test('本人验收必须有发布人明确授权、低风险、上级和完整清单，换人后原授权失效',t=>{
@@ -151,7 +247,7 @@ test('本人验收必须有发布人明确授权、低风险、上级和完整�
   assert.throws(()=>submit(id,{checked}));
   go(3,'output',{task:id,checked,version:2});
   assert.equal(task(id).status,'done');
-  assert.equal(task(parent).status,'todo');
+  assert.equal(task(parent).status,'doing');
   assert.equal(view(1).submissions[0].owner,3);
   assert.equal(view(3).events.find(e=>e.kind==='accept').target,3);
   assert.deepEqual(view(1).submissions[0].checked,checked);
@@ -202,25 +298,27 @@ test('同一个任务挂两个上级和目标，可双向参考，阻止混合�
   assert.equal(s.get("SELECT count(*) n FROM tasks WHERE status='done'").n,1);
 });
 
-test('个人排序、计划、求助承诺、实际到位与延期决策各自独立',t=>{
-  const {go,task,create,submit,spec,view}=fixture(t);
+test('个人排序、计划和进展不改期限，历史求助和延期不计入待办或导出',t=>{
+  const {go,task,create,submit,spec,view,s,user}=fixture(t);
   const a=create(),b=create();
   go(1,'plan',{task:a,day:today(3)});go(1,'order',{tasks:[b,a]});
   assert.equal(view(2).plans.length,0);
   assert.equal(view(1).plans.find(r=>r.task===a).position,1);
   assert.equal(task(a).due,spec.due);
   assert.throws(()=>go(4,'plan',{task:a,day:today()}));
-  go(1,'help',{task:a,body:'请确认物料',target:3,needed:today(1)+'T10:00'});
-  const request=view(1).requests[0].id;
-  go(3,'commit',{task:a,request,body:'安排复核',promised:today(1)+'T09:00'});
-  assert.equal(view(1).requests[0].status,'open');
-  assert.throws(()=>submit(a));
-  go(1,'resolve',{task:a,request,body:'已收到'});
-  go(1,'extension',{task:a,proposed:today(4),body:'还需整理'});
+  const old=s.event(a,1,'help','请确认物料');
+  const legacy=s.insert("INSERT INTO requests(task,event,applicant,kind) VALUES(?,?,1,'help')",a,old);
+  go(1,'progress',{task:a,body:'还缺一批物料，需要同事一起复核。'});
+  const context=()=>companyContext(s,'有哪些卡点',user(2));
+  const ledger=()=>taskLedger(s,user(2),{text:'公司任务清单',now:stamp()}).artifact.rows.find(r=>r[0]===a);
+  oldExtension(s,a);
+  assert(!('waiting' in context()[0].facts.totals));
+  assert(!('waiting' in context().find(r=>r.kind==='task'&&r.id===a).facts));
+  assert.equal(ledger()[6],'—');
+  assert.equal(view(1).requests.length,0);
   assert.equal(task(a).due,spec.due);
-  go(2,'resolve',{task:a,request:view(1).requests[0].id,body:'同意'});
-  assert.equal(task(a).originalDue,spec.due);assert.equal(task(a).due,today(4));
-  assert(view(1).requests.every(r=>r.status==='resolve'));
+  assert.throws(()=>go(2,'resolve',{task:a,request:legacy,body:'误点旧申请'}),/更新进展/);
+  submit(a);
 });
 
 test('会议预览不写入，按来源去重，更新保留旧值，补录不触发验收，批量发布可回滚且不带出备注',t=>{
@@ -268,6 +366,10 @@ test('会议预览不写入，按来源去重，更新保留旧值，补录不�
   go(2,'restore',{task:first,version:view(2).trash[0].version});
   assert.equal(list()[0].task,first);
   assert.equal(view(1).tasks.find(t=>t.id===first).status,'doing');
+  const followup=go(2,'meetingPublish',{...plan,items:[3],reviewer:null,needsReview:false}).task;
+  assert.equal(view(1).tasks.find(t=>t.id===followup).reviewer,null);
+  go(1,'output',{task:followup,version:1,body:'后续资料已补齐'});
+  assert.equal(view(1).tasks.find(t=>t.id===followup).status,'done');
 });
 
 test('管理者对送审和完成任务只改基本信息，不能更改原约定、归属和交付快照',t=>{
@@ -304,9 +406,8 @@ test('删除必须确认并核对权限和版本，历史查询、待办、附�
   const other=create({title:'保留任务'});
   go(1,'focus',{task:id,on:true});
   go(1,'progress',{task:id,body:'复核中',restricted:true},[{filename:'图纸.pdf',bytes:123,key:'one'}]);
-  go(1,'help',{task:id,body:'确认数量',target:3});
+  const request=oldExtension(s,id);
   const current=task(id),p={task:id,version:current.version,confirmed:true};
-  const request=view(2).requests[0];
   assert.throws(()=>go(1,'delete',p),e=>e.status===403);
   assert.throws(()=>go(2,'delete',{...p,confirmed:false}),/确认/);
   assert.throws(()=>go(2,'delete',{...p,version:1}),e=>e.status===409);
@@ -320,12 +421,16 @@ test('删除必须确认并核对权限和版本，历史查询、待办、附�
     assert.equal(v.goals[0].total,0);
   }
   const context=companyContext(s,'全公司任务进展',user(2));
-  assert.equal(context[0].facts.totals.waiting,0);
+  assert(!('waiting' in context[0].facts.totals));
   assert.equal(context[0].facts.totals.total,1);
   assert(!context.some(r=>r.kind==='task'&&r.id===id));
   assert.deepEqual(taskLedger(s,user(2),{text:'公司任务清单',now:stamp()}).artifact.rows.map(r=>r[0]),[other]);
   const bin=view(2).trash;
   assert.equal(bin.length,1);
+  assert.equal(bin[0].status,'discarded');
+  assert.equal(s.get('SELECT status FROM tasks WHERE id=?',id).status,'discarded');
+  assert.equal(bin[0].previousStatus,'doing');
+  assert.deepEqual(bin[0].helpers,[3]);
   assert.equal(bin[0].actor,2);
   assert.equal(bin[0].title,current.title);
   assert(!('brief' in bin[0]));
@@ -344,11 +449,12 @@ test('删除必须确认并核对权限和版本，历史查询、待办、附�
   assert.deepEqual(view(1).focus,[id]);
   assert.equal(view(1).files.length,1);
   assert.equal(view(1).goals[0].total,1);
-  assert.deepEqual(view(1).requests[0],request);
+  assert.deepEqual(view(1).requests,[]);
+  assert(view(1).events.some(e=>e.id===request.event&&e.kind==='extension'));
   assert.equal(task(id).status,current.status);
   assert.deepEqual(view(1).events.slice(0,2).map(e=>[e.kind,e.actor]),[['restore',4],['delete',2]]);
-  go(2,'resolve',{task:id,request:request.id,body:'已确认'});
-  assert.equal(view(1).requests[0].status,'resolve');
+  assert.throws(()=>go(2,'resolve',{task:id,request:request.id,body:'已确认'}),/更新进展/);
+  assert.deepEqual(s.get('SELECT * FROM requests WHERE id=?',request.id),request);
 });
 
 test('删除上级暂停自验，删除子任务暂停依赖，恢复不会追溯改变已送审版本',t=>{
@@ -369,7 +475,7 @@ test('删除上级暂停自验，删除子任务暂停依赖，恢复不会追�
   restore(child);
   accept(parent);
   assert.equal(task(parent).status,'done');
-  assert.equal(task(child).status,'todo');
+  assert.equal(task(child).status,'doing');
   assert.throws(()=>submit(child,{checked:spec.criteria.split('\n')}),/自验授权/);
 });
 
@@ -389,7 +495,7 @@ test('回收已验收的来源任务后不能再引用，恢复后重现原成�
   assert.equal(view(2).links.length,0);
   assert.equal(view(2).goals[1].done,0);
   assert(!view(1).events.some(e=>e.id===source));
-  assert.throws(()=>go(1,'adopt',{task:next,source}),/已验收/);
+  assert.throws(()=>go(1,'adopt',{task:next,source}),/已完成/);
   assert.deepEqual(view(1).submissions,[snapshot]);
   go(2,'restore',{task:src,version:view(2).trash[0].version});
   assert.deepEqual(view(1).adoptions,old.adoptions);
@@ -398,6 +504,46 @@ test('回收已验收的来源任务后不能再引用，恢复后重现原成�
   assert.equal(view(2).goals[1].done,1);
   assert.equal(out(src).id,source);
   assert.equal(s.all('PRAGMA foreign_key_check').length,0);
+});
+
+test('旧库升级合并待开始，废弃任务按原状态恢复，重复启动保留版本和送审快照',t=>{
+  const dir=mkdtempSync(join(tmpdir(),'station-status-'));
+  let s=openStore(dir,true);
+  t.after(()=>{s.db.close();rmSync(dir,{recursive:true})});
+  const member={id:1,manager:0},admin={id:2,manager:1};
+  const call=(me,p)=>s.tx(()=>act(s,me,p));
+  const create=()=>call(admin,{action:'create',owner:1,reviewer:2,title:'旧任务',brief:'目标',criteria:'齐全',deliverable:'清单',priority:2,due:today(2)}).task;
+  s.run("INSERT INTO people(id,name,login,team,password,manager) VALUES(1,'员工','a','组','',0),(2,'主管','b','组','',1)");
+  const active=create(),waiting=create(),review=create(),done=create();
+  for(const id of [review,done])call(member,{action:'output',task:id,version:1,body:'核实完毕'});
+  const source=id=>s.get("SELECT id FROM events WHERE task=? AND kind='output'",id).id;
+  call(admin,{action:'accept',task:done,source:source(done)});
+  const snapshots=s.all('SELECT * FROM submissions');
+  // Simulate the old v6 representation: the workflow state stayed on each
+  // task and deletion was only a row in task_trash.
+  s.db.exec(`ALTER TABLE task_trash DROP COLUMN previousStatus;
+    DROP VIEW live_tasks;
+    CREATE VIEW live_tasks AS SELECT * FROM tasks WHERE id NOT IN (SELECT task FROM task_trash);
+    UPDATE tasks SET status='todo' WHERE status='doing';
+    PRAGMA user_version=6;`);
+  for(const id of [waiting,review,done])s.run('INSERT INTO task_trash VALUES(?,?,?)',id,2,stamp());
+  const events=s.all('SELECT * FROM events');
+  for(let i=0;i<2;i++){
+    s.db.close();s=openStore(dir,true);
+    assert.equal(s.get('PRAGMA user_version').user_version,8);
+    const v=state(s,admin,true,true);
+    assert.deepEqual(v.tasks.map(t=>[t.id,t.status,t.version]),[[active,'doing',1]]);
+    assert.deepEqual(v.trash.sort((a,b)=>a.id-b.id).map(t=>[t.status,t.previousStatus]),
+      [['discarded','doing'],['discarded','review'],['discarded','done']]);
+    assert.deepEqual(s.all('SELECT * FROM events'),events);
+    assert.deepEqual(s.all('SELECT * FROM submissions'),snapshots);
+  }
+  for(const item of state(s,admin,true).trash)call(admin,{action:'restore',task:item.id,version:item.version});
+  assert.deepEqual(state(s,admin,true).tasks.map(t=>t.status),['doing','doing','review','done']);
+  call(admin,{action:'accept',task:review,source:source(review)});
+  assert.equal(s.get('SELECT status FROM tasks WHERE id=?',review).status,'done');
+  assert.equal(s.get('SELECT status FROM tasks WHERE id=?',create()).status,'doing');
+  assert.deepEqual(s.all('PRAGMA foreign_key_check'),[]);
 });
 
 test('原始会议表识别、合并岗位、三张图、隐藏行和无标题资料', {skip:!process.env.MINUTES_SAMPLE},async()=>{
@@ -427,6 +573,7 @@ test('旧数据迁移保留关联，旧本人确认不会被误授权，重复�
     PRAGMA user_version=3;`);
   db.close();
   const first=openStore(dir);
+  assert.deepEqual(first.all('SELECT status FROM tasks ORDER BY id').map(t=>t.status),['doing','doing']);
   assert.equal(first.get('SELECT mode FROM agreements WHERE task=1').mode,'publisher');
   assert.equal(first.get('SELECT mode FROM agreements WHERE task=2').mode,'unconfirmed');
   assert.throws(()=>first.tx(()=>act(first,{id:1},{action:'output',task:2,version:1,body:'旧内容'})),/自验授权/);

@@ -16,17 +16,18 @@ function renderSources(sources=[]){
     if(s.kind==='knowledge')return btn(title,'readKnowledge',s.id+'-'+s.revision,'tiny','BookOpen');
     if(s.totals){
       const n=s.totals;
-      return `<div class="statSource"><b>${esc(title)}</b><div>共 ${+n.total} 项　待开始 ${+n.todo}　进行中 ${+n.doing}　待验收 ${+n.review}　已验收 ${+n.done}</div><small>其中逾期 ${+n.overdue} 项，待处理求助或延期 ${+n.waiting} 项。这两类可能重叠。</small></div>`;
+      return `<div class="statSource"><b>${esc(title)}</b><div>共 ${+n.total} 项　进行中 ${+n.doing+(+n.todo||0)}　待验收 ${+n.review}　已完成 ${+n.done}</div><small>其中逾期 ${+n.overdue} 项。</small></div>`;
     }
     return '<small>'+esc(title)+'</small>';
   }).join('')+'</div>';
 }
 function changeTable(values){
   const fields={title:'任务名称',brief:'目标',owner:'负责人',reviewer:'验收人',helpers:'协作人',due:'截止日期',priority:'优先级',
-    requirements:requirementsLabel,deliverable:'交付物',criteria:'验收清单',materials:'输入',limits:'约束',target:'通知',date:'日期',minutes:'新增用时',
+    requirements:requirementsLabel,deliverable:'交付物',criteria:'完成标准',materials:'输入',limits:'约束',target:'通知',date:'日期',minutes:'新增用时',
     day:'计划日',needed:'需要时间',proposed:'延期至',checked:'已核对',inputs:'前序任务'};
   return Object.entries(fields).map(([k,label])=>{
     const val=values?.[k];
+    if(k==='reviewer'&&values?.needsReview===false)return '<div class="fieldFact"><small>验收人</small><span>无需验收</span></div>';
     if(!val||Array.isArray(val)&&!val.length)return '';
     const content=['owner','reviewer','target'].includes(k)?nameOf(val):k==='helpers'?val.map(nameOf).join('、'):
       k==='due'||k==='proposed'?esc(deadlines.day(val)):
@@ -37,17 +38,22 @@ function changeTable(values){
 }
 function speak(turn,details=false,current=false,origin=null){
   const p=turn.proposal,i=turn.input,receipt=p.receipt;
-  const content=p.items?p.items.map((t,j)=>disclosure('第 '+(j+1)+' 项 · '+esc(t.title),changeTable(t)+
+  const values=receipt?.values,items=values?.items||p.items;
+  const body=values?.body??p.body;
+  const verbatim=receipt?.action==='progress'&&body===i.text.replace(/^\s*[#＃]\d+\s*[:：,，]?\s*/,'').trim();
+  const content=items?items.map((t,j)=>disclosure(receipt&&items.length===1?'查看发布内容':'第 '+(j+1)+' 项 · '+esc(t.title),changeTable(t)+
     (t.warnings||[]).map(w=>'<p class="warning">'+esc(w)+'</p>').join(''),current&&!receipt)).join(''):
-    p.artifact?officePreview(p.artifact,origin):'<div class="rawTurn">'+esc(p.body)+'</div>'+changeTable({...p.changes,target:p.target,date:p.action==='extension'&&p.date?deadlines.day(p.date):p.date,minutes:p.minutes});
+    p.artifact?officePreview(p.artifact,origin):(verbatim?'':'<div class="rawTurn">'+esc(body)+'</div>')+changeTable(values||{...p.changes,target:p.target,date:p.date,minutes:p.minutes});
   const targets=receipt?.result.tasks||(p.taskId?[p.taskId]:[]);
-  const topic=p.items?'任务草稿':p.scope==='daily'?'今日总结':p.engine||actionNames(p.action);
-  const posted=receipt?'<div class="posted"><b>'+ic('CircleCheck')+' 已保存 · '+esc(actionNames(receipt.action))+' · '+when(receipt.at)+'</b></div>':'';
+  const topic=items?'任务草稿':p.scope==='daily'?'今日总结':p.engine||actionNames(p.action);
+  const saved=receipt&&({publishDrafts:'任务已发布',progress:'进展已记录',evening:'今日回顾已保存 · 仅自己可见'}[receipt.action]||actionNames(receipt.action)+'已保存');
+  const heading=receipt?ic('CircleCheck')+' '+esc(saved)+' · '+when(receipt.at):
+    ic('Sparkles')+' '+esc(topic)+((details||p.artifact)&&turn.at?' · '+when(turn.at):'');
   return `<div class="bubble human"><div class="rawTurn">${esc(i.text)}</div>${(i.answers||[]).map(a=>'<small>'+esc(a.question)+'</small><div class="rawTurn">'+esc(a.answer)+'</div>').join('')}</div>
-    <section class="bubble response"><small>${ic('Sparkles')} ${esc(topic)}${(details||p.artifact)&&turn.at?' · '+when(turn.at):''}</small>
+    <section class="bubble response${receipt?' posted':''}"><small>${heading}</small>
     ${targets.map(id=>btn('#'+id+' '+(task(id)?.title||'查看任务'),'task',id,'tiny','ListChecks')).join('')}
     ${p.search?'<small>公开搜索 · '+esc(p.search)+'</small>':''}
-    ${content}${renderSources(p.sources)}${posted}
+    ${content}${renderSources(p.sources)}
     ${receipt?'':(p.warnings||[]).map(w=>'<p class="warning">'+esc(w)+'</p>').join('')}
     ${receipt?'':(p.questions||[]).map(q=>'<div class="needReply">'+esc(q.question)+'</div>').join('')}</section>`;
 }
@@ -63,9 +69,15 @@ async function conversationHistory(id=0){
     (id?'<b>'+esc(task(id)?.title)+'</b><p>未确认的对话仅本人可见。写入任务后，原文对发起人、负责人及指定协作人开放。</p>':'')+threadList(r.list)+'</div>');
 }
 async function openTalk(id){
+  const owner=me.id,session=homeSession;
   const r=await request('conversations?id='+encodeURIComponent(id));
-  if(!r)return;
-  if(!r.confirmed&&r.author===me.id&&r.kind!=='create')return conversationForm(r.target,r);
+  if(!r||me?.id!==owner||homeSession!==session)return;
+  if(!r.confirmed&&r.author===me.id&&r.kind!=='create'){
+    const draft=session?.draft();
+    if(draft?.text.trim()&&session.id!==id)return notify('工作对话里还有未发送的内容，请先发送或清空。');
+    showTalkHome();
+    return conversationForm(homeSession.root,r,session?.id===id?draft:null);
+  }
   const done=r.confirmed,values=done?.values;
   const targets=done?.result.tasks||(r.target?[r.target]:[]);
   const applied=done?`<section class="posted"><b>${ic('CircleCheck')} ${actionNames(done.action)} · ${when(done.at)}</b>
@@ -78,14 +90,133 @@ async function openTalk(id){
   if(!done)$('#resumeDraft').onclick=()=>newTask(r.parent,r.goal,r);
 }
 function nameText(id){return preferred(personOf(id))}
-function talkHub(){return conversationForm()}
+// Reuse the live form when a board filter or a background refresh rebuilds the shell.
+// Keep the thread and unsent text in this tab only, and discard both on identity changes.
+let homeSession=null;
+function resetHomeTalk(){
+  homeSession?.abort?.();
+  homeSession=null;
+}
+function mountHomeTalk(){
+  if(!S.draftEnabled)return resetHomeTalk();
+  const host=$('#homeTalk');
+  if(!host)return;
+  if(!homeSession)return conversationForm(host);
+  host.replaceWith(homeSession.root);
+  homeSession.syncTasks();
+  const log=homeSession.root.querySelector('.turns');
+  if(log)log.scrollTop=homeSession.scrollTop??log.scrollHeight;
+}
+function showTalkHome(){
+  if(dialog.open)close();
+  if(page!=='home'){
+    page='home';person=0;search='';tab='all';
+    render();
+    window.scrollTo(0,0);
+  }
+}
+function talkHub(kind,text=''){
+  showTalkHome();
+  if(kind==='new'){
+    if(homeSession.abort)return notify('正在整理上一条消息，请稍后再试。');
+    if(homeSession.draft().text.trim())return notify('输入框里还有内容，请先发送或清空。');
+    conversationForm(homeSession.root,null,{text});
+  }
+  homeSession.focus(kind==='create'?kind:null);
+  if(!kind)homeSession.recent?.();
+}
+function manualProgress(t,text=''){
+  cur=t.id;
+  confirmUpdate(t,'progress');
+  const form=dialog.querySelector('.taskUpdate');
+  form.querySelector('.fields').prepend(Object.assign(document.createElement('b'),{textContent:t.title}));
+  form.elements.body.value=text;
+  form.returnHome=true;
+}
+const recapPrompt='帮我总结今天的工作，列出已交付、遗留问题和明天的重点。';
+function homeShortcuts(){
+  return `<div class="talkShortcuts">
+    ${btn('新建任务','create','','ghost','Plus')}
+    <label class="taskPicker">${ic('Hash')}更新进展<select aria-label="选择要更新进展的任务"></select></label>
+    ${btn('总结今天','myReport','','ghost','Sunset')}
+  </div>`;
+}
+function bindShortcuts(session,f,update,draft){
+  const field=f.elements.words,placeholder=field.placeholder;
+  const picker=f.querySelector('.taskPicker select'),tag=f.querySelector('.talkTarget');
+  const manual=f.querySelector('#manualDraft');
+  let target=draft?.target||null;
+  session.draft=()=>({text:field.value,target});
+  session.syncTasks=()=>{
+    const choices=S.tasks.filter(t=>open(t)&&mine(t));
+    picker.innerHTML=option('',choices.length?'选择任务':'暂无可更新的任务','')+
+      choices.map(t=>option(t.id,'#'+t.id+' '+t.title)).join('');
+    picker.disabled=!choices.length||f.getAttribute('aria-busy')==='true';
+    picker.parentElement.hidden=!choices.length;
+    tag.hidden=!target;
+    if(target){
+      const t=choices.find(t=>t.id===target);
+      tag.querySelector('b').textContent='#'+target+' '+(t?.title||'任务已不可更新，请重新选择');
+    }
+    manual.textContent=target?'手动更新':'手动填写';
+    field.placeholder=target?'这项任务有什么新进展？也可以说遇到的困难。':placeholder;
+  };
+  session.focus=(kind,taskId)=>{
+    if(f.getAttribute('aria-busy')==='true')return notify('正在整理上一条消息');
+    if(kind){
+      let text=field.value;
+      if(text===recapPrompt||text==='新建任务：')text='';
+      if(kind==='progress')text=text.replace(/^新建任务：/,'');
+      if(kind==='daily'&&text.trim()){
+        notify('输入框里还有内容，请先发送或清空。');
+      }else{
+        target=taskId||null;
+        if(kind==='create'&&!text.startsWith('新建任务'))text='新建任务：'+text;
+        if(kind==='daily')text=recapPrompt;
+        field.value=text;
+        session.syncTasks();
+        update();
+      }
+    }
+    field.focus({preventScroll:true});
+    field.setSelectionRange(field.value.length,field.value.length);
+    f.querySelector('.wordBox').scrollIntoView({block:'nearest'});
+  };
+  picker.onchange=()=>{if(picker.value)session.focus('progress',+picker.value)};
+  tag.querySelector('button').onclick=()=>{target=null;session.syncTasks();session.focus()};
+  session.message=()=>{
+    const text=field.value;
+    if(target){
+      if(!open(task(target))||!mine(task(target)))throw Error('任务已不可更新，请重新选择。');
+      return {text:'#'+target+' '+text,hint:null};
+    }
+    return {text,hint:text===recapPrompt?'daily':text.startsWith('新建任务')?'create':null};
+  };
+  manual.onclick=()=>{
+    if(target){
+      if(!open(task(target))||!mine(task(target)))return notify('任务已不可更新，请重新选择。');
+      manualProgress(task(target),field.value);
+    }else{
+      compose();
+      const brief=field.value.replace(/^新建任务[：:]\s*/,'');
+      if(brief&&brief.length<=3000&&brief!==recapPrompt)dialog.querySelector('[name=brief]').value=brief;
+    }
+    const form=dialog.querySelector('form');
+    form.returnHome=true;
+    form.afterSave=()=>{
+      target=null;field.value='';update();session.syncTasks();
+    };
+  };
+  session.syncTasks();
+}
 function checkAction(t,a){
   if(!t)return '';
-  if(['progress','extension','edit','output','plan','help'].includes(a)&&!open(t))return '任务目前'+stages[t.status]+'，不能执行这项操作。';
-  if(['progress','plan','help'].includes(a)&&!mine(t))return '仅负责人和协作人可执行。';
+  if(['progress','edit','output','plan'].includes(a)&&!open(t))return '任务目前'+stages[t.status]+'，不能执行这项操作。';
+  if(['progress','plan'].includes(a)&&!mine(t))return '仅负责人和协作人可执行。';
   if(a==='edit'&&!me.manager&&!(t.owner===me.id&&t.creator===me.id))return '请由主管或自己创建并负责该任务的成员修改。';
   if(['accept','return'].includes(a)&&!canReview(t))return '请由指定验收人在收到成果后确认。';
-  if(['extension','output'].includes(a)&&t.owner!==me.id)return '仅当前负责人可执行。';
+  if(a==='output'&&t.owner!==me.id)return '仅当前负责人可执行。';
+  if(a==='output'&&(t.pendingReviewer||t.mode==='unconfirmed'))return '请在任务中先确认验收人。';
   if(a==='report'&&!mine(t)&&!me.manager&&![t.creator,t.reviewer].includes(me.id))return '仅任务相关成员或主管可以写入汇报。';
   if(a==='decision'&&!me.manager&&![t.owner,t.reviewer].includes(me.id))return '请由主管、负责人或验收人记录决定。';
   return '';
@@ -95,13 +226,13 @@ function confirmTalk(t,plan,dialogue,resume){
   cur=t?.id||0;
   if(t&&plan.version!==t.version)return notify('任务已有更新，请在对话里重新整理。');
   if(a==='edit')compose({...t,...plan.changes});
-  else if(a==='output')submitResult();
+  else if(a==='output'||a==='progress')confirmUpdate(t,a);
   else if(a==='plan')planForm(cur);
   else if(a==='report')form('report','提交任务汇报',area('全员可见的汇报内容','body',plan.body),{},'写入任务');
   else if(a==='evening'){
     const prior=S.reviews.find(r=>r.day===date())?.note;
     form('evening','保存今日总结',(prior?disclosure('今天已有备注，保存后将替换', '<div class="rawTurn">'+esc(prior)+'</div>',true):'')+
-      area('仅自己可见 · 最多 1000 字','body',plan.body),{},'保存至下班回顾');
+      area('仅自己可见 · 最多 1000 字','body',plan.body),{},'保存至今日回顾');
   }else eventForm(a,['accept','return'].includes(a)?S.events.find(e=>e.task===cur&&e.kind==='output')?.id:0);
   const f=dialog.querySelector('form');
   if(!f||f.dataset.action!==a)return;
@@ -111,11 +242,10 @@ function confirmTalk(t,plan,dialogue,resume){
     f.elements.body.rows=12;
     f.elements.body.maxLength=a==='evening'?1000:6000;
   }
-  for(const [key,v] of Object.entries({body:plan.body,target:plan.target,minutes:plan.minutes,proposed:plan.date,day:plan.date,needed:plan.date})){
+  for(const [key,v] of Object.entries({body:plan.body,target:plan.target,minutes:plan.minutes,day:plan.date})){
     const el=f.elements.namedItem(key);
     if(!el||!v)continue;
-    el.value=key==='proposed'?deadlines.day(v):v;
-    if(key==='proposed')el.dispatchEvent(new Event('change',{bubbles:true}));
+    el.value=v;
     if(key==='day')el.oninput();
     if(key==='body'&&el.closest('details'))el.closest('details').open=true;
   }
@@ -125,59 +255,66 @@ function confirmTalk(t,plan,dialogue,resume){
   f.querySelector('.fields').prepend(note);
 }
 
-function conversationForm(id=null,saved=null,hint=null,initial=''){
-  const anchor=id?task(id):null;
-  if(id&&!anchor&&!saved)return notify('请先加载更早的记录');
-  cur=id||0;
+function conversationForm(host,saved=null,draft=null){
+  const id=saved?.target||null;
+  const session={root:host};
+  resetHomeTalk();
+  homeSession=session;
   const turns=saved?.turns.slice()||[];
   let dialogue=saved?{id:saved.id,revision:saved.revision,request:crypto.randomUUID()}:null;
-  const prompts=anchor?['这项任务有什么风险？','请整理一份任务汇报']:
-    ['公司目前有哪些卡点？','画一张任务状态分布图','导出未完成任务到 Excel'];
+  const prompts=['公司目前有哪些卡点？','画一张任务状态分布图','导出未完成任务到 Excel'];
   function renderTalk(){
     const last=turns.at(-1)?.proposal,plan=last&&!last.receipt&&last.action!=='answer'?last:null;
     const daily=last?.scope==='daily'||!last?.scope&&saved?.kind==='daily';
     const t=plan&&!daily&&!plan.items?task(plan.taskId||id):null;
     const reason=plan&&!plan.items&&!daily?(t?checkAction(t,plan.action):'请先加载任务，再核对本次操作。'):'';
     const goOn=plan&&!reason&&!plan.questions?.length&&plan.body;
-    const placeholder=last?.questions?.length?'直接补充缺少的信息，可以一次回答多个问题':turns.length?'继续追问、补充进展，或聊下一件事':
-      anchor?'说说这项工作的最新进展，或直接提问':hint==='create'?'说说谁要在什么时候完成什么，交付给谁验收':'说说今天的工作，或问一个问题…';
+    const placeholder=last?.questions?.length?'直接补充缺少的信息，可以一次回答多个问题':
+      turns.length?'继续追问、补充进展，或聊下一件事':'说说要做的事，或哪项任务有了新进展…';
     const actions=last?`<div class="wrap nextActions">
       ${plan?.items?'<button class="btn primary" id="reviewTasks" type="button">'+(plan.questions.length?'手动补全草稿':'核对并发布 '+plan.items.length+' 项任务')+'</button>':''}
       ${goOn?'<button class="btn primary" id="goConfirm" type="button">'+(daily?'核对今日总结':'核对并'+actionNames(plan.action))+'</button>':''}
       ${last.action==='answer'&&last.body&&last.scope!=='clarify'&&(!last.artifact||last.artifact.style==='document')?'<button class="btn outline" id="toKnowledge" type="button">'+ic('BookOpen')+'整理为知识</button>':''}
       </div>${reason?'<p class="warning">'+esc(reason)+'</p>':''}`:'';
-    const picks=last?.choices?.length?'<div class="threadList">'+last.choices.map(c=>`<button type="button" data-choose-task="${Number(c.id)}"><span><small>#${Number(c.id)} · ${nameOf(c.owner)} · ${esc(stages[c.status])}</small><b>${esc(c.title)}</b></span>${ic('ChevronRight')}</button>`).join('')+'</div>':'';
-    const header=`<div class="dialogtop">${turns.length?ico('新对话','talkHub','Plus'):''}<h2>工作对话</h2><div class="grow"></div>
-      ${hint==='create'&&!turns.length?'<button id="manualDraft" class="btn ghost" type="button">手动填写</button>':btn('历史记录','talks','','ghost')}
-      ${ico('关闭','close','X')}</div>`;
-    wideTalk(header+`<form class="conversationForm">
+    const picks=last?.choices?.length?'<div class="threadList">'+last.choices.map(c=>`<button type="button" data-choose-task="${Number(c.id)}"><span><small>#${Number(c.id)} · ${nameOf(c.owner)} · ${esc(stages[c.status==='todo'?'doing':c.status])}</small><b>${esc(c.title)}</b></span>${ic('ChevronRight')}</button>`).join('')+'</div>':'';
+    host.innerHTML=`<form class="conversationForm">
+      <div class="talkHeading">
+      <h2>${ic('Sparkles')}工作对话</h2><div class="grow"></div>
+      <button id="manualDraft" class="btn ghost" type="button">手动填写</button>
+      ${btn('历史记录','talks','','ghost')}
+      ${turns.length?btn('新对话','newTalk','','ghost','Plus'):''}</div>
       <div class="draftBody">
-      ${anchor&&!turns.length?'<div class="draftTopic"><b>'+esc(anchor.title)+'</b><br>'+nameOf(anchor.owner)+' 负责 · '+stages[anchor.status]+' · '+dueLabel(anchor.due)+' 截止</div>':''}
-      ${turns.length?'<div class="turns">'+turns.map((turn,j)=>speak(turn,false,j===turns.length-1,{id:dialogue.id,revision:j+1})).join('')+'</div>':''}
+      ${turns.length?'<div class="turns" role="log" aria-label="对话内容">'+turns.map((turn,j)=>speak(turn,false,j===turns.length-1,{id:dialogue.id,revision:j+1})).join('')+'</div>':''}
       ${picks}${actions}
       <div class="wordBox">
-        <textarea name="words" aria-label="工作对话" maxlength="8000" rows="${turns.length?2:4}" placeholder="${esc(placeholder)}">${esc(turns.length?'':initial)}</textarea>
-        <div class="between"><span>${ic('Sparkles')} DeepSeek</span>
+        <div class="talkTarget" hidden><b></b>${ico('取消关联任务','clearTarget','X')}</div>
+        <textarea name="words" aria-label="工作对话" maxlength="8000" rows="2" placeholder="${esc(placeholder)}"></textarea>
+        <div class="between">${homeShortcuts()}
         <button class="btn primary draftGo" type="submit">${ic('Send')}发送</button></div>
       </div>
-      ${!turns.length&&hint!=='create'?'<div class="sampleLine">'+prompts.map((p,i)=>'<button type="button" data-say="'+i+'">'+esc(p)+'</button>').join('')+'</div>':''}
-      <p class="draftNote">${!turns.length?'DeepSeek 按需参考公司记录和公开网页。请勿输入密钥或客户隐私。<br>':''}明确的普通进展会按原话写入全员可见的任务动态。派发、变更、交付和验收需你确认。</p>
+      <div class="talkNotice"><span>明确的进展按原话公开记录，发布任务前需确认。</span>
+        <details><summary>对话说明</summary><p>DeepSeek 按需参考公司记录和公开网页。请勿输入密钥或客户隐私。普通进展写入全员可见的任务动态。派发、变更、交付和验收需你确认。今日回顾仅自己可见。</p>
+        <div class="sampleLine">${prompts.map((p,i)=>'<button type="button" data-say="'+i+'">'+esc(p)+'</button>').join('')}</div></details></div>
       <div class="error" role="alert"></div>
-      ${!turns.length&&!anchor&&!hint?'<b>最近的对话</b><div id="myRecent"></div>':''}
-      </div></form>`);
-    const f=$('.conversationForm'),field=f.elements.words,send=f.querySelector('.draftGo'),error=f.querySelector('.error');
+      ${!turns.length?'<div class="recentTalks" hidden><b>最近的对话</b><div id="myRecent"></div></div>':''}
+      </div></form>`;
+    const f=host.querySelector('.conversationForm'),field=f.elements.words,send=f.querySelector('.draftGo'),error=f.querySelector('.error');
     let selected=null;
-    const update=()=>{selected=null;send.disabled=!field.value.trim()};
+    const update=()=>{selected=null;error.textContent='';send.disabled=!field.value.trim()||field.value.trim()==='新建任务：'};
+    session.id=dialogue?.id;
+    if(draft)field.value=draft.text;
     field.oninput=update;update();
-    for(const el of f.querySelectorAll('[data-say]'))el.onclick=()=>{field.value=prompts[+el.dataset.say];update();field.focus()};
+    bindShortcuts(session,f,update,draft);
+    draft=null;
+    for(const el of f.querySelectorAll('[data-say]'))el.onclick=()=>{
+      if(field.value.trim())return notify('请先发送或清空输入框里的内容。');
+      field.value=prompts[+el.dataset.say];el.closest('details').open=false;session.focus('sample');
+    };
     for(const el of f.querySelectorAll('[data-choose-task]'))el.onclick=()=>{
+      if(field.value.trim())return notify('请先发送或清空输入框里的内容。');
       selected=Number(el.dataset.chooseTask);field.value='#'+selected;send.disabled=false;f.requestSubmit(send);
     };
-    if($('#manualDraft'))$('#manualDraft').onclick=()=>{
-      const brief=field.value;compose();
-      if(brief&&brief.length<=3000)dialog.querySelector('[name=brief]').value=brief;
-    };
-    if($('#reviewTasks'))$('#reviewTasks').onclick=()=>{
+    if(f.querySelector('#reviewTasks'))f.querySelector('#reviewTasks').onclick=()=>{
       const relevant=[];let index=turns.length;
       while(index>0){
         const turn=turns[index-1];relevant.unshift(turn);
@@ -186,10 +323,18 @@ function conversationForm(id=null,saved=null,hint=null,initial=''){
       }
       newTask(null,null,{...dialogue,turns:relevant,assistant:true});
     };
-    if($('#goConfirm'))$('#goConfirm').onclick=()=>confirmTalk(t,plan,dialogue,!!plan.scope);
-    if($('#toKnowledge'))$('#toKnowledge').onclick=()=>knowledgeEditor(null,{...last,origin:dialogue});
+    if(f.querySelector('#goConfirm'))f.querySelector('#goConfirm').onclick=()=>confirmTalk(t,plan,dialogue,!!plan.scope);
+    if(f.querySelector('#toKnowledge'))f.querySelector('#toKnowledge').onclick=()=>knowledgeEditor(null,{...last,origin:dialogue});
     const recent=f.querySelector('#myRecent');
-    if(recent)request('conversations').then(r=>{if(r&&recent.isConnected)recent.innerHTML=threadList(r.list.slice(0,4))}).catch(ex=>error.textContent=ex.message);
+    const loadRecent=async()=>{
+      try{
+        const r=await request('conversations');
+        if(!r||!recent.isConnected)return;
+        recent.parentElement.hidden=false;
+        recent.innerHTML=threadList(r.list.slice(0,4));
+      }catch(ex){error.textContent=ex.message}
+    };
+    session.recent=recent?loadRecent:null;
     field.onkeydown=e=>{
       if(!e.isComposing&&e.keyCode!==229&&e.key==='Enter'&&!e.shiftKey&&(e.metaKey||e.ctrlKey||matchMedia('(pointer:fine)').matches)){
         e.preventDefault();if(!send.disabled)f.requestSubmit(send);
@@ -197,31 +342,38 @@ function conversationForm(id=null,saved=null,hint=null,initial=''){
     };
     f.onsubmit=async e=>{
       e.preventDefault();e.stopPropagation();
-      if(saving||!field.value.trim()||f.getAttribute('aria-busy')==='true')return;
+      if(saving||send.disabled||!field.value.trim()||f.getAttribute('aria-busy')==='true')return;
       const ctrl=new AbortController(),abort=()=>ctrl.abort(),html=send.innerHTML;
-      const text=field.value,controls=[...f.elements].filter(x=>!x.disabled);
-      dialog.addEventListener('close',abort,{once:true});
+      const controls=[...f.elements].filter(x=>!x.disabled);
+      session.abort=abort;
       controls.forEach(el=>el.disabled=true);f.setAttribute('aria-busy','true');
       send.innerHTML=ic('Loader','turning')+'整理中';
       const stop=document.createElement('button');stop.type='button';stop.className='btn ghost';stop.textContent='停止';stop.onclick=abort;
       send.before(stop);error.textContent='';
       try{
-        const r=await request('draft',{text,kind:'assistant',hint,target:id,asUser:me.id,quick:true,selected,thread:dialogue?.id,revision:dialogue?.revision},ctrl.signal);
-        if(!r||!f.isConnected||ctrl.signal.aborted)return;
+        const message=selected?{text:field.value}:session.message();
+        const r=await request('draft',{...message,kind:'assistant',target:id,asUser:me.id,quick:true,selected,thread:dialogue?.id,revision:dialogue?.revision},ctrl.signal);
+        if(!r||ctrl.signal.aborted||session!==homeSession)return;
         dialogue=r.dialogue;
+        if(r.applied)r.receipt={action:'progress',at:stationNow(),result:r.applied};
+        turns.push({input:{text:message.text,answers:[]},proposal:r,at:S.now});renderTalk();
         if(r.applied){
-          await refresh();if(!f.isConnected)return;
-          await openTalk(dialogue.id);notify('进展已记录'+(r.minutes?' · '+r.minutes+' 分钟':''));return;
+          notify('进展已记录'+(r.minutes?' · '+r.minutes+' 分钟':''));
+          await refresh().catch(()=>notify('进展已记录，任务列表刷新失败，请稍后刷新。'));
         }
-        turns.push({input:{text,answers:[]},proposal:r,at:S.now});renderTalk();
       }catch(ex){
         if(ex.name!=='AbortError'){error.textContent=ex.message;error.scrollIntoView({block:'nearest'})}
       }finally{
-        dialog.removeEventListener('close',abort);controls.forEach(el=>el.disabled=false);f.removeAttribute('aria-busy');send.innerHTML=html;stop.remove();
+        if(session.abort===abort)session.abort=null;
+        controls.forEach(el=>el.disabled=false);f.removeAttribute('aria-busy');send.innerHTML=html;stop.remove();
       }
     };
-    if(turns.length)f.querySelector('.turns .human:last-of-type')?.scrollIntoView({block:'start'});
-    if(!turns.length||matchMedia('(pointer:fine)').matches)field.focus({preventScroll:true});
+    const log=f.querySelector('.turns');
+    if(log){
+      session.scrollTop=null;
+      log.scrollTop=log.scrollHeight;
+      if(host.isConnected&&!dialog.open)host.scrollIntoView({block:'nearest'});
+    }
   }
   renderTalk();
 }
@@ -252,7 +404,7 @@ async function readKnowledge(key){
     <div class="footer">${btn('返回知识库','knowledge','','outline')}${edit?'<button class="btn outline" id="askRevision">AI 修订</button><button class="btn primary" id="reviseEntry">更新条目</button>':''}</div>`);
   if(edit){
     $('#reviseEntry').onclick=()=>knowledgeEditor(r);
-    $('#askRevision').onclick=()=>conversationForm(null,null,null,
+    $('#askRevision').onclick=()=>talkHub('new',
       '根据以下原文和补充要求，提供修订后的完整知识条目。请保留未变更的部分。\n标题：'+v.title+'\n原文：'+v.body+'\n补充要求：');
   }
 }

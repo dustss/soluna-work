@@ -30,10 +30,6 @@ aside button:hover{background:#f3f7f2;color:var(--green)}
 .avatar{height:36px;width:36px;font-size:12px;letter-spacing:0}
 header{gap:16px;height:72px;padding:0 clamp(22px,2.65vw,44px)}
 header b{font-size:17px;white-space:nowrap}
-header .switch{background:#f2f4f0;margin:0 0 0 6px;color:var(--muted);border-radius:10px}
-.switch .btn{padding:6px 11px;font-size:13px}
-.switch .btn.selected{box-shadow:0 1px 4px #223b2620;color:var(--green);font-weight:600}
-.switch .btn.selected .ic{color:#d38c29}
 .localTag,.btn.localTag{display:inline-flex;justify-content:center;width:fit-content;align-items:center;background:#fff5df;color:#95601d;border-radius:7px;font-weight:500;font-size:11px;min-height:24px;padding:3px 8px;white-space:nowrap}
 .quickSearch{display:flex;align-items:center;gap:8px;color:#7d8983;background:#f5f7f4;min-height:36px;border:1px solid #edf0ea;border-radius:10px;padding:0 10px;min-width:198px;font-size:13px}
 .quickSearch kbd{font:12px/17px inherit;margin-left:auto;width:18px;text-align:center;border:1px solid #dce4dc;border-radius:5px;background:white}
@@ -71,11 +67,13 @@ header [data-a=create] .ic{stroke-width:2.4}
 .boardTabs .current{color:var(--green);border-bottom-color:var(--green);font-weight:650}
 .boardTabs .current small{background:#e0f1e5;color:var(--green)}
 .boardTabs button:hover{color:var(--green)}
-.boardTabs [data-id=help]:not(.current) small,.num{background:#fff1dc;color:#ac621b}
+.num{background:#fff1dc;color:#ac621b}
 .workRow{gap:8px;min-height:86px;padding:0 16px 0 22px}
 .workRow+.workRow,.workFoot{border-top:1px solid #edf0ec}
 .workRow:hover{background:#fafbf8}
 .workRow>.icon{color:#93a09a;width:29px}
+.workRow .rowProgress{flex:none;color:var(--green);background:#edf6f0;padding:6px 10px;min-height:34px}
+.workRow .rowProgress:hover{background:#deefe4}
 .workItem{gap:13px;flex:1;min-width:0;padding:17px 0}
 .workLabel{min-width:0;flex:1}
 .workTitle,.subline{gap:9px}
@@ -87,11 +85,12 @@ header [data-a=create] .ic{stroke-width:2.4}
 .workState.reviewIcon{color:#856db0}
 .urgentMark{color:#c35637;background:#fff0e9;font-size:11px;border-radius:6px;padding:2px 6px;white-space:nowrap}
 .urgentMark .ic{width:11px;height:11px;margin-right:4px;vertical-align:-1px;fill:#e47c54}
-.subline,.nextStep{font-size:12px;color:#75827c;margin-top:6px;white-space:nowrap;overflow:hidden}
-.nextStep{display:block;text-overflow:ellipsis;color:#a0702e}
+.subline,.nextStep,.recentProgress{font-size:12px;color:#64756d;margin-top:6px;white-space:nowrap;overflow:hidden}
+.nextStep,.recentProgress{display:block;text-overflow:ellipsis;color:#a0702e}
+.recentProgress{color:var(--green)}
 .subline>span{gap:5px}
 .subline .ic{width:13px;height:13px}
-.subline i{width:3px;height:3px;background:#acb8b0;border-radius:50%;flex-shrink:0}
+.subline>span:not(.tag)+span:before{content:'·';margin-right:2px;color:#83968c}
 .subline .contextName{display:block;text-overflow:ellipsis;overflow:hidden;min-width:0}
 .workItem .tag,.attention .tag{font-size:12px;padding:3px 9px;font-weight:500}
 .workFoot{justify-content:space-between;padding:10px 12px}
@@ -109,7 +108,23 @@ header [data-a=create] .ic{stroke-width:2.4}
 .activity .cardtop,.responses .cardtop{min-height:59px;padding:11px 21px}
 .activity .feedrow{align-items:start}
 .activity small{display:block;margin-top:3px}
-.recap{padding:16px 22px;color:var(--green);background:#f5f9f1}
+.recap{padding:0 20px}
+.reviewCard .cardtop{min-height:53px;padding-bottom:9px;border:0}
+.recapStats,.recapActions,.recapNote small{display:flex;align-items:center}
+.recapStats{flex-wrap:wrap;gap:3px 14px;font-size:12px;color:var(--green);background:#f0f7f1;border-radius:8px;padding:8px 10px;margin-bottom:4px}
+.recapNote{padding:12px 0;overflow-wrap:anywhere;border-bottom:1px solid var(--line)}
+.recapNote small{gap:5px;margin-bottom:4px}
+.recapNote .ic{height:13px;width:13px}
+.recapNote p{white-space:pre-wrap;color:var(--text);max-height:13em;overflow:auto}
+.recapRow{width:100%;display:grid;grid-template-columns:minmax(0,1fr) auto;gap:3px 8px;padding:10px 0;align-items:baseline}
+.recapRow+.recapRow,.recapActions,.recap details{border-top:1px solid var(--line)}
+.recapRow span,.recapRow p{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:13px}
+.recapRow p{grid-column:1/-1;font-size:12px}
+.recapRow small{margin-right:8px;color:var(--green)}
+.recapRow time,.recap summary{color:var(--muted);font-size:12px}
+.recap summary,.recap>p{padding:10px 0}
+.recapActions{padding:5px 0;justify-content:space-between;gap:4px;flex-wrap:wrap}
+.recapActions .btn{padding-inline:0}
 .focusLink{overflow-wrap:anywhere}
 .tiny{text-align:left}
 .snapshot{color:var(--muted);font-size:12px;margin-top:6px}
@@ -125,6 +140,11 @@ dialog.compose{width:min(660px,96vw)}
 .optFields,.checkList{display:grid;gap:12px;padding:10px 0}
 .checkList .check,#grantBox .check{background:var(--wash);border-radius:9px;padding:12px;gap:10px}
 .check input{height:16px;width:16px;flex-shrink:0}
+.reviewChoice{display:flex;flex-wrap:wrap;gap:8px 16px;align-items:center;min-width:0}
+.reviewChoice .check{font-weight:600;color:var(--pine);white-space:nowrap;min-height:32px}
+.reviewChoice label:not(.check){flex:1 1 160px;min-width:0;font-size:13px}
+.reviewChoice select{width:100%}
+.reviewChoice small{line-height:1.6}
 .dialogtop{gap:9px}
 dialog .inside h1{overflow-wrap:anywhere}
 .criterion{align-items:baseline;color:#405c56;font-size:13px;gap:8px;margin-top:6px}
@@ -183,11 +203,13 @@ dialog .inside h1{overflow-wrap:anywhere}
 }
 @media(max-width:1090px){
  .quickSearch{padding:0 7px;border:0;background:none}
- .quickSearch span,.workRow .contextName,.subline i:nth-of-type(2){display:none}
+ .quickSearch span,.workRow .contextName{display:none}
  .cols{grid-template-columns:minmax(0,1.9fr) minmax(235px,1fr)}
  .boardTabs{gap:14px;padding:0 15px}
  .boardTabs small{display:none}
- .switch .btn{font-size:12px;padding:5px 9px}
+ .recap{padding-inline:14px}
+ .recapActions .btn,.workRow .rowProgress{font-size:12px}
+ .workRow:has(.rowProgress) .subline{flex-wrap:wrap;gap:2px 5px}
  .workTitle b{font-size:14px}
  .workRow{min-height:76px}
  .workItem .tag{padding:2px 6px}
@@ -197,12 +219,12 @@ dialog .inside h1{overflow-wrap:anywhere}
  .shell{display:block}aside{width:225px;z-index:15}
  header{padding:0 13px;height:64px;gap:9px}
  header b{font-size:15px}
- header .localTag{display:none}
+ header .btn.localTag{display:none}
  .body{padding:16px}
  .cols{grid-template-columns:minmax(0,1fr)}
  .boardTabs small{display:block}
  .cols:has(.personal)>.stack{display:contents}
- .personal{order:1}.responses{order:2}.activity{order:3}
+ .personal{order:1}.reviewCard{order:2}.responses{order:3}.activity{order:4}
  .subline .contextName{display:block}
 }
 @media(max-width:720px){
@@ -213,10 +235,6 @@ dialog .inside h1{overflow-wrap:anywhere}
  .dateLine{font-size:12px}
  .tripStats button{display:flex;align-items:center;justify-content:center;gap:8px;flex:1;min-width:0;padding:4px;font-size:12px}
  .tripStats b{font-size:18px}
- header .switch{position:absolute;top:76px;left:16px;z-index:2}
- header .switch .btn{font-size:12px}
- header:has(.switch)+.body{padding-top:60px}
- .switch{border:1px solid #e1e6de}
  .minuteBody{grid-template-columns:1fr auto}
  .minuteTitle{grid-area:1/1/2/3}
  .minuteTeam,.minuteDue{font-size:12px;color:var(--muted)}
@@ -235,9 +253,6 @@ dialog .inside h1{overflow-wrap:anywhere}
  header{height:59px;gap:5px;padding:0 9px}
  header b{font-size:14px}
  header [data-a=create]{height:34px;min-height:34px;font-size:13px;padding:0 11px}
- header .switch{top:71px;left:7px}
- header:has(.switch) .btn.localTag{position:absolute;top:77px;right:12px;margin:0}
- header:not(:has(.switch)) .btn.localTag{display:none}
  header:has(.viewToggle) .quickSearch{display:none}
  .body{padding:12px 12px 55px}
  .card{border-radius:13px}
@@ -249,9 +264,13 @@ dialog .inside h1{overflow-wrap:anywhere}
  .workState{width:16px;height:16px}
  .workItem .tag{font-size:10px}
  .workRow{padding:0 9px 0 12px}
+ .workRow .rowProgress{padding:6px 7px;min-height:36px}
+ .workItem .subline .tag{padding:2px 4px}
  .workRow>.icon{width:22px}
  .workRow>.icon .ic{width:16px}
- .subline{font-size:11px;gap:6px}
+ .subline{font-size:11px;gap:5px}
+ .subline>span{gap:2px}
+ .subline>span:not(.tag)+span:before{margin-right:0}
  .subline .contextName,.urgentMark .ic{display:none}
  .workTitle{display:block}.workTitle b{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;white-space:normal;overflow-wrap:anywhere;font-size:14px}
  .urgentMark{font-size:10px;padding:0 4px;display:none}
@@ -267,4 +286,50 @@ dialog .inside h1{overflow-wrap:anywhere}
  .head .btn{white-space:normal;overflow-wrap:anywhere}
  .head{margin:6px 0 16px}
  .filters{gap:5px}
+ .taskList .cardtop h2{width:100%}
+ .taskListFilters{display:grid;width:100%;grid-template-columns:repeat(3,minmax(0,1fr))}
+ .taskListFilters .btn{min-height:34px;padding:4px 2px}
+}
+@media(max-width:360px){
+ header [data-a=create]{font-size:0;gap:0;width:34px;padding:0}
+}
+
+/* Task details and shared progress / result editor */
+.taskDetail .facts{grid-template-columns:repeat(3,minmax(0,1fr));padding:11px 13px;margin:12px 0}
+.taskDetail .facts b{margin-top:2px}
+.taskBrief{display:grid;gap:10px 15px;grid-template-columns:auto minmax(0,1fr);margin:20px 0 14px;font-size:13px;line-height:1.75}
+.taskBrief h3{color:var(--muted);font:inherit;margin:0}
+.taskDetail .taskBrief .bodytext{color:var(--text);line-height:inherit}
+.taskMore,.taskBy{margin:12px 0;color:var(--muted);font-size:12px}
+.taskMore summary,.snapshot summary{cursor:pointer}
+.taskLinks{border-top:1px solid var(--line);padding:8px 0;gap:16px}
+.taskLinks .btn{padding-inline:4px}
+.taskDetail .latestResult{background:var(--wash);padding:13px;border-radius:10px}
+.reviewActions{margin-top:10px}
+.taskUpdate{border:1px solid #cfded7;border-radius:12px;overflow:hidden;margin:16px 0}
+.taskUpdate:focus-within{border-color:#6ca892;box-shadow:0 0 0 2px #146b560d}
+.updateModes{display:flex;gap:20px;border-bottom:1px solid var(--line);padding:0 14px}
+.updateModes .btn,.taskUpdate h3{font-size:14px;color:var(--muted);padding:11px 0 9px;border-bottom:2px solid transparent;border-radius:0;margin:0}
+.updateModes .btn[aria-pressed=true]{border-color:var(--green);color:var(--green);font-weight:600}
+.taskUpdate h3{margin-inline:14px;color:var(--green);padding-bottom:0}
+.taskUpdate .fields{grid-template-columns:minmax(0,1fr);gap:9px;padding:12px 14px 10px}
+.taskUpdate textarea{padding:0;width:100%;border:0;outline:none;line-height:1.65;min-height:74px}
+.taskUpdate textarea::placeholder{color:#748780}
+.taskUpdate .checkList{border:0;margin:0;padding:0;min-width:0;gap:5px}
+.taskUpdate .checkList .check{padding:7px}
+.taskUpdate .check input{flex-shrink:0}
+.taskUpdate .check,.resultHint{font-size:12px;color:var(--muted)}
+.resultHint.warning{color:#ad4a2d}
+.taskUpdate .selectedFiles>div{display:flex;align-items:center;gap:8px;color:var(--green);font-size:13px;padding-left:8px;background:var(--wash);border-radius:6px;margin-top:3px}
+.updateBar{border-top:1px solid var(--line);padding-top:9px}
+.attachFile{position:relative;overflow:hidden;padding-inline:4px;cursor:pointer}
+.attachFile input{position:absolute;inset:0;opacity:0;cursor:pointer;width:100%;height:100%}
+.attachFile:focus-within{outline:2px solid #6eb29d}
+.taskUpdate .primary:disabled{cursor:not-allowed}
+@media(max-width:520px){
+ .taskDetail h1{font-size:20px}
+ .taskBrief{gap:9px 12px}
+ .taskBrief h3{max-width:4em}
+ .taskUpdate .btn,.taskLinks .btn{min-height:40px}
+ .taskUpdate textarea{font-size:16px}
 }

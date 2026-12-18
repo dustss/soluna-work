@@ -3,16 +3,16 @@ import {saveAgreement} from './station-schema.mjs';
 import {check,requireThat,str,dateValue,submissionDate,ids,criteriaList} from './checks.mjs';
 import deadlines from './web/deadlines.js';
 
-const active=t=>t&&['todo','doing'].includes(t.status);
+const active=t=>t?.status==='doing';
 const goalIds=(s,id)=>s.all('SELECT goal FROM task_goals WHERE task=?',id).map(g=>g.goal);
 const parentsOf=(s,id)=>s.all("SELECT t.* FROM live_links l JOIN live_tasks t ON l.dst=t.id WHERE l.src=? AND l.kind='part'",id);
-const labels={title:'标题',brief:'任务目标',deliverable:'交付物',criteria:'验收标准',context:'背景',scope:'范围',materials:'输入',limits:'约束',
+const labels={title:'标题',brief:'任务目标',deliverable:'交付物',criteria:'完成标准',context:'背景',scope:'范围',materials:'输入',limits:'约束',
   priority:'优先级',reviewer:'验收人',mode:'确认方式',risk:'影响',fileRequired:'必须交附件',reviewDue:'验收期限',goals:'关联目标',helpers:'协作人'};
-const modes={publisher:'发布人亲审',assigned:'指定确认',self:'获授权自验',unconfirmed:'需重新指定'};
+const modes={none:'无需验收',publisher:'发布人亲审',assigned:'指定确认',self:'获授权自验',unconfirmed:'需重新指定'};
 function changes(old,next,person,keys=Object.keys(labels)){
   const combined=old.deliverable===old.criteria&&next.deliverable===next.criteria;
   const display=(k,v)=>{
-    if(k==='reviewer')return person(v);
+    if(k==='reviewer')return v==null?'无':person(v);
     if(k==='helpers')return v.map(person).join('、')||'无';
     if(k==='mode')return modes[v];
     if(k==='risk')return ({low:'低',normal:'常规',high:'高'})[v];
@@ -31,9 +31,9 @@ function changes(old,next,person,keys=Object.keys(labels)){
 // It is also available for reviewed work and approvals owned by another manager.
 export function manageTask(s,me,p){
   requireThat(me.manager,'请在管理视角操作');
-  const t=s.get(`SELECT t.*,d.deletedAt FROM tasks t LEFT JOIN task_trash d ON d.task=t.id WHERE t.id=?`,Number(p.task));
+  const t=s.get(`SELECT t.*,d.previousStatus FROM tasks t LEFT JOIN task_trash d ON d.task=t.id WHERE t.id=?`,Number(p.task));
   const restore=p.action==='restore';
-  requireThat(t&&!!t.deletedAt===restore&&t.version===p.version,'任务已更新，请刷新后重试',409);
+  requireThat(t&&(t.status==='discarded')===restore&&!!t.previousStatus===restore&&t.version===p.version,'任务已更新，请刷新后重试',409);
   const at=stamp();
   if(p.action==='editBasics'){
     const keys=['title','brief','priority'];
@@ -51,20 +51,19 @@ export function manageTask(s,me,p){
   if(restore){
     // A direct-login workspace keeps historical identities until explicit handoff.
     // Restoring the task must never reactivate or silently replace a former reviewer.
-    if(!me.direct&&t.status!=='done')check(!s.get('SELECT 1 FROM people WHERE active=0 AND id IN (?,?)',t.owner,t.reviewer),
+    if(!me.direct&&t.previousStatus!=='done')check(!s.get('SELECT 1 FROM people WHERE active=0 AND id IN (?,?)',t.owner,t.reviewer),
       '负责人或验收人已停用，请先恢复对应账号');
     s.run('DELETE FROM task_trash WHERE task=?',t.id);
   }else{
     check(p.action==='delete'&&p.confirmed===true,'请确认删除这项任务');
-    s.run('INSERT INTO task_trash(task,actor,deletedAt) VALUES(?,?,?)',t.id,me.id,at);
+    s.run('INSERT INTO task_trash(task,actor,deletedAt,previousStatus) VALUES(?,?,?,?)',t.id,me.id,at,t.status);
   }
-  s.run('UPDATE tasks SET updated=?,version=version+1 WHERE id=?',at,t.id);
+  s.run('UPDATE tasks SET status=?,updated=?,version=version+1 WHERE id=?',restore?t.previousStatus:'discarded',at,t.id);
   // A previously opened form must not silently submit against changed dependencies.
-  s.run(`UPDATE tasks SET version=version+1 WHERE status IN ('todo','doing')
+  s.run(`UPDATE tasks SET version=version+1 WHERE status='doing'
     AND id IN (SELECT dst FROM links WHERE src=? AND kind!='related' UNION SELECT src FROM links WHERE dst=? AND kind='part'
-      UNION SELECT a.task FROM adoptions a JOIN events e ON e.id=a.output WHERE e.task=?)
-    AND id NOT IN (SELECT task FROM task_trash)`,t.id,t.id,t.id);
-  s.event(t.id,me.id,restore?'restore':'delete',restore?'已从回收站恢复':'已移入回收站',0,restore?t.owner:null);
+      UNION SELECT a.task FROM adoptions a JOIN events e ON e.id=a.output WHERE e.task=?)`,t.id,t.id,t.id);
+  s.event(t.id,me.id,restore?'restore':'delete',restore?'任务已恢复':'任务已废弃',0,restore?t.owner:null);
   return restore?{restored:t.id}:{deleted:t.id};
 }
 
@@ -76,9 +75,9 @@ export function publish(s,me,p,who,attach,{workflowDue}={}){
   if(edit){
     requireThat(active(t)&&(admin||uid===creator&&uid===t.owner));
     requireThat(t.version===p.version,'任务已更新，请重新打开后再编辑',409);
-    if(me.direct)requireThat(get('SELECT 1 FROM people p JOIN wx_directory d ON d.person=p.id WHERE p.id=? AND p.active=1 AND d.status=1',t.reviewer),
+    if(me.direct&&!(t.mode==='none'&&t.reviewer===null))requireThat(get('SELECT 1 FROM people p JOIN wx_directory d ON d.person=p.id WHERE p.id=? AND p.active=1 AND d.status=1',t.reviewer),
       '原验收人待交接，不能通过普通编辑更换。',409);
-    check(!p.due||p.due===t.due||submissionDate(p.due)===t.due,'变更截止日期需要申请延期');
+    check(!p.due||p.due===t.due||submissionDate(p.due)===t.due,'提交截止日期不能直接修改，请在进展中写明延期原因和预计天数');
     t.goals=goalIds(s,t.id);
     t.helpers=all('SELECT person FROM helpers WHERE task=?',t.id).map(h=>h.person);
   }
@@ -90,13 +89,20 @@ export function publish(s,me,p,who,attach,{workflowDue}={}){
   const owner=who(p.owner).id;
   requireThat(admin||owner===uid,'员工可以给自己追加任务，指派他人请联系主管');
   const helpers=ids(p.helpers??[]).map(i=>who(i).id).filter(i=>i!==owner);
-  const combined=p.requirements!==undefined;
-  // Changing the named reviewer must also supersede a previous publisher review.
-  const previousMode=combined&&Number(p.reviewer)!==t?.reviewer?undefined:t?.mode;
-  const mode=p.mode??previousMode??(creator===Number(p.reviewer)?'publisher':'assigned');
-  const reviewer=who(mode==='publisher'?creator:mode==='self'?owner:p.reviewer).id;
+  // Omitted fields on an edit preserve the existing agreement. Clearing the
+  // reviewer explicitly is a change of agreement and uses the same permissions.
+  const supplied=Object.hasOwn(p,'reviewer');
+  const selected=supplied?p.reviewer:t?.reviewer;
+  const empty=selected==null||selected==='';
+  let mode=p.mode??(edit&&!supplied?t.mode:empty?'none':creator===Number(selected)?'publisher':'assigned');
+  if(empty&&supplied&&['assigned','publisher'].includes(mode))mode='none';
+  if(p.needsReview)check(mode!=='none'&&!empty,'已勾选验收，请选择验收人');
+  if(mode==='none')check(!supplied||empty,'无需验收时不应指定验收人');
+  if(mode==='assigned')check(!empty,'请选择验收人');
+  if(mode==='publisher'&&supplied)check(Number(selected)===creator,'请核对发布人和验收人');
+  const reviewer=mode==='none'?null:who(mode==='publisher'?creator:mode==='self'?owner:selected).id;
   const risk=p.risk??t?.risk??'normal';
-  check(['publisher','assigned','self'].includes(mode)&&['low','normal','high'].includes(risk),'请指定任务影响与验收方式');
+  check(['none','publisher','assigned','self'].includes(mode)&&['low','normal','high'].includes(risk),'请指定任务影响与验收方式');
   if(mode==='self'){
     requireThat(admin&&creator===uid&&owner!==uid&&p.grant===true,'自验需由发布主管明确授予其他负责人');
     check(risk==='low'&&parents.length>0&&parents.every(parent=>parent.creator===uid),'仅限同一发布人授权的低风险子任务');
@@ -108,11 +114,11 @@ export function publish(s,me,p,who,attach,{workflowDue}={}){
   // Only the scheduler can supply an exact deadline, never the user payload.
   const due=edit?t.due:workflowDue?dateValue(workflowDue):submissionDate(p.due);
   if(!edit)check(deadlines.at(due)>stamp().slice(0,16),'截止日期已过，请重新选择');
-  const reviewDue=mode==='self'?null:p.reviewDue?dateValue(p.reviewDue):p.reviewDue===undefined?t?.reviewDue??null:null;
+  const reviewDue=mode==='none'||mode==='self'?null:p.reviewDue?dateValue(p.reviewDue):p.reviewDue===undefined?t?.reviewDue??null:null;
   check(!reviewDue||reviewDue>=deadlines.at(due),'验收时间不能早于提交期限');
+  const combined=p.requirements!==undefined;
   const list=criteriaList(str(p,combined?'requirements':'criteria',1500));
-  check(list.length>0&&list.length<=30&&new Set(list).size===list.length,'请填写 1 至 30 条不重复的验收标准，每行一条');
-  // Both legacy readers and submission snapshots use the same normalized text.
+  check(list.length>0&&list.length<=30&&new Set(list).size===list.length,'请填写 1 至 30 条不重复的完成标准，每行一条');
   const criteria=list.join('\n');
   const deliverable=combined?criteria:str(p,'deliverable',1500);
   const data={owner,reviewer,helpers,mode,risk,grantedBy:mode==='self'?uid:null,
@@ -181,7 +187,7 @@ export function changeLink(s,me,p,t){
   const log=action+' · '+src.title+' → '+dst.title+(needed?' · '+needed.replace('T',' ')+' 前需要':'')+(purpose?'\n'+purpose:'');
   event(src.id,me.id,'relation',log,0,src.owner);
   event(dst.id,me.id,'relation',log,0,dst.owner);
-  run("UPDATE tasks SET version=version+1,updated=? WHERE id IN (?,?) AND status IN ('doing','todo')",stamp(),src.id,dst.id);
+  run("UPDATE tasks SET version=version+1,updated=? WHERE id IN (?,?) AND status='doing'",stamp(),src.id,dst.id);
   return {task:t.id};
 }
 
@@ -189,8 +195,8 @@ export function adopt(s,me,p,t){
   requireThat(active(t)&&me.id===t.owner,'仅当前负责人可以确认采用');
   const out=s.get(`SELECT e.* FROM events e JOIN live_tasks t ON t.id=e.task
       WHERE e.kind='output' AND t.status='done' AND e.id=? AND EXISTS(
-      SELECT 1 FROM events a WHERE a.source=e.id AND a.kind='accept' AND a.task=t.id)`,+p.source);
-  check(out&&out.task!==t.id,'请选择另一项任务已验收的成果');
+      SELECT 1 FROM events a WHERE a.source=e.id AND a.kind IN ('accept','complete') AND a.task=t.id)`,+p.source);
+  check(out&&out.task!==t.id,'请选择另一项已完成任务的归档成果');
   check(!s.get('SELECT 1 FROM adoptions WHERE task=? AND output=?',t.id,out.id),'此版本已经采用');
   const note=str(p,'body',300,false)||'用作任务输入';
   const receipt=s.event(t.id,me.id,'adopt',note,0,out.actor,out.id);
@@ -210,7 +216,7 @@ export function orderWork(s,me,p){
   const order=ids(p.tasks);
   check(order.length,'请选择要移动的任务');
   order.forEach((id,i)=>{
-    requireThat(s.get(`SELECT 1 FROM live_tasks t WHERE t.id=? AND t.status IN ('todo','doing')
+    requireThat(s.get(`SELECT 1 FROM live_tasks t WHERE t.id=? AND t.status='doing'
       AND (owner=? OR EXISTS(SELECT 1 FROM helpers WHERE task=t.id AND person=?))`,id,me.id,me.id));
     s.run('INSERT INTO plans(task,person,position) VALUES(?,?,?) ON CONFLICT(task,person) DO UPDATE SET position=excluded.position',id,me.id,i);
   });

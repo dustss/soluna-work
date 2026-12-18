@@ -8,10 +8,9 @@
 .taskSearch input:not(:placeholder-shown)+kbd{display:none}
 .body:has(.taskPanel){padding-block:22px}
 .taskPanel{display:flex;flex-direction:column;max-height:calc(100dvh - 116px);border-radius:14px}
-.taskToolbar,.taskFilters,.taskPerson,.taskTable div.taskActions,.taskNote,.trashRow{display:flex;align-items:center}
+.taskToolbar,.taskFilters,.taskPerson,.taskTable div.taskActions,.taskNote,.discardedRow{display:flex;align-items:center}
 .taskToolbar{justify-content:space-between;gap:8px 20px;padding:0 18px 0 22px;flex-wrap:wrap;border-bottom:1px solid var(--line)}
 .taskFilters{gap:12px;padding:10px 0}
-.taskFilters .btn{font-size:13px;color:#52665c;padding-inline:9px;white-space:nowrap}
 .taskFilters select{padding:7px 10px;width:clamp(120px,12vw,180px);font-size:13px}
 #taskTabs{gap:clamp(14px,1.55vw,27px);padding:0;border:0;flex-wrap:wrap;overflow:visible}
 #taskTabs button{min-height:57px}
@@ -47,11 +46,17 @@
 .taskTable .urgentMark{font-size:12px;padding:3px 6px}
 .taskPanel .empty{min-height:206px}
 .taskNote{gap:10px}
-.trashDialog{width:min(600px,95vw)}
-.trashRow{gap:18px;padding:14px 0}
-.trashRow+.trashRow{border-top:1px solid var(--line)}
-.trashRow:last-child{padding-bottom:0}
-#trashSearch{width:100%;margin-bottom:6px}
+.tag.discarded{background:#eef0ee;color:#58635e}
+.discardedRow{gap:18px;padding:15px 22px}
+.discardedRow+.discardedRow{border-top:1px solid var(--line)}
+.discardedRow .grow{min-width:0;overflow-wrap:anywhere}
+.discardedRow p{font-size:13px;margin:4px 0}
+.discardedRow .btn,.discardedRow .tag{flex-shrink:0}
+@media(max-width:630px){
+  .discardedRow{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:9px;padding:14px}
+  .discardedRow .grow{grid-row:span 2}
+  .discardedRow .tag{justify-self:center}
+}
 form[data-action=delete] .primary{background:#b33f30}
 form[data-action=delete] .primary:hover{background:#9c3023}
 form[data-action=delete] .warnbox{margin-top:0;padding:8px 14px}
@@ -97,7 +102,6 @@ form[data-action=delete] .warnbox{margin-top:0;padding:8px 14px}
   .taskFilters select{width:108px}
   .taskTable .taskPriority{width:68px}
   .taskTable .urgentMark .ic{display:none}
-  .taskFilters .btn{padding-inline:6px}
   .taskSearch{width:220px}
   .taskSearch kbd{display:none}
   .taskSearch input{padding-right:8px}

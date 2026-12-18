@@ -72,7 +72,7 @@ test('草稿确认只提交合并后的交付要求并保留确认原文',async 
   assert.equal(row.reviewDue,null);
   assert.equal(raw(2,r).confirmed.values.items[0].requirements,requirements);
 });
-test('对话草稿及延期只确认日期，旧的时分输入不会覆盖当天的提交规则',async t=>{
+test('对话草稿只确认日期，原延期建议转为进展说明，旧的时分输入不会覆盖当天的提交规则',async t=>{
   let now='2027-05-14T18:59:59';
   t.mock.method(Date,'now',()=>Date.parse(now+'+08:00'));
   const {ask,model,publish,s,prompt}=fixture(t);
@@ -88,8 +88,10 @@ test('对话草稿及延期只确认日期，旧的时分输入不会覆盖当�
   const stale=await draft(today()+'T23:00');
   assert.equal(stale.items[0].due,'');
   assert.equal(stale.questions[0].question,'提交截止日期是哪天？');
-  const extension=await ask(1,{...prompt,text:'延期到后天'},{action:'extension',body:'补充资料',date:today(2)+'T12:30'});
-  assert.equal(extension.date,today(2));
+  const extension=await ask(1,{...prompt,text:'延期到后天'},{action:'extension',body:'今天要补充资料',date:today(2)+'T12:30'});
+  assert.equal(extension.action,'progress');
+  assert(!extension.date&&!extension.applied);
+  assert(extension.body.includes(today(2)));
   assert.equal(extension.questions.length,0);
 });
 
@@ -107,6 +109,27 @@ test('批量发布整体回滚，关联上游，防止重发和越权指派',asy
   assert.equal(s.get('SELECT kind FROM links WHERE src=2 AND dst=3').kind,'before');
   assert.deepEqual(publish(r).tasks,[2,3]);
   assert.equal(s.get('SELECT count(*) n FROM tasks').n,3);
+});
+test('草稿不推定主管验收，明确要求验收时必须选人，取消后可直接完成',async t=>{
+  const {ask,model,publish,s,write}=fixture(t);
+  const row={...model,reviewer:'',helpers:[]};
+  const r=await ask(2,{text:'林晓负责，明天交盘点表。'},{tasks:[row],questions:[{task:1,field:'reviewer',text:'谁验收？'}]});
+  assert.equal(r.items[0].reviewer,null);
+  assert.equal(r.items[0].needsReview,false);
+  assert.deepEqual(r.questions,[]);
+  const direct=publish(r).task;
+  write(1,{action:'output',task:direct,version:1,body:'核对完毕'});
+  assert.equal(s.get('SELECT status FROM tasks WHERE id=?',direct).status,'done');
+  const daily=await ask(1,{kind:'daily',text:'今日回顾'},{body:'明日复盘'});
+  assert.match(daily.body,/已完成 · 无需验收/);
+  const request=await ask(2,{text:'林晓负责，验收人待定。'},{tasks:[{...row,needsReview:true}]});
+  assert.equal(request.questions[0].field,'reviewer');
+  assert.throws(()=>publish(request),/验收人/);
+  const resolved=await ask(2,{text:'我来验收。'},{tasks:[{...row,reviewer:'我'}]},request);
+  assert.equal(resolved.items[0].reviewer,2);
+  const cancelled=await ask(2,{text:'改为无需验收。'},{tasks:[{...row,reviewer:'我'}]},resolved);
+  assert.equal(cancelled.items[0].reviewer,null);
+  assert.equal(cancelled.items[0].needsReview,false);
 });
 test('缺时限、重名、未授权的自验和他人指派均需人工核对',async t=>{
   const {s,person,ask,model}=fixture(t);
@@ -141,11 +164,51 @@ test('只有明确的单项普通进展自动写，否定、疑问、累计用�
   assert(!(await ask(1,message,{...plan,questions:['请确认差异']})).applied);
   assert.equal(s.get("SELECT count(*) n FROM events WHERE kind='progress'").n,1);
 });
+test('对话中的求助只确认进展，旧模型和未提交的旧草稿不再创建申请',async t=>{
+  const {ask,prompt,task,write,s,item,raw}=fixture(t);
+  const body='今天已清点物料，缺两件，需要周宁一起复查。';
+  const legacy={action:'help',body,target:'周宁',date:today(1)+'T12:00',certain:true};
+  const suggestion=await ask(1,{...prompt,text:body},legacy);
+  assert.equal(suggestion.action,'progress');
+  assert(!suggestion.applied&&!suggestion.target&&!suggestion.date);
+  assert.equal(item().status,'doing');assert.equal(item().version,1);
+  assert.throws(()=>write(1,{action:'help',task,body},suggestion),/不一致/);
+  const old={...suggestion,...legacy,target:3};
+  delete old.dialogue;
+  s.run('UPDATE conversation_turns SET proposal=? WHERE thread=?',JSON.stringify(old),suggestion.dialogue.id);
+  const reopened=raw(1,suggestion).turns[0].proposal;
+  assert.equal(reopened.action,'progress');
+  assert(!reopened.target&&!reopened.date);
+  const save=()=>write(1,{action:'progress',task,body:reopened.body},suggestion);
+  assert.deepEqual(save(),{task});
+  assert.deepEqual(save(),{task});
+  assert.equal(raw(1,suggestion).confirmed.action,'progress');
+  assert.equal(raw(1,suggestion).turns[0].proposal.action,'progress');
+  assert.equal(s.get("SELECT count(*) n FROM events WHERE kind='progress' AND target IS NULL AND body=?",body).n,1);
+  assert.equal(s.get('SELECT count(*) n FROM requests').n,0);
+});
+test('打开旧延期草稿后只确认进展，保留原因和天数，正式日期不变',async t=>{
+  const {ask,prompt,task,write,s,item,raw}=fixture(t);
+  const body='泡棉要重新采购，预计延期 2 天。',due=item().due;
+  const old={action:'extension',body,date:today(3),certain:true,version:1};
+  const suggestion=await ask(1,{...prompt,text:body},old);
+  assert.equal(suggestion.action,'progress');
+  assert(!suggestion.applied);
+  s.run('UPDATE conversation_turns SET proposal=? WHERE thread=?',JSON.stringify(old),suggestion.dialogue.id);
+  const reopened=raw(1,suggestion).turns[0].proposal;
+  assert.equal(reopened.action,'progress');
+  assert.equal(reopened.body,body);
+  assert(!reopened.date);
+  write(1,{action:'progress',task,body},suggestion);
+  assert.equal(item().due,due);
+  assert.equal(s.get("SELECT count(*) n FROM events WHERE kind='progress' AND body=?",body).n,1);
+  assert.equal(s.get('SELECT count(*) n FROM requests').n,0);
+});
 test('关闭须先交付，指定验收人亲审，不能换人、换动作或覆盖新版本',async t=>{
   const {ask,prompt,task,item,write,s}=fixture(t);
   const submit=()=>ask(1,{...prompt,text:'提交成果并关闭'},{action:'output',body:'A 料 12 件'});
   const r=await submit();
-  assert(!r.applied);assert.equal(item().status,'todo');
+  assert(!r.applied);assert.equal(item().status,'doing');assert.equal(item().version,1);
   assert.throws(()=>write(1,{task,action:'accept'},r),/不一致/);
   assert.throws(()=>write(1,{task:22,action:'output'},r),/变更/);
   write(1,{task,action:'progress',body:'增加新进展'});
@@ -169,7 +232,8 @@ test('模型错解紧急时修正实际优先级，新增协作者不会自动�
   write(2,{...spec,...plan.changes,action:'edit',task,version:1},plan);
   assert.equal(item().priority,1);
   const ext=await ask(1,{...prompt,text:'申请延期'},{action:'extension',body:'申请延后',date:today(1)+'T14:00'});
-  assert.equal(ext.questions[0].field,'due');
+  assert.equal(ext.action,'progress');
+  assert(!ext.date&&!ext.questions.length);
 });
 
 test('企业检索排除私人对话、附件和受限事件，日报只对本人可见',async t=>{

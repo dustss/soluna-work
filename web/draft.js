@@ -18,7 +18,8 @@ function newTask(parent=null,goal=null,saved=null,prefill=''){
   function restore(r){
     drafts=r.items.map(x=>{
       const lines=[x.deliverable,x.criteria].join('\n').split('\n').map(s=>s.trim()).filter(Boolean);
-      return {...x,requirements:[...new Set(lines)].join('\n'),goals:[...seedGoals],parents:parent?[parent]:[],risk:'normal'};
+      return {...x,requirements:x.requirements??[...new Set(lines)].join('\n'),needsReview:x.needsReview??!!x.reviewer,
+        goals:[...seedGoals],parents:parent?[parent]:[],risk:'normal'};
     });
     questions=r.questions;
   }
@@ -76,7 +77,7 @@ function newTask(parent=null,goal=null,saved=null,prefill=''){
   }
   function describe(){
     const f=frame('describe',`<label class="draftPrompt" for="workWords">要做什么工作？</label>
-      <div class="wordBox"><textarea id="workWords" name="description" maxlength="8000" rows="6" placeholder="直接粘贴一段讨论，或写下你想完成的事。可以带上负责人、提交截止日期和结果要求。">${esc(text)}</textarea>
+      <div class="wordBox"><textarea id="workWords" name="description" maxlength="8000" rows="6" placeholder="直接粘贴一段讨论，或写下你想完成的事。可以带上负责人、交付时间和结果要求。">${esc(text)}</textarea>
       <div class="between"><span>${ic('Sparkles')} DeepSeek</span><small class="wordCount"></small></div></div>
       <div class="sampleLine"><span>试试示例</span>${['一项任务','多人交接','信息待补充'].map((v,i)=>`<button type="button" data-example="${i}">${i===1&&!demoLead?'两项交接':v}</button>`).join('')}</div>
       <p class="draftNote">描述和补充会发送给 DeepSeek 并保留在「工作对话」。发布前仅自己可见。</p>`,
@@ -114,7 +115,7 @@ function newTask(parent=null,goal=null,saved=null,prefill=''){
       if(!message.trim())return f.elements.refine.focus();
       edits=[...f.querySelectorAll('.draftCard')].map((card,i)=>Object.fromEntries(
         Object.entries(readCard(card)).filter(([k,v])=>k==='due'?v!==card.querySelector('[name=due]').defaultValue:
-          JSON.stringify(drafts[i][k]??(typeof v==='boolean'?false:''))!==JSON.stringify(v))));
+          JSON.stringify(drafts[i][k]??(v===null?null:typeof v==='boolean'?false:''))!==JSON.stringify(v))));
     }else{
       answers=questions.map((q,i)=>({...q,answer:f.elements['answer'+i].value})).filter(a=>a.answer.trim());
       if(!answers.length)return review();
@@ -148,21 +149,21 @@ function newTask(parent=null,goal=null,saved=null,prefill=''){
       dialog.removeEventListener('close',abort);stop.remove();go.innerHTML=original;f.removeAttribute('aria-busy');enabled.forEach(el=>el.disabled=false);
     }
   }
-  const memberOptions=(id,owner=false)=>option('','请选择',id)+peopleOptions(id,owner&&!me.manager?[me]:S.people);
+  const ownerOptions=id=>option('','请选择',id)+peopleOptions(id,me.manager?S.people:[me]);
   function buildCard(d,i){
     const more=sel('优先级','priority', ['紧急','常规','较低'].map((n,j)=>option(j+1,n,d.priority)).join(''))+
       sel('影响范围','risk',[['normal','常规'],['high','高风险'],['low','低风险']].map(([v,n])=>option(v,n,d.risk)).join(''))+
       (S.goals.length?'<b>关联目标</b>'+choices('goals',S.goals.map(g=>[g.id,g.name]),d.goals):'')+
       '<b>协作人</b>'+choices('helpers',S.people.filter(p=>p.active).map(p=>[p.id,fullName(p)]),d.helpers)+
       area('输入资料','materials',d.materials,false)+area('资源与约束','limits',d.limits,false)+
-      choices('fileRequired',[[1,'验收时必须有成果附件']],d.fileRequired?[1]:[]);
+      choices('fileRequired',[[1,'提交时必须有成果附件']],d.fileRequired?[1]:[]);
     return `<details class="draftCard" data-idx="${i}" ${drafts.length===1?'open':''}>
       <summary><span class="draftNumber">${i+1}</span><div class="cardDigest"></div>${ic('ChevronRight')}</summary>
       <div class="cardEdit">
       ${d.warnings.length?'<div class="warning">'+d.warnings.map(esc).join('<br>')+'</div>':''}
       ${input('任务名称','title',d.title)}
-      <div class="pair">${sel('负责人','owner',memberOptions(d.owner,true))}${sel('指定验收人','reviewer',memberOptions(d.reviewer))}</div>
-      ${input('提交截止日期','due',deadlines.day(d.due||parentTask?.due||''),'date')}
+      <div class="pair">${sel('负责人','owner',ownerOptions(d.owner))}${input('提交截止日期','due',deadlines.day(d.due||parentTask?.due||''),'date')}</div>
+      ${reviewChoice(d)}
       ${area('工作目标','brief',d.brief)}
       ${requirementsField(d.requirements)}
       ${i?'<div class="inputChoice"><b>交付前需要采用哪些成果？</b>'+
@@ -177,6 +178,8 @@ function newTask(parent=null,goal=null,saved=null,prefill=''){
       if(field.type!=='checkbox')data[field.name]=field.value.trim();
     }
     for(const key of ['owner','reviewer','priority'])data[key]=+data[key]||null;
+    data.needsReview=card.querySelector('[name=needsReview]').checked;
+    if(!data.needsReview)data.reviewer=null;
     for(const key of ['helpers','goals','inputs']){
       data[key]=Array.from(card.querySelectorAll('input[name='+key+']:checked'),v=>+v.value);
     }
@@ -196,20 +199,18 @@ function newTask(parent=null,goal=null,saved=null,prefill=''){
     const cards=[...f.querySelectorAll('.draftCard')];
     function refreshCard(card){
       const i=+card.dataset.idx,owner=+card.querySelector('[name=owner]').value;
-      const review=card.querySelector('[name=reviewer]');
-      for(const o of review.options)o.disabled=!!owner&&+o.value===owner;
-      if(owner&&+review.value===owner)review.value='';
+      syncReview(card.querySelector('.reviewChoice'),owner);
       for(const checkbox of card.querySelectorAll('[name=helpers]')){
         checkbox.disabled=+checkbox.value===owner;
         if(checkbox.disabled)checkbox.checked=false;
       }
       const d=readCard(card);
-      const missing=!d.owner||!d.reviewer||!d.title||!d.due||!d.brief||!d.requirements;
+      const missing=!d.owner||d.needsReview&&!d.reviewer||!d.title||!d.due||!d.brief||!d.requirements;
       const warning=missing?'待补充':d.due<deadlines.earliest(stationNow())?'请核对日期':'';
       const depend=d.inputs.map(n=>'需要第 '+n+' 项成果').join('、');
       const details=[d.priority===1?'紧急':'',...d.helpers.map(nameOf).map(n=>n+' 协作'),depend].filter(Boolean);
       card.querySelector('.cardDigest').innerHTML=`<b>${esc(d.title||'未命名任务')}${warning?'<em>'+warning+'</em>':''}</b>
-        <span>${d.owner?nameOf(d.owner):'待指定'}负责 · ${d.due?dueLabel(d.due)+' 截止':'日期待定'} · ${d.reviewer?nameOf(d.reviewer)+'验收':'验收人待定'}</span>
+        <span>${d.owner?nameOf(d.owner):'待指定'}负责 · ${d.due?dueLabel(d.due)+' 截止':'日期待定'} · ${d.reviewer?nameOf(d.reviewer)+'验收':d.needsReview?'验收人待定':'无需验收'}</span>
         <span class="digestOutput">交付　${esc(d.requirements||'待补充')}</span>
         ${details.length?'<small>'+details.join(' · ')+'</small>':''}`;
       for(const node of cards.slice(i+1)){
@@ -243,7 +244,7 @@ function newTask(parent=null,goal=null,saved=null,prefill=''){
   async function publishBatch(f){
     const cards=[...f.querySelectorAll('.draftCard')],items=cards.map(readCard);
     for(const [i,d] of items.entries()){
-      const invalid=['title','owner','reviewer','due','brief','requirements'].find(k=>!d[k]);
+      const invalid=['title','owner','reviewer','due','brief','requirements'].find(k=>!d[k]&&(k!=='reviewer'||d.needsReview));
       const error=invalid||d.due<deadlines.earliest(stationNow())&&'due';
       if(error){
         const field=cards[i].querySelector('[name='+error+']');

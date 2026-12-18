@@ -156,7 +156,6 @@ export function meetingAction(s,me,p,who,attach,uploads){
     // The original notes and workbook never enter the employee-visible task stream.
     const result=publish(s,me,body,who,attach);
     s.run('UPDATE meeting_items SET task=? WHERE id=? AND task IS NULL',result.task,id);
-    if(r.status==='进行中')s.run("UPDATE tasks SET status='doing' WHERE id=?",result.task);
     tasks.push(result.task);
   }
   return {task:tasks.length===1?tasks[0]:undefined,created:tasks.length};

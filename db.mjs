@@ -68,7 +68,7 @@ export function openStore(dir, demo=false){
     id INTEGER PRIMARY KEY, title TEXT NOT NULL, brief TEXT NOT NULL, criteria TEXT NOT NULL,
     goal INTEGER REFERENCES goals, parent INTEGER REFERENCES tasks, creator INTEGER REFERENCES people,
     owner INTEGER REFERENCES people, reviewer INTEGER REFERENCES people, priority INTEGER,
-    originalDue TEXT NOT NULL, due TEXT NOT NULL, status TEXT DEFAULT 'todo',
+    originalDue TEXT NOT NULL, due TEXT NOT NULL, status TEXT DEFAULT 'doing',
     created TEXT, updated TEXT, submitted TEXT, finished TEXT, version INTEGER DEFAULT 1
   );
   CREATE INDEX IF NOT EXISTS by_owner ON tasks(owner,status);
@@ -147,14 +147,16 @@ export function openStore(dir, demo=false){
     return insert('INSERT INTO events(task,actor,kind,body,minutes,target,source,at) VALUES(?,?,?,?,?,?,?,?)',task,actor,kind,body,minutes,target,source,at);
   }
   function createTask(data,actor,at=stamp()){
-    const {title,brief,criteria,goal,parent,owner,reviewer,priority,due,helpers=[],
+    const {title,brief,criteria,goal,parent,owner,reviewer=null,priority,due,helpers=[],
       goals=goal?[goal]:[],parents=parent?[parent]:[]}=data;
-    const id=insert('INSERT INTO tasks(title,brief,criteria,creator,owner,reviewer,priority,originalDue,due,created,updated) VALUES(?,?,?,?,?,?,?,?,?,?,?)',title,brief,criteria,actor,owner,reviewer,priority,due,due,at,at);
+    // Pre-v7 databases still have the old column default.
+    const id=insert(`INSERT INTO tasks(title,brief,criteria,creator,owner,reviewer,priority,originalDue,due,created,updated,status)
+      VALUES(?,?,?,?,?,?,?,?,?,?,?,'doing')`,title,brief,criteria,actor,owner,reviewer,priority,due,due,at,at);
     for(const g of goals)run('INSERT INTO task_goals VALUES(?,?)',id,g);
     for(const p of parents)run("INSERT INTO links(src,dst,kind) VALUES(?,?,'part')",id,p);
     saveAgreement(run,id,{
       ...data,deliverable:data.deliverable||criteria,
-      mode:data.mode||(reviewer===owner?'unconfirmed':reviewer===actor?'publisher':'assigned')
+      mode:data.mode||(reviewer===null?'none':reviewer===owner?'unconfirmed':reviewer===actor?'publisher':'assigned')
     });
     for(const p of helpers)run('INSERT INTO helpers VALUES(?,?)',id,p);
     const ev=event(id,actor,'input',brief,0,owner,null,at);

@@ -36,12 +36,9 @@ export function seed(s){
     event(a,3,'material','仓库已完成第一次清点，预留件还需与销售交叉核对。',0,null,null,at);
     event(a,1,'progress','已经拆分现货和留样，今天确认最终可发数。',45,null,null,when(-1,'17:15:00'));
     event(b,1,'progress','中英文参数已逐项对齐，还差装箱数。',30,null,null,at);
-    const r=event(c,1,'help','试装发现内衬尺寸有偏差，需要品质同事今天一起复测。',0,5,null,at);
-    run("INSERT INTO requests(event,task,applicant,kind) VALUES(?,?,1,'help')",r,c);
-    run("INSERT INTO support(request,provider,needed) SELECT id,5,? FROM requests WHERE event=?",when(1,'10:00'),r);
-    const delay=event(f,4,'extension','客户临时调整仓库，需要重新确认收货时间。',0,2,null,at);
-    run("INSERT INTO requests(event,task,applicant,kind,proposed) VALUES(?,?,4,'extension',?)",delay,f,today(2));
-    run("UPDATE tasks SET status='doing',updated=? WHERE id IN (1,2,3,4,6,7)",at);
+    event(c,1,'progress','试装发现内衬尺寸有偏差，需要品质同事今天一起复测。',0,null,null,at);
+    event(f,4,'progress','客户临时调整收货仓库，需重新确认收货时间，预计延期 1 天。',0,null,null,at);
+    run("UPDATE tasks SET updated=? WHERE id IN (1,2,3,4,6,7)",at);
     event(e,3,'output','样品外箱实测 42 × 32 × 28 cm。三箱抽检误差均小于 2 mm。',25,1,null,when(0,'08:30:00'));
     run("UPDATE tasks SET status='review',submitted=?,updated=? WHERE id=?",when(0,'08:30:00'),when(0,'08:30:00'),e);
     const output=event(g,1,'output','双语配件清单 v2 已定稿。标准件、可选配件分列，销售可直接引用。',35,2,null,when(0,'08:40:00'));

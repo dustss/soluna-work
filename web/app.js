@@ -1,13 +1,14 @@
 const $=s=>document.querySelector(s),app=$('#app'),dialog=$('#dialog');
-let S,me,page='home',period='morning',cur=0,tab='all',mode='all',person=0,search='',timer,historyAll=false,saving=false,seq=0;
+let S,me,page='home',cur=0,tab='all',mode='all',person=0,search='',timer,historyAll=false,saving=false,seq=0;
 const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const ic=(n,cls='')=>`<svg class="ic ${cls}" aria-hidden="true"><use href="/icons.svg#${n}"/></svg>`;
 const btn=(name,a,id='',style='',icon='')=>`<button type="button" class="btn ${style}" data-a="${a}" data-id="${esc(id)}">${icon?ic(icon):''}${esc(name)}</button>`;
 const ico=(title,a,n,id='')=>`<button type="button" aria-label="${title}" title="${title}" class="icon" data-a="${a}" data-id="${id}">${ic(n)}</button>`;
 const logo='<div class="logo"><img src="/station.svg" alt=""><span>任务驿站<small>QUEST STATION</small></span></div>';
-const labels={report:'总结汇报',commit:'承诺支持',dispatch:'安排资源',grant:'授权自验',relation:'调整关联',adopt:'采用成果',impact:'上游延期',handoff:'任务交接',available:'输入已到位',input:'发起任务',edit:'调整任务',progress:'更新进展',material:'提供材料',output:'提交成果',accept:'验收通过',return:'退回补充',comment:'讨论',decision:'记录决定',help:'请求协作',extension:'申请延期',resolve:'处理完成',reject:'未批准',withdraw:'撤回申请',thanks:'感谢',recognize:'认可贡献',question:'提出问题'};
-Object.assign(labels,{delete:'删除任务',restore:'恢复任务'});
-const stages={todo:'待开始',doing:'进行中',review:'待验收',done:'已完成'};
+const historicalRequests={help:'历史求助',commit:'历史承诺',dispatch:'历史资源安排',extension:'历史延期说明',resolve:'已处理',reject:'已退回',withdraw:'已撤回'};
+const labels={...historicalRequests,report:'总结汇报',grant:'授权自验',relation:'调整关联',adopt:'采用成果',impact:'上游延期',handoff:'任务交接',available:'输入已到位',input:'发起任务',edit:'调整任务',progress:'更新进展',material:'提供材料',output:'提交成果',accept:'验收通过',return:'退回补充',comment:'讨论',decision:'记录决定',thanks:'感谢',recognize:'认可贡献',question:'提出问题'};
+Object.assign(labels,{complete:'直接完成',delete:'废弃任务',restore:'恢复任务'});
+const stages={doing:'进行中',review:'待验收',done:'已完成',discarded:'已废弃'};
 const personOf=id=>S.people.find(p=>p.id===+id)||{name:'未指定',id:0};
 const preferred=p=>p.nickname||p.name;
 const fullName=p=>p.nickname&&p.nickname!==p.name?p.nickname+'（'+p.name+'）':p.name;
@@ -27,8 +28,7 @@ function dueLabel(value){
   if(day===date())return '今天';
   return day.slice(0,4)===date().slice(0,4)?day.slice(5):day;
 }
-const open=t=>t&&['todo','doing'].includes(t.status),mine=t=>t.owner===me.id||t.helpers.includes(me.id),late=t=>open(t)&&deadlines.passed(t.due,S.now);
-const pending=id=>S.requests.filter(r=>r.status==='open'&&(!id||r.task===id));
+const open=t=>t?.status==='doing',mine=t=>t.owner===me.id||t.helpers.includes(me.id),late=t=>open(t)&&deadlines.passed(t.due,S.now);
 const status=t=>`<span class="tag ${t.status}">${stages[t.status]}</span>`;
 const title=(t,sub,more='')=>`<div class="head"><div><h1>${esc(t)}</h1><p>${esc(sub)}</p></div>${more}</div>`;
 const empty=(label,icon='CircleCheck',extra='')=>`<div class="empty">${ic(icon)}<p>${esc(label)}</p>${extra}</div>`;
@@ -53,14 +53,17 @@ async function refresh(quiet=false){
   const r=await request('state?history='+(historyAll||taskTableActive()||flows?'all':'recent')+(flows?'&workflows=1':'')+'&v='+(quiet&&S?encodeURIComponent(S.ver):''));
   if(!r||r.same||seq!==n||quiet&&(dialog.open||saving||workflowPage.busy()))return;
   if(!S&&r.workflows&&location.hash==='#workflows')page='workflows';
-  if(!S){period='morning';if(r.meetings&&location.hash==='#minutes')page='minutes';if(r.accounts&&location.hash==='#employees')page='accounts'}
+  if(!S&&location.hash==='#gantt'&&!r.employeeView&&r.people.some(p=>p.id===r.me&&p.manager))page='gantt';
+  if(!S){if(r.meetings&&location.hash==='#minutes')page='minutes';if(r.accounts&&location.hash==='#employees')page='accounts'}
   if((S&&(S.employeeView!==r.employeeView||S.me!==r.me))||(['accounts','manage','minutes'].includes(page)&&!r.accounts&&!r.demo)){
     workflowPage.reset();
     close();page='home';tab=mode='all';person=0;search='';historyAll=false;resetMinutes();resetBoard();
   }
+  // Leave the keyboard and IME alone while a member is writing on the dashboard.
+  if(quiet&&homeSession&&document.activeElement?.matches('#homeTalk textarea:focus'))return;
   const previousId=S?.events[0]?.id||0;
   const recent=quiet&&S?.me===r.me?r.events.filter(e=>e.id>previousId&&e.actor!==r.me&&e.target===r.me&&
-    ['accept','recognize','thanks','adopt'].includes(e.kind)):[];
+    (['accept','recognize','thanks','adopt'].includes(e.kind)||e.kind==='output'&&r.tasks.some(t=>t.id===e.task&&t.status==='review'&&t.reviewer===r.me))):[];
   S=r;stateReceivedAt=Date.now();me=personOf(r.me);if(S.accepting!==undefined)canApply=S.accepting;render();
   if(typeof S.wecomMatched==='boolean'){
     pop('企微身份核对',S.wecomMatched?'企微身份与当前账号匹配。你仍在使用账号密码登录。':
@@ -69,15 +72,20 @@ async function refresh(quiet=false){
   if(recent.length>1)notify('收到 '+recent.length+' 条新反馈，可在工作消息中查看');
   if(recent.length===1){
     const e=recent[0],who=preferred(personOf(e.actor)),where='「'+task(e.task).title+'」';
-    const feedback={accept:where+'已通过验收，成果已归档',adopt:who+'将你的成果用于'+where,
+    const feedback={output:who+'已提交'+where+'，请验收',accept:where+'已通过验收，成果已归档',adopt:who+'将你的成果用于'+where,
       thanks:who+'在'+where+'中向你致谢',recognize:who+'在'+where+'中'+(eventOf(e.source)?.kind==='question'?'采纳了你的问题':'认可了你的协作')};
     notify(feedback[e.kind]);
   }
 }
-function alerts(){return S.events.filter(e=>e.actor!==me.id&&(e.target===me.id||me.manager&&['help','extension'].includes(e.kind)))}
+function alerts(){return S.events.filter(e=>e.actor!==me.id&&!historicalRequests[e.kind]&&e.target===me.id)}
 function render(){
-  const restoreTable=rememberTaskTable();
-  stationShell({home,manage,accounts,minutes:minutesPage,tasks:taskList,team,goals,outputs,workflows:workflowPage.view});
+  const log=$('#homeTalk .turns');
+  if(log&&homeSession)homeSession.scrollTop=log.scrollTop;
+  const restoreTable=rememberTaskTable(),ganttTop=$('.ganttScroll')?.scrollTop;
+  stationShell({home,manage,accounts,minutes:minutesPage,tasks:taskList,team,goals,outputs,workflows:workflowPage.view,
+    gantt:typeof ganttPage!=='undefined'&&ganttPage.view});
+  if(page==='gantt')ganttPage.mount(ganttTop);
+  mountHomeTalk();
   if(page==='workflows')workflowPage.mount();
   restoreTable?.();
 }
@@ -85,45 +93,44 @@ function rows(ts,plan=false){
   if(!ts.length)return empty('这里暂时没有任务','ListChecks');
   return ts.map(t=>{
     const marked=S.focus.includes(t.id),last=S.events.find(e=>e.task===t.id&&['progress','material','return','output'].includes(e.kind));
-    const issues=pending(t.id);
     return `<article class="row">${plan&&open(t)?ico(marked?'移出今日':'加入今日','focus','Star',t.id).replace('class="icon"','class="icon '+(marked?'gold':'')+'"'):avatar(t.owner)}
     <button class="rowbody" data-a="task" data-id="${t.id}"><div class="rowtitle">${t.priority===1&&open(t)?ic('Flag','urgent'):''}${esc(t.title)}</div>
-    <p>${issues.length?'<span class="warning">'+(issues.some(r=>r.kind==='extension')?'延期申请':'待协助')+' · </span>':''}${!plan?nameOf(t.owner)+' · ':''}${esc(last?.body||t.brief)}</p></button>
+    <p>${!plan?nameOf(t.owner)+' · ':''}${esc(last?.body||t.brief)}</p></button>
     <button class="due ${late(t)?'urgent':''}" data-a="task" data-id="${t.id}">${status(t)}<small>${t.status==='done'?when(t.finished):dueLabel(t.due)}${late(t)?' 已超期':''}</small></button>
     ${ico('查看任务','task','ChevronRight',t.id)}</article>`;
   }).join('');
 }
-function attention(review,reqs){
-  return [...reqs.map(r=>{const t=task(r.task),e=S.events.find(e=>e.id===r.event);return `<button class="attention" data-a="task" data-id="${r.task}"><span class="tag attentiontag">${r.kind==='help'?(r.promised?'已承诺':'需要协助'):'延期申请'}</span><b>${esc(t?.title)}</b><p>${nameOf(r.applicant)} · ${r.promised?when(r.promised)+' 到位 · ':r.needed?when(r.needed)+' 前需要 · ':''}${esc(e?.body)}</p></button>`}),...review.map(t=>`<button class="attention" data-a="task" data-id="${t.id}">${status(t)}<b>${esc(t.title)}</b><p>${nameOf(t.owner)} · ${when(t.submitted)} 提交${t.reviewDue?' · '+when(t.reviewDue)+' 前验收':''}</p></button>`)].join('')||empty('当前没有待办事项','CircleCheck')
+function attention(review){
+  return review.map(t=>`<button class="attention" data-a="task" data-id="${t.id}">${status(t)}<b>${esc(t.title)}</b><p>${nameOf(t.owner)} · ${when(t.submitted)} 提交${t.reviewDue?' · '+when(t.reviewDue)+' 前验收':''}</p></button>`).join('')||empty('当前没有待办事项','CircleCheck')
 }
 function taskInTab(t,key){
   switch(key){
-    case 'all':return true;
+    case 'all':return t.status!=='discarded';
     case 'due':return open(t)&&t.due.slice(0,10)<=date();
     case 'reviewMe':return t.status==='review'&&t.reviewer===me.id;
-    case 'requests':return pending(t.id).some(r=>r.applicant===me.id);
     case 'active':return open(t);
     case 'dayDone':return t.owner===me.id&&t.status==='done'&&t.finished.startsWith(date());
     default:return t.status===key;
   }
 }
 function taskFilters(){
-  const extra={dayDone:'今日完成',requests:'我的求助',reviewMe:'待我验收',active:'待推进'};
-  return {all:'全部',todo:'待开始',doing:'进行中',due:'今天及逾期',review:'待验收',done:'已完成',...(extra[tab]?{[tab]:extra[tab]}:{})};
+  const extra={dayDone:'今日完成',reviewMe:'待我验收',active:'待推进'};
+  return {all:'全部',doing:stages.doing,due:'今天及逾期',review:stages.review,done:stages.done,
+    ...(me.manager?{discarded:stages.discarded}:{}),...(extra[tab]?{[tab]:extra[tab]}:{})};
 }
 function taskList(){
   if(taskTableActive())return taskTable();
   const matches=t=>[t.title,t.brief,t.deliverable,t.criteria,t.materials,fullName(personOf(t.owner)),...S.events.filter(e=>e.task===t.id).map(e=>e.body)].join(' ').toLowerCase().includes(search.toLowerCase());
   const ts=S.tasks.filter(t=>(!person||t.owner===person||t.helpers.includes(person))&&(!search||matches(t))&&taskInTab(t,tab));
-  const filters=taskFilters();
-  return title('全部任务','浏览团队进度和交付记录。',btn(search?'搜索 · '+search:'搜索任务与讨论','search','','outline','Search'))+
-    panel(`<div class="filters">${Object.entries(filters).map(([k,l])=>btn(l,'tab',k,k===tab?'chosen':'')).join('')}</div>`,rows(ts)+more(),`<select id="person" aria-label="筛选成员"><option value="0">全部成员</option>${peopleOptions(person)}</select>`)
+  const filters=taskFilters(),discarded=tab==='discarded';
+  return title('全部任务','浏览团队进度和交付记录。',btn(search?'搜索 · '+search:discarded?'搜索已废弃任务':'搜索任务与讨论','search','','outline','Search'))+
+    panel(`<div class="filters taskListFilters">${Object.entries(filters).map(([k,l])=>btn(l,'tab',k,k===tab?'chosen':'')).join('')}</div>`,discarded?discardedRows(discardedTasks()):rows(ts)+more(),`<select id="person" aria-label="筛选成员"><option value="0">全部成员</option>${peopleOptions(person)}</select>`,'taskList')
 }
 function more(){return S.more?`<div class="foot">${btn('加载更早的记录','history','','outline','Archive')}</div>`:''}
 function goals(){
   return title('经营目标','让每份交付都能找到对应的目标。',me.manager?btn('添加目标','goal','','primary','Plus'):'')+`<div class="stack">${S.goals.map(g=>{
     const ts=S.tasks.filter(t=>t.goals.includes(g.id)),n=g.done;
-    return panel(ic('Target')+esc(g.name),`<div class="goal"><p>${esc(g.metric)}</p><progress value="${n}" max="${g.total||1}"></progress><small>${n} / ${g.total} 项关联工作已验收 · ${nameOf(g.owner)} 负责</small></div>`+(ts.length?rows(ts):''),btn('添加任务','forGoal',g.id,'outline','Plus'))
+    return panel(ic('Target')+esc(g.name),`<div class="goal"><p>${esc(g.metric)}</p><progress value="${n}" max="${g.total||1}"></progress><small>${n} / ${g.total} 项关联工作已完成 · ${nameOf(g.owner)} 负责</small></div>`+(ts.length?rows(ts):''),btn('添加任务','forGoal',g.id,'outline','Plus'))
   }).join('')||empty('等待主管设定经营目标','Target')}${more()}</div>`
 }
 function team(){
@@ -150,20 +157,12 @@ function form(a,title,fields,meta={},submit='确认'){
 }
 
 function eventForm(a,id){
-  const src=S.events.find(e=>e.id===id),r=S.requests.find(r=>r.id===id);
-  const t=task(cur);
-  const prompts={progress:'今天的进展或下一步',output:'成果说明，可直接粘贴链接',help:'遇到什么阻塞，需要怎样的支持？',extension:'延期原因、影响及应对计划',question:'这个问题会影响什么决定？',decision:'决定、依据与下一步',material:'说明材料用途',recognize:'这项贡献带来了什么帮助？',thanks:'具体感谢对方的哪一点？',return:'需要补充的内容',resolve:'协调结果或审批意见',reject:'退回原因',withdraw:'撤回原因',accept:'验收意见（选填）'};
-  const text=area(prompts[a]||'写下你的想法','body','',!['accept','material','progress','comment'].includes(a));
-  const before=a==='extension'?input('申请延期至','proposed','','date'):['thanks','recognize'].includes(a)?`<div class="goodbox">${nameOf(src.actor)} · ${esc(src.body)}</div>`:['resolve','reject','withdraw'].includes(a)?'<p>'+esc(S.events.find(e=>e.id===r.event)?.body)+'</p>':'';
-  const dest=['help','comment'].includes(a)?sel('通知同事（可选）','target',option('','默认通知')+peopleOptions(null,S.people.filter(p=>p.id!==me.id))):'';
-  const minutes=['progress','output'].includes(a)?input('本次新增投入分钟数 · 仅供参考','minutes','','number',false,'选填'):'';
-  const adjustReview=a==='resolve'&&r.kind==='extension'&&t.reviewDue&&deadlines.at(r.proposed)>t.reviewDue;
-  const extra=a==='help'?input('最晚何时需要（可选）','needed','','datetime-local',false):adjustReview?
-    input('同步调整验收期限','reviewDue','','datetime-local'):'';
-  const proof=['accept','return'].includes(a)?'<div class="goodbox"><b>版本 #'+src.id+' · '+nameOf(src.actor)+'</b><p>'+pretty(src.body)+'</p>'+files(src)+'</div><b>'+(t.deliverable===t.criteria?requirementsLabel:'验收标准')+'</b><p class="bodytext">'+pretty(t.criteria)+'</p>':'';
-  form(a,labels[a],proof+before+text+dest+extra+minutes+(['progress','output','comment','help','material','question','decision'].includes(a)?uploads():''),{source:id,request:id},a==='accept'?'通过验收':a==='output'?'确认提交':'确认');
-  if(a==='extension')bindDeadline(dialog,t.due);
-  if(adjustReview)dialog.querySelector('[name=reviewDue]').min=deadlines.at(r.proposed);
+  const src=eventOf(id),t=task(cur);
+  const prompts={question:'这个问题会影响什么决定？',decision:'决定、依据与下一步',material:'说明材料用途',return:'需要补充的内容',accept:'验收意见（选填）'};
+  const text=area(prompts[a]||'写下你的想法','body','',!['accept','material','comment'].includes(a));
+  const dest=a==='comment'?sel('通知同事（可选）','target',option('','默认通知')+peopleOptions(null,S.people.filter(p=>p.id!==me.id))):'';
+  const proof=['accept','return'].includes(a)?'<div class="goodbox"><b>版本 #'+src.id+' · '+nameOf(src.actor)+'</b><p>'+pretty(src.body)+'</p>'+files(src)+'</div><b>验收标准</b><p class="bodytext">'+pretty(t.criteria)+'</p>':'';
+  form(a,labels[a],proof+text+dest+(['comment','material','question','decision'].includes(a)?uploads():''),{source:id},a==='accept'?'通过验收':'确认');
 }
 const pop=(name,body)=>show(`<div class="dialogtop"><h2>${esc(name)}</h2><div class="grow"></div>${ico('关闭','close','X')}</div><div class="inside">${body}</div>`);
 function profile(id){
@@ -255,14 +254,11 @@ async function act(a,id){
     case 'boardTab':boardTab=id;arranging=false;break;
     case 'arrange':arranging=!arranging;break;
     case 'up':case 'down':return reorder(+id,a==='up'?-1:1);
-    case 'output':return submitResult();
+    case 'progress':case 'output':return dialog.querySelector('.taskUpdate')?.setMode(a);
     case 'adoptTo':return adoptForm(+id);
     case 'adoptHere':return adoptForm(+id,cur);
-    case 'chooseInput':return chooseInput(+id);
-    case 'commit':return commitment(+id);
     case 'link':return linkForm(+id);
     case 'unlink':return removeLink(+id);
-    case 'period':period=id;break;
     case 'tab':tab=id;if(taskTableActive())return updateTaskTable();break;
     case 'stat':page='tasks';person=me.id;search='';tab=id;break;
     case 'filter':close();page='tasks';person=+id;search='';tab='all';break;
@@ -270,17 +266,23 @@ async function act(a,id){
     case 'history':historyAll=true;return refresh();
     case 'edit':return taskTableActive()?tableEditor(task(id)):compose(task(id));
     case 'deleteTask':return confirmTaskDelete(+id);
-    case 'trash':return openTrash(+id);
+    case 'discarded':if(!me.manager)return;close();page='tasks';tab='discarded';person=0;search='#'+id;window.scrollTo(0,0);break;
     case 'restoreTask':return restoreTask(+id);
-    case 'clearTaskFilters':tab='all';person=0;search='';return render();
+    case 'clearTaskFilters':if(tab!=='discarded')tab='all';person=0;search='';return render();
     case 'split':return newTask(+id);
     case 'forGoal':return newTask(null,+id);
-    case 'create':return taskTableActive()?tableEditor():page==='workflows'?compose():S.draftEnabled?conversationForm(null,null,'create'):compose();
-    case 'conversation':return conversationForm(+id);
+    case 'create':
+      if(taskTableActive())return tableEditor();
+      return page==='workflows'||!S.draftEnabled?compose():talkHub('create');
+    case 'progressTalk':
+      if(!open(task(id))||!mine(task(id)))return notify('这项任务已不能更新，请刷新后查看。');
+      if(S.draftEnabled)return homeSession.focus('progress',+id);
+      return manualProgress(task(id));
     case 'talks':return conversationHistory(+id);
     case 'openTalk':return openTalk(id);
-    case 'myReport':return conversationForm(null,null,'daily','帮我总结今天的工作，列出已交付、遗留问题和明天的重点。');
+    case 'myReport':return homeSession.focus('daily');
     case 'talkHub':return talkHub();
+    case 'newTalk':return talkHub('new');
     case 'knowledge':return knowledgeLibrary();
     case 'addKnowledge':return knowledgeEditor();
     case 'fromOutput':{
@@ -290,11 +292,12 @@ async function act(a,id){
     case 'readKnowledge':return readKnowledge(id);
     case 'goal':return form('goal','新增经营目标',input('目标名称','name')+area('预期客户价值与衡量方式','metric'));
     case 'focus':await request('action',{action:a,task:+id,on:!S.focus.includes(+id)});return refresh();
-    case 'evening':return form(a,'确认今日成果','提交、进展和工时已自动汇总。'+area('留给明天的备注 · 仅自己可见','body',S.reviews.find(r=>r.day===date())?.note,false,'需要别人协助时，请在任务中发起求助。'));
+    case 'evening':return form(a,'确认今日成果','提交、进展和工时已自动汇总。'+area('留给明天的备注 · 仅自己可见','body',S.reviews.find(r=>r.day===date())?.note,false,'遇到阻塞或需要帮助时，请在任务的「更新进展」里说明。'));
     case 'password':return form(a,'修改密码',input('原密码','current','','password')+passwordFields());
     case 'editBio':return form('profile','编辑个人说明书',input('欢迎同事称呼我为','nickname',me.nickname,'text',false,'例如 小林、Alice，留空则显示姓名')+area('个人介绍','intro',me.intro,false)+input('擅长的事 · 用顿号分隔','skills',me.skills,'text',false)+area('偏好的协作方式','habits',me.habits,false)+input('兴趣爱好','interests',me.interests,'text',false));
     case 'inbox':pop('工作消息',alerts().map(item).join('')||empty('暂时没有消息'));await request('action',{action:'read'});return refresh();
-    default:if(labels[a])eventForm(a,+id);return;
+    case 'accept':case 'return':return eventForm(a,+id);
+    default:return;
   }
   render();
   if(taskTableActive()&&S.more)await refresh();
@@ -317,17 +320,20 @@ document.addEventListener('submit',async e=>{
   e.preventDefault();if(saving)return;
   const f=e.target,fd=new FormData(f),a=f.dataset.action,err=f.querySelector('.error');
   const p={...Object.fromEntries(fd),...(f.meta||{}),action:a};
-  const success={plan:'个人安排已保存，交付日期不变',adopt:'已采用，原作者可以看到这次使用',commit:'已记录承诺，待实际到位',create:'任务已发布',evening:'已保存今日回顾',accept:'验收通过，成果已归档',output:'成果已提交，等待验收',recognize:'已记录认可并通知对方',thanks:'已向对方致谢',help:'求助已发送',extension:'已提交主管审批，原截止日期保留'};
+  const success={plan:'个人安排已保存，交付日期不变',adopt:'已采用，原作者可以看到这次使用',create:'任务已发布',evening:'已保存今日回顾',accept:'验收通过，成果已归档',output:'成果已提交，等待验收',progress:'进展已更新'};
   if(a==='meetingUpload'||a==='meetingImport')return confirmWorkbook(f,a,err);
-  if(a==='blocked')return detail(cur);
   if(a==='handoffReviewer'){p.confirmed=fd.has('confirmed');p.reviewer=Number(p.reviewer)}
   if(a==='adopt')p.task=+p.destination;
-  if(a==='output'){p.checked=fd.getAll('checked');p.onsite=fd.has('onsite')}
-  if(a==='search'){search=p.search.trim();page='tasks';tab='all';person=0;historyAll=true;close();return refresh()}
+  if(a==='output')p.checked=fd.getAll('checked');
+  if(a==='search'){
+    search=p.search.trim();
+    if(page!=='tasks'||tab!=='discarded'){tab='all';person=0}
+    page='tasks';historyAll=true;close();return refresh();
+  }
   if(a==='edit'||a==='create'||a==='meetingPublish'){
     p.helpers=fd.getAll('helpers').map(Number);
     p.goals=fd.getAll('goals').map(Number);
-    if(f.elements.grant)p.grant=fd.has('grant');
+    p.grant=fd.has('grant');
     p.fileRequired=!!p.fileRequired;
   }
   saving=true;e.submitter?.setAttribute('disabled','');err.textContent='';
@@ -339,17 +345,21 @@ document.addEventListener('submit',async e=>{
     if(['login','register','activate'].includes(a))return await signSubmit(f,p);
     if(a==='password'||adminActions.includes(a))return await submitAccount(f,p);
     const body=new FormData();delete p.files;
-    body.set('data',JSON.stringify(p));fd.getAll('files').filter(f=>f.size).forEach(f=>body.append('files',f));
+    body.set('data',JSON.stringify(p));
+    for(const file of f.attachments||fd.getAll('files'))if(file.size)body.append('files',file);
     const r=await request('action',body);if(!r)return;
     if(a==='meetingPublish'||a==='meetingNew'||a==='meetingRevise')resetMinutes();
-    const selfDone=a==='output'&&task(cur)?.mode==='self',reopen=cur;
+    const reopen=cur;
+    f.afterSave?.();
     close();await refresh();
+    const completed=a==='output'&&task(p.task)?.status==='done';
+    if(f.returnHome)return completed?celebrate():notify(success[a]||'已保存');
     if(f.returnToList&&taskTableActive())return tableSaved(r,a);
-    if(f.resumeTalk){await openTalk(f.resumeTalk);if(selfDone)celebrate();else notify(success[a]||'已保存');return}
+    if(f.resumeTalk){await openTalk(f.resumeTalk);if(completed)celebrate();else notify(success[a]||'已保存');return}
     if(r.task&&task(r.task))detail(r.task);
     if(r.meeting)openMinute(r.meeting);
     if(a==='plan'&&reopen)detail(reopen);
-    if(selfDone)celebrate();else notify(r.created?'已发布 '+r.created+' 项任务':success[a]||'已保存');
+    if(completed)celebrate();else notify(r.created?'已发布 '+r.created+' 项任务':success[a]||'已保存');
   }catch(ex){
     if(f.returnToList&&ex.status===409){
       // Keep typed changes available for copying while refreshing the list behind the form.
@@ -370,7 +380,6 @@ refresh().then(()=>{
   const result=new URLSearchParams(location.search).get('wecom');
   if(result==='failed')history.replaceState(null,'','/'+location.hash);
   if(S){
-    if(result==='failed')notify('未能核对企微身份，未变更权限。');
     if(S.wecomOnly)try{sessionStorage.removeItem(wecomPause)}catch{}
     return;
   }
