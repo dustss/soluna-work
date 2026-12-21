@@ -158,7 +158,7 @@ function rows(ts,plan=false){
     const marked=S.focus.includes(t.id),last=S.events.find(e=>e.task===t.id&&['progress','material','return','output'].includes(e.kind));
     return `<article class="row">${plan&&open(t)?ico(marked?'移出今日':'加入今日','focus','Star',t.id).replace('class="icon"','class="icon '+(marked?'gold':'')+'"'):avatar(t.owner)}
     <button class="rowbody" data-a="task" data-id="${t.id}"><div class="rowtitle">${t.visibility?ic('Lock','taskLock'):''}${t.priority===1&&open(t)?ic('Flag','urgent'):''}${esc(t.title)}</div>
-    <p>${!plan?nameOf(t.owner)+' · ':''}${esc(last?.body||t.brief)}</p>${page==='tasks'&&taskNext(t)?'<small class="nextLine">'+taskNext(t)+'</small>':''}</button>
+    <p>${[!plan?nameOf(t.owner):'',(last?.body||t.brief)!==t.title?esc(last?.body||t.brief):''].filter(Boolean).join(' · ')}</p>${page==='tasks'&&taskNext(t)?'<small class="nextLine">'+taskNext(t)+'</small>':''}</button>
     <button class="due ${late(t)?'urgent':''}" data-a="task" data-id="${t.id}">${status(t)}<small>${t.status==='done'?when(t.finished):dueLabel(t.due)}${late(t)?' 已超期':''}</small></button>
     ${ico('查看任务','task','ChevronRight',t.id)}${page==='tasks'&&open(t)&&mine(t)?'<div class="mobileRowActions">'+quickButtons(t)+'</div>':''}</article>`;
   }).join('');
@@ -357,10 +357,20 @@ async function act(a,id){
     case 'up':case 'down':return reorder(+id,a==='up'?-1:1);
     case 'progress':case 'output':return dialog.querySelector('.taskUpdate')?.setMode(a);
     case 'adoptTo':return adoptForm(+id);
+    case 'useResult':{
+      const t=task(id);
+      if(!open(t)||t.owner!==me.id)return notify('任务状态已变，请重新查看。');
+      const src=waiting(t)[0]?.src;
+      const out=S.events.find(e=>e.task===src&&finalized(e));
+      if(!out)return detail(t.id);
+      cur=t.id;return adoptForm(out.id,t.id);
+    }
     case 'adoptHere':return adoptForm(+id,cur);
     case 'link':return linkForm(+id);
     case 'unlink':return removeLink(+id);
-    case 'tab':tab=id;if(taskTableActive())return updateTaskTable();break;
+    case 'toggleFilters':filtersOpen=!filtersOpen;break;
+    case 'resetList':resetTaskFilters();break;
+    case 'tab':filtersOpen=false;tab=id;if(taskTableActive())return updateTaskTable();break;
     case 'stat':page='tasks';resetTaskFilters(id==='reviewMe'?'mine':'assigned');tab=id;window.scrollTo(0,0);break;
     case 'myScope':{
       page='tasks';resetTaskFilters(id==='reviewMe'?'mine':id);
@@ -420,7 +430,7 @@ document.addEventListener('click',e=>{
   if(b.closest('aside'))b.closest('aside').classList.remove('shown');
   if(!dialog.contains(b)){
     if(dialog.classList.contains('docked'))close(false);
-    if(['task','progressTalk','finishTask'].includes(b.dataset.a))rememberRow(b);
+    if(['task','progressTalk','finishTask','useResult'].includes(b.dataset.a))rememberRow(b);
   }
   act(b.dataset.a,b.dataset.id).catch(e=>notify(e.message))
 });

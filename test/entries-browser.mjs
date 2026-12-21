@@ -57,12 +57,14 @@ test('员工手机派任务，电脑接单并记录进度，发起人通过待�
   await form.locator('.extraTerms summary').click();
   for(const [name,value] of Object.entries({title,brief:'给销售确认出库数量',requirements:'列出应发和实发箱数',due:today(1)}))
     await form.locator('[name='+name+']').fill(value);
-  await form.locator('[name=owner]').selectOption('3');
+  await form.locator('.findOwner').tap();
+  await form.locator('[data-owner="3"]').tap();
   await form.locator('[name=needsReview]').check();
   await form.locator('[name=reviewer]').selectOption('1');
   assert(await form.locator('[name=helpers][value="3"]').isDisabled());
   assert(await form.locator('[name=reviewer] option[value="3"]').evaluate(opt=>opt.disabled));
   await form.locator('.ownerNote').scrollIntoViewIfNeeded();
+  assert.match(await form.locator('.publishSummary').innerText(),/周宁负责.*19:00 截止.*我验收.*全员可见/);
   await capture(sender,'assign');
   await form.locator('.footer .primary').click();
   await sender.locator('.taskDetail h1').filter({hasText:title}).waitFor();
@@ -101,13 +103,16 @@ test('员工手机派任务，电脑接单并记录进度，发起人通过待�
   assert.equal(await sender.locator('.rowbody[data-id="10"]').count(),0);
   await capture(sender,'review');
   await sender.locator('.rowbody[data-id="11"]').tap();
+  assert.match(await sender.locator('.latestResult + .deliveryTerms').innerText(),/列出应发和实发箱数/);
+  await capture(sender,'decision');
   await sender.locator('dialog [data-a=accept]').tap();
   await sender.locator('dialog .footer .primary').tap();
   await sender.locator('dialog .tag.done').waitFor();
   await entry(sender,'mine');
   await sender.locator('.rowbody[data-id="11"]').waitFor();
   await entry(sender,'due');
-  await sender.locator('[data-id=due][aria-pressed=true]').waitFor();
+  await sender.locator('.filterSummary').filter({hasText:'今天及逾期'}).waitFor();
+  assert.equal(await sender.locator('[data-id=due][aria-pressed=true]').count(),1);
   assert.equal(await sender.locator('#taskScope').inputValue(),'assigned');
   assert.equal(await sender.locator('.rowbody[data-id="11"]').count(),0);
   await entry(sender,'talk');

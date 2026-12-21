@@ -50,19 +50,34 @@ function finishName(t){
 }
 function quickButtons(t){
   if(!open(t)||!mine(t))return '';
+  const progress=btn('记进展','progressTalk',t.id,'rowProgress');
+  if(t.owner!==me.id)return progress;
   const finish=finishName(t);
-  return btn('记进展','progressTalk',t.id,'rowProgress')+(finish?btn(finish,'finishTask',t.id,'finishTask'):'');
+  if(!finish)return progress+btn('查看验收安排','task',t.id,'finishTask');
+  if(!blockers(t).length)return progress+btn(finish,'finishTask',t.id,'finishTask');
+  if(t.restrictedInput||t.mode==='self'&&!t.parents.length&&!t.hiddenParent)
+    return progress+btn('查看原因','task',t.id,'finishTask');
+  const child=children(t).find(z=>z.status!=='done');
+  if(child)return progress+btn('查看子任务','task',child.id,'finishTask');
+  const before=waiting(t)[0]?.src;
+  const out=S.events.find(e=>e.task===before&&finalized(e));
+  return progress+(out?btn('采用成果','useResult',t.id,'finishTask'):
+    btn('查看前置任务','task',before||t.id,'finishTask'));
 }
 function taskShortcuts(){
-  return `<div class="personalScopes" role="group" aria-label="个人清单">${[
-    ['assigned','我负责或协作'],['sent','我派出的'],['reviewMe','待我验收']
-  ].map(([k,text])=>`<button type="button" data-a="myScope" data-id="${k}" aria-pressed="${k==='reviewMe'?tab==='reviewMe':taskRange===k&&tab!=='reviewMe'}">${text}</button>`).join('')}</div>`;
+  const selected=tab==='reviewMe'?'reviewMe':tab==='doing'&&taskRange==='assigned'?'assigned':
+    tab==='all'&&taskRange==='sent'?'sent':'';
+  const items=[['assigned','手头任务'],['sent','我派出的'],['reviewMe','待我验收']];
+  const filters=taskTableActive()?'':'<button type="button" class="openFilters" data-a="toggleFilters" aria-controls="moreFilters" aria-expanded="'+filtersOpen+'">'+(filtersOpen?'收起':'筛选')+ic('ChevronRight')+'</button>';
+  return '<div class="personalScopes" role="group" aria-label="个人清单">'+items.map(([k,label])=>
+    '<button type="button" data-a="myScope" data-id="'+k+'" aria-pressed="'+(k===selected)+'">'+label+'</button>').join('')+filters+'</div>';
 }
 function taskNext(t){
   const reviewTime=t.reviewDue?' · '+when(t.reviewDue)+' 前验收':'';
   if(canReview(t))return '待我验收'+reviewTime;
   if(t.status==='review')return t.pendingReviewer?'验收人待交接':'等'+nameOf(reviewerOf(t))+'验收'+reviewTime;
   if(!open(t))return '';
+  if(t.pendingReviewer||t.mode==='unconfirmed')return '请发布人或管理员指定验收人';
   return esc(blockers(t)[0]||'');
 }
 function blockerLinks(t){
@@ -94,7 +109,7 @@ function openQuick(t,mode){
     <div class="inside quickInside"><h2>${esc(t.title)}</h2>
     <p class="quickMeta">${nameOf(t.owner)}负责　·　<span class="${late(t)?'urgent':''}">${dueLabel(t.due)}${late(t)?' 已逾期':' 截止'}</span></p>
     ${updateForm(t)}
-    <div class="quickSummary"><b>交付要求</b><p>${pretty(t.deliverable)}${t.deliverable===t.criteria?'':'<br>'+pretty(t.criteria)}</p>
+    <div class="quickSummary">${deliveryTerms(t)}
     ${last?'<b>最近进展 · '+when(last.at)+'</b><p>'+pretty(last.body)+'</p>':''}</div></div>`,true);
   dialog.classList.add('quickEdit');
   bindUpdate(t,mode);
@@ -129,10 +144,12 @@ function ownerPicker(f){
   });
   const controls=document.createElement('div');
   controls.className='ownerSearch';
-  field.closest('.pair').after(controls);
-  controls.innerHTML=`<div class="ownerTop"><button type="button" class="btn ghost findOwner">${ic('Search')}搜索同事</button>
-    <button class="btn ghost myself" type="button">自己负责</button></div>
-    <div class="ownerLookup" hidden><input type="search" aria-label="查找负责人" placeholder="输入姓名、部门或站内编号" autocomplete="off">
+  const label=field.closest('label');
+  label.hidden=true;
+  label.after(controls);
+  controls.innerHTML=`<span>负责人</span><button type="button" class="findOwner"><span></span>${ic('ChevronRight')}</button>
+    <div class="ownerLookup" hidden><input type="search" aria-label="查找负责人" placeholder="姓名、部门或站内编号" autocomplete="off">
+    <button class="btn ghost myself" type="button">自己负责</button>
     <small></small><div class="ownerResults"></div></div>`;
   const panel=controls.querySelector('.ownerLookup'),q=panel.querySelector('input'),results=panel.querySelector('.ownerResults');
   const toggle=controls.querySelector('.findOwner'),self=controls.querySelector('.myself');
@@ -145,7 +162,7 @@ function ownerPicker(f){
   }
   function choose(id){
     field.value=id;field.dispatchEvent(new Event('change',{bubbles:true}));
-    panel.hidden=true;toggle.setAttribute('aria-expanded','false');field.focus({preventScroll:true});
+    panel.hidden=true;toggle.setAttribute('aria-expanded','false');toggle.focus({preventScroll:true});
   }
   toggle.setAttribute('aria-expanded','false');
   toggle.onclick=()=>{
@@ -153,10 +170,23 @@ function ownerPicker(f){
     if(!panel.hidden){q.value='';list();q.focus()}
   };
   q.oninput=list;
-  q.onkeydown=e=>{if(e.key==='Enter')e.preventDefault()};
+  q.onkeydown=e=>{
+    if(e.isComposing)return;
+    if(e.key==='Enter'){
+      e.preventDefault();
+      if(results.childElementCount===1)results.firstElementChild.click();
+    }
+    if(e.key==='Escape'){e.preventDefault();toggle.click();toggle.focus()}
+  };
   results.onclick=e=>{const row=e.target.closest('[data-owner]');if(row)choose(row.dataset.owner)};
   self.onclick=()=>choose(me.id);
-  const selected=()=>{self.hidden=+field.value===me.id};
+  const selected=()=>{
+    const mine=+field.value===me.id;
+    self.hidden=mine;
+    const name=mine?'我 · '+fullName(me):field.selectedOptions[0]?.textContent||'选择同事';
+    toggle.querySelector('span').textContent=name;
+    toggle.setAttribute('aria-label','更换负责人，当前为'+name);
+  };
   field.addEventListener('change',selected);selected();
 }
 
@@ -178,13 +208,10 @@ function fastCreate(f){
   more.innerHTML='<summary>目标与交付要求</summary><div class="optFields"></div>';
   title.after(more);
   more.lastChild.append(goal,terms);
-  more.insertAdjacentHTML('afterend','<small class="fastHelp">未填写目标或交付要求时，默认沿用任务名称。</small>');
+  more.lastChild.insertAdjacentHTML('beforeend','<small>留空时沿用任务名称。</small>');
   const owner=el.owner.closest('label'),holder=owner.closest('.pair');
   const lookup=f.querySelector('.ownerSearch');
-  const ownerTools=document.createElement('div');
-  ownerTools.className='ownerTools';
-  holder.before(ownerTools);
-  ownerTools.append(owner,lookup);
+  holder.before(owner,lookup);
   holder.classList.add('dueChoice');
   const settings=document.createElement('details');
   settings.className='optional taskSettings';
@@ -209,8 +236,7 @@ function fastCreate(f){
   function refreshDates(){
     const now=stationNow(),today=deadlines.day(now),tomorrow=deadlines.next(today);
     dates.innerHTML=[['今天',today],['明天',tomorrow],['后天',deadlines.next(tomorrow)]]
-      .filter(([,d])=>d>=deadlines.earliest(now)).map(([label,d])=>`<button type="button" data-date="${d}" aria-pressed="${dateField.value===d}">${label}</button>`).join('')+
-      '<small>北京时间 19:00 截止</small>';
+      .filter(([,d])=>d>=deadlines.earliest(now)).map(([label,d])=>`<button type="button" data-date="${d}" aria-pressed="${dateField.value===d}">${label}</button>`).join('');
   }
   dates.onclick=e=>{
     const choice=e.target.closest('[data-date]');

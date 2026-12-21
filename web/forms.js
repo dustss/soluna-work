@@ -142,8 +142,8 @@ function compose(t=null,parent=null,goal=null,wide=false){
     ${terms}
     ${wide?'</div><div class="taskFields">':''}
     <div class="pair">${sel('负责人','owner',peopleOptions(fixedPeople?me.id:owner,fixedPeople?[me]:S.people))}
-    ${t?'<label>提交截止日期<span class="fixedDue">'+dueLabel(t.due)+'</span></label>':input('提交截止日期','due',due,'date')}</div>
-    ${!me.manager&&!fixedPeople?'<small class="ownerNote" aria-live="polite"></small>':''}
+    ${t?'<label>提交截止日期<span class="fixedDue">'+dueLabel(t.due)+'</span></label>':input('提交截止日期（北京时间）','due',due,'date')}</div>
+    ${t&&!me.manager&&!fixedPeople?'<small class="ownerNote" aria-live="polite"></small>':''}
     <div class="pair">${sel('优先级','priority',priorityOptions(t?.priority))}
     ${sel('任务影响','risk',[['normal','常规'],['low','低风险'],['high','高风险']].map(([id,n])=>option(id,n,t?.risk)).join(''))}</div>
     ${reviewChoice(t,'',allowSelf)}
@@ -162,7 +162,10 @@ function compose(t=null,parent=null,goal=null,wide=false){
   form(t?'edit':'create',t?'调整任务':parent?'拆分子任务':'新建任务',fields,{parent,version:t?.version},t?'保存变更':'发布任务');
   dialog.classList.add('compose');
   const f=dialog.querySelector('form'),el=f.elements;
-  if(!t)bindDeadline(f);
+  if(!t){
+    bindDeadline(f);
+    f.querySelector('.footer').insertAdjacentHTML('afterbegin','<small class="ownerNote publishSummary" aria-live="polite"></small>');
+  }
   else if(el.reviewDue)el.reviewDue.min=deadlines.at(t.due);
   const locked=t&&t.creator!==me.id&&t.mode!=='unconfirmed';
   const fixedReviewer=fixedPeople||locked&&(!me.manager||t.mode==='self');
@@ -180,9 +183,10 @@ function compose(t=null,parent=null,goal=null,wide=false){
   function sync(e){
     const own=+el.owner.value;
     const note=f.querySelector('.ownerNote');
-    if(note)note.textContent=(t?'':'任务默认全员可见。')+(own!==me.id?
-      (t?'交接后你将不能再编辑这项任务。':'')+'由'+preferred(personOf(own))+'提交成果，可在「全部任务 → 我派出的」跟进。':'');
-    if(note)note.hidden=!note.textContent;
+    if(note&&t){
+      note.textContent=own!==me.id?'交接后由'+preferred(personOf(own))+'提交成果，你将不能再编辑这项任务。':'';
+      note.hidden=!note.textContent;
+    }
     if(!fixedPeople)for(const box of f.querySelectorAll('[name=helpers]')){
       box.disabled=+box.value===own;
       if(box.disabled)box.checked=false;
@@ -193,6 +197,12 @@ function compose(t=null,parent=null,goal=null,wide=false){
       const reviewer=enabled?(self?own:+el.reviewer.value||null):null;
       const mode=!enabled?'none':self?'self':reviewer===creator&&!(t?.mode==='assigned'&&t.reviewer===reviewer)?'publisher':'assigned';
       Object.assign(f.meta,{needsReview:enabled,mode,reviewer});
+    }
+    if(!t){
+      const who=id=>id===me.id?'我':preferred(personOf(id));
+      const review=!enabled?'提交即完成':self?'清单自验':el.reviewer.value?who(+el.reviewer.value)+'验收':'请选择验收人';
+      note.textContent=[who(own)+'负责',dueLabel(el.due.value)+' 截止',review,
+        audienceLabels[el.audienceMode?.value||'all']].join(' · ');
     }
     if(el.grant){
       el.grant.closest('#grantBox').hidden=!self;
@@ -205,6 +215,7 @@ function compose(t=null,parent=null,goal=null,wide=false){
       el.reviewDue.disabled=!enabled||self||!!locked;
     }
   }
+  if(!t)el.due.addEventListener('input',sync);
   f.addEventListener('change',sync);sync();
   if(!fixedPeople)ownerPicker(f);
   if(!t&&!parents.length&&!goal)fastCreate(f);

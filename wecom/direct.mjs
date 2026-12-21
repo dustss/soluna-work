@@ -114,6 +114,13 @@ export function directIdentity(s,{stage,primary,scope,grant,directory,memberId,c
   }
   let loginGeneration=0,syncGeneration=0;
   const cache=g=>profiles(s,crypt,realm(g));
+  // One live binding only. Never substitute a name, phone number or legacy account.
+  function recipient(id,g){
+    if(!direct||!liveOwner(g))return;
+    const uid=cache(g).userId(id);
+    if(typeof uid==='string'&&uid.length<=128&&uid&&!/[|\s\x00-\x1f]/.test(uid)&&
+      uid.toLowerCase()!=='@all'&&lookup(memberId(uid),g)===id)return uid;
+  }
   function signIn(member,g,profile,epoch){
     const result=s.tx(()=>{
       must(epoch===syncGeneration);
@@ -189,7 +196,7 @@ export function directIdentity(s,{stage,primary,scope,grant,directory,memberId,c
     audit(p.person,p.manager?'指定企微管理员':'撤销企微管理员');
     return {};
   }
-  return {direct,epoch:()=>syncGeneration,prepare,confirm,view,manage,lookup,signIn,synchronize,armed,ready:g=>!direct||liveOwner(g)};
+  return {direct,recipient,epoch:()=>syncGeneration,prepare,confirm,view,manage,lookup,signIn,synchronize,armed,ready:g=>!direct||liveOwner(g)};
 }
 
 // Offline only. Keep all post-cutover work and bindings, disable new accounts,

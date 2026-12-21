@@ -1,8 +1,8 @@
 // One filter and search pipeline for both layouts. Privileged actions check the account.
 const desktopTasks=window.matchMedia('(min-width: 881px)');
-let taskRange='',person=0,search='';
+let taskRange='',person=0,search='',filtersOpen=false;
 function resetTaskFilters(range='',member=0){
-  taskRange=range;person=member;search='';tab='all';
+  taskRange=range;person=member;search='';tab='all';filtersOpen=false;
 }
 function taskTableActive(){
   return page==='tasks'&&S&&desktopTasks.matches;
@@ -62,7 +62,8 @@ function taskScope(){
     ${byPerson?`<select id="person" aria-label="选择员工">${option(0,'全部员工',person)}${members.map(p=>
       option(p.id,fullName(p)+(p.id===me.id?'（我）':'')+(S.direct?' · #'+p.id:' · '+p.team),person)).join('')}</select>`:''}
   </div>`;
-  return {includes,controls,filtered:taskRange!==initial||!!person};
+  const label=group?.name||({mine:'我的任务',company:'全公司',assigned:'我负责或协作',sent:'我派出的'})[taskRange];
+  return {includes,controls,filtered:taskRange!==initial||!!person,label};
 }
 document.addEventListener('change',e=>{
   if(!S||page!=='tasks')return;
@@ -77,12 +78,21 @@ document.addEventListener('change',e=>{
   }
 });
 function taskList(){
-  const scope=taskScope(),{tabs,body}=taskResults(scope);
-  if(!taskTableActive())return `<section class="card taskList" aria-label="全部任务">
-    <div class="taskListToolbar">${taskShortcuts()}${scope.controls}
-      ${search?btn('清除搜索 · '+search,'clearTaskSearch','','outline taskQuery','X'):''}
-      <div class="taskListFilters" role="group" aria-label="任务状态">${tabs}</div>
-    </div>${body}</section>`;
+  const scope=taskScope(),{tabs,body,count}=taskResults(scope);
+  if(!taskTableActive()){
+    const shortcut=taskRange==='sent'&&tab==='all'||tab==='reviewMe';
+    const selected=[shortcut||filtersOpen?'':scope.label,!filtersOpen&&person?fullName(personOf(person)):'',
+      shortcut||filtersOpen||tab==='all'?'':taskFilters()[tab],count+' 项任务'].filter(Boolean).join(' · ');
+    const reset=scope.filtered||tab!=='all'||search?btn('重置','resetList','','ghost'):'';
+    return `<section class="card taskList" aria-label="全部任务">
+      <div class="taskListToolbar">${taskShortcuts()}
+        <div id="moreFilters" ${filtersOpen?'':'hidden'}>${scope.controls}
+          <div class="taskListFilters" role="group" aria-label="任务状态">${tabs}</div>
+        </div>
+        ${search?btn('清除搜索 · '+search,'clearTaskSearch','','outline taskQuery','X'):''}
+        <div class="filterSummary"><span>${esc(selected)}</span>${reset}</div>
+      </div>${body}</section>`;
+  }
   return `<section class="card taskPanel" aria-label="全部任务">
     <div class="scopeBar">${taskShortcuts()}${scope.controls}</div>
     <div class="taskToolbar">
@@ -111,12 +121,12 @@ function taskResults(scope=taskScope()){
     const count=key==='discarded'?discarded.length:found.filter(t=>taskInTab(t,key)).length;
     return `<button type="button" data-a="tab" data-id="${key}" class="${key===tab?'current':''}" aria-pressed="${key===tab}">${label}<small>${count}</small></button>`;
   }).join('');
-  if(tab==='discarded')return {tabs,body:discardedRows(discarded,scope.filtered)};
+  if(tab==='discarded')return {tabs,count:discarded.length,body:discardedRows(discarded,scope.filtered)};
   const list=found.filter(t=>taskInTab(t,tab));
   const filtered=q||scope.filtered||tab!=='all';
-  if(!list.length)return {tabs,body:empty(filtered?'没有匹配的任务':'暂无任务','ListChecks',
+  if(!list.length)return {tabs,count:0,body:empty(filtered?'没有匹配的任务':'暂无任务','ListChecks',
     filtered?btn('清除筛选','clearTaskFilters','','outline'):'')+more()};
-  if(!taskTableActive())return {tabs,body:rows(list)+more()};
+  if(!taskTableActive())return {tabs,count:list.length,body:rows(list)+more()};
   const body=`<table class="taskTable ${me.manager?'':'readOnly'}" aria-label="全部任务">
     <thead><tr><th scope="col">任务名称与进展</th><th class="taskOwner" scope="col">负责人</th>
       <th class="taskReviewer" scope="col">验收人</th><th class="taskPriority" scope="col">优先级</th>
@@ -131,11 +141,12 @@ function taskTableRow(t,progress){
   const priority=['','紧急','常规','较低'][t.priority];
   const reviewLate=t.status==='review'&&t.reviewDue&&t.reviewDue<S.now.slice(0,16);
   const due=dueLabel(t.due),next=taskNext(t);
+  if(progress===t.title)progress='';
   const quick=quickButtons(t);
   const main=quick||btn(canReview(t)?'处理验收':t.creator===me.id&&open(t)?'跟进':'查看','task',id,'ghost');
   return `<tr data-task="${id}">
     <td><button type="button" class="taskSubject" data-a="task" data-id="${id}" title="${esc(t.title)}">
-      <b>${t.visibility?ic('Lock','taskLock'):''}${esc(t.title)}</b><small>#${id}　${next?'<span class="nextLine">'+next+' · </span>':''}${esc(progress)}</small>
+      <b>${t.visibility?ic('Lock','taskLock'):''}${esc(t.title)}</b><small>#${id}　${next?'<span class="nextLine">'+next+(progress?' · ':'')+'</span>':''}${esc(progress)}</small>
     </button></td>
     <td><div class="taskPerson" title="${esc(fullName(personOf(t.owner)))}">${avatar(t.owner)}<span>${nameOf(t.owner)}</span></div></td>
     <td class="taskReviewer" title="${t.mode==='none'?'无需验收':esc(fullName(personOf(t.reviewer)))}">${t.mode==='none'?'无需验收':t.pendingReviewer?'<span class="warning">待交接</span>':t.mode==='unconfirmed'?'待指定':t.mode==='self'?'自验':nameOf(t.reviewer)}</td>

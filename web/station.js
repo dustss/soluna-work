@@ -98,7 +98,7 @@ function personalRows(list){
   return list.map((t,index)=>{
     const plan=planOf(t.id),last=S.events.find(e=>e.task===t.id&&['return','progress','output','material','adopt'].includes(e.kind));
     const owner=t.owner===me.id,assigned=mine(t);
-    const blocked=waiting(t).length;
+    const blocked=open(t)&&blockers(t)[0];
     const state=(last?.kind==='return'&&open(t))?'<span class="tag attentiontag">待补充</span>':status(t);
     const label=owner?'负责人':assigned?'协作人':t.creator===me.id?'发起人':
       reviewerOf(t)===me.id?'验收人':nameOf(t.owner)+' 负责';
@@ -107,7 +107,7 @@ function personalRows(list){
       taskNext(t):
       boardTab==='later'&&assigned?(plan.day?short(plan.day)+' 开始':'待排期')+' · '+dueLabel(t.due)+' 截止':
         dueLabel(t.due)+(late(t)?' 已逾期':' 截止');
-    const next=blockers(t)[0]||last?.body||t.deliverable;
+    const next=blocked||last?.body||t.deliverable;
     const quick=open(t)&&assigned&&!arranging;
     const progress=last?.kind==='progress'?last.body:'';
     const badge=t.status==='done'?'CircleCheck':t.status==='review'?'Hourglass':blocked?'ClockAlert':'CircleDot';
@@ -222,6 +222,17 @@ async function copyTaskLink(id){
     field.scrollIntoView({block:'center'});
   }
 }
+function deliveryTerms(t,review=false){
+  const same=t.deliverable===t.criteria,parts=[];
+  const add=(label,value)=>{
+    if(value&&value!==t.title)parts.push('<h3>'+label+'</h3><p class="bodytext">'+pretty(value)+'</p>');
+  };
+  add(same?t.mode==='none'?'交付要求':'验收标准':'交付物',t.deliverable);
+  if(!same)add(t.mode==='none'?'完成标准':'验收标准',t.criteria);
+  if(review&&t.criteria===t.title)parts.push('<h3>验收标准</h3><p>按任务名称核对</p>');
+  if(t.fileRequired)parts.push('<h3>附件</h3><p>须附交付文件</p>');
+  return parts.length?'<section class="taskBrief deliveryTerms">'+parts.join('')+'</section>':'';
+}
 function detail(id){
   const t=task(id);if(!t)return notify(S.more?'请先加载更早的记录':'任务不存在或已废弃');
   cur=t.id;
@@ -234,7 +245,9 @@ function detail(id){
   const review=out&&canReview(t)?btn('验收通过','accept',out.id,'primary','Check')+btn('退回补充','return',out.id,'outline'):'';
   const goals=t.goals.map(i=>S.goals.find(g=>g.id===i)?.name).filter(Boolean).join('、');
   const optional=[['关联目标',goals],['工作范围',t.scope],['输入资料',t.materials],['资源与约束',t.limits]].filter(([,v])=>v);
-  const combined=t.deliverable===t.criteria,uses=materialFrom(id),rels=relationList(t);
+  const uses=materialFrom(id),rels=relationList(t);
+  const objective=[t.title,t.deliverable,t.criteria].includes(t.brief)?'':t.brief;
+  const blocked=canUpdate&&blockers(t);
   const history=events.filter(e=>e!==out&&e!==inputEvent);
   show(`<div class="dialogtop">${status(t)}<small>任务 #${id}${t.priority===1?' · 紧急':''}</small><div class="grow"></div>${editable?ico('编辑任务','edit','Pencil',id):''}${ico('关闭','close','X')}</div>
     <div class="inside taskDetail">
@@ -247,14 +260,14 @@ function detail(id){
     ${t.pendingReviewer?'<div class="warnbox">验收人待交接，请管理员指定新验收人。</div>':''}
     ${t.mode==='unconfirmed'?'<div class="warnbox">请发布人或主管编辑任务，指定验收人。</div>':''}
     ${canHandoff?'<div class="wrap reviewActions">'+btn('更换验收人','handoffReviewer',t.id,'outline','Pencil')+'</div>':''}
-    ${out?`<h3>${t.status==='doing'?'上次提交 · 已退回':t.mode==='none'?'已归档成果':acceptedAt?'已验收成果':'待验收成果'}</h3>${journalRow(out,true)}${review?'<div class="wrap reviewActions">'+review+'</div>':''}`:''}
+    ${out?`<h3>${t.status==='doing'?'上次提交 · 已退回':t.mode==='none'?'已归档成果':acceptedAt?'已验收成果':'待验收成果'}</h3>${journalRow(out,true)}${review?deliveryTerms(t,true)+'<div class="wrap reviewActions">'+review+'</div>':''}`:''}
+    ${blocked.length?'<div class="warnbox blockedNote"><b>提交前请先处理</b>'+blocked.map(x=>'<p>'+esc(x)+'</p>').join('')+blockerLinks(t)+'</div>':''}
     ${canUpdate?updateForm(t):''}
-    <section class="taskBrief">
-      <h3>任务目标</h3><p class="bodytext">${pretty(t.brief)}</p>
+    ${objective||t.context?`<section class="taskBrief">
+      ${objective?'<h3>任务目标</h3><p class="bodytext">'+pretty(objective)+'</p>':''}
       ${t.context?'<h3>任务背景</h3><p class="bodytext">'+pretty(t.context)+'</p>':''}
-      <h3>${combined?(t.mode==='none'?'交付要求':'交付物与验收标准'):'交付物'}</h3><p class="bodytext">${pretty(t.deliverable)}${t.fileRequired?' <small>（须附文件）</small>':''}</p>
-      ${combined?'':'<h3>'+(t.mode==='none'?'完成标准':'验收标准')+'</h3><p class="bodytext">'+pretty(t.criteria)+'</p>'}
-    </section>
+    </section>`:''}
+    ${review?'':deliveryTerms(t)}
     ${inputEvent?files(inputEvent):''}
     ${optional.length?'<details class="taskMore"><summary>任务补充信息</summary>'+optional.map(([label,val])=>'<h3>'+label+'</h3><p class="bodytext">'+pretty(val)+'</p>').join('')+'</details>':''}
     ${uses.map(a=>{const e=eventOf(a.output);return `<div class="goodbox">${btn('已采用 · '+task(e.task).title,'task',e.task,'tiny','ArrowUpRight')}<p>${pretty(e.body)}</p>${files(e)}<small>${nameOf(e.actor)} · 版本 #${e.id} · ${esc(a.note)}</small></div>`}).join('')}

@@ -111,5 +111,14 @@ export function provider(config,fetcher){
     valid(!info.userid||!info.UserId||info.userid===info.UserId);
     return verifiedProfile(reader(access,match),grant,uid);
   }
-  return {suiteAccess,exchange,details,verify,identify,directory,invalidate(){appToken=undefined}};
+  async function request(grant,match,path,query,body){
+    const access=await applicationAccess(grant,match);
+    match();
+    try{return await api(path,{...query,access_token:access.value},body)}
+    catch(err){
+      if([40014,42001].includes(err.providerCode))appToken=undefined;
+      throw err;
+    }
+  }
+  return {suiteAccess,exchange,details,verify,identify,directory,request,invalidate(){appToken=undefined}};
 }

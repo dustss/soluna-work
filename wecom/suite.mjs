@@ -11,7 +11,7 @@ const hash=value=>createHash('sha256').update(value).digest('hex');
 function check(ok){if(!ok)throw Error('WeCom unavailable')}
 
 // Opt in explicitly. No default credential file, key discovery or requests on startup.
-export function configuredSuite(s,{appMode='off',stage=process.env.STATION_IDENTITY}={}){
+export function configuredSuite(s,{appMode='off',stage=process.env.STATION_IDENTITY,background=true}={}){
   const firstLink=process.env.STATION_LOGIN_MODE==='wecom';
   const path=process.env.STATION_WECOM_CONFIG_FILE;
   if(firstLink&&!path)throw Error('WeCom login not configured');
@@ -33,7 +33,7 @@ export function configuredSuite(s,{appMode='off',stage=process.env.STATION_IDENT
     if(roster)check(isAbsolute(roster));
     const checkMembers=roster?JSON.parse(readFileSync(roster,'utf8')):undefined;
     if(stage)check(firstLink&&['prepare','direct'].includes(stage));
-    return createSuite(s,config,{appKeys,checkMembers,firstLink,stage,primary:Number(process.env.STATION_ADMIN_PERSON_ID)});
+    return createSuite(s,config,{appKeys,checkMembers,firstLink,stage,background,primary:Number(process.env.STATION_ADMIN_PERSON_ID)});
   }catch{throw Error('Invalid WeCom configuration')}
 }
 
@@ -280,6 +280,39 @@ export function createSuite(s,config,{fetcher=fetch,background=true,appKeys,chec
     if(!active?.agent||!validId(active.tenant)||active.tenant===suiteId)return;
     return {token:appKeys.token,encodingAESKey:appKeys.encodingAESKey,receiver:active.tenant,agent:active.agent};
   }
-  return {config,record,drain,application:appKeys?application:undefined,
-    ...createLogin(s,{scope,mode,corpId,site,grant,identify,members:config.members,checkMembers,firstLink,stage,primary,directory,crypt})};
+  const login=createLogin(s,{scope,mode,corpId,site,grant,identify,members:config.members,checkMembers,firstLink,stage,primary,directory,crypt});
+  function channel(){
+    check(login.identity?.direct&&login.ready());
+    const g=grant(),agentid=Number(g.agent);
+    check(Number.isSafeInteger(agentid)&&agentid>0);
+    const recipient=id=>login.identity.recipient(id,g);
+    async function call(path,fields={},person=null,guard=()=>true){
+      const uid=person===null?null:recipient(person),menu=path.startsWith('menu/');
+      check(person===null||uid);
+      const match=()=>{
+        const cur=grant();
+        check(cur?.agent===g.agent&&cur.at===g.at&&cur.tenant===g.tenant&&
+          login.identity.ready(cur)&&(!uid||recipient(person)===uid)&&guard());
+      };
+      const query=menu?{agentid}:{};
+      let body;
+      switch(path){
+        case 'menu/get':case 'menu/delete':break;
+        case 'menu/create':body={button:fields.button};break;
+        case 'agent/get_workbench_template':body={agentid};break;
+        case 'agent/set_workbench_template':body={...fields,agentid,replace_user_data:false};break;
+        case 'agent/get_workbench_data':check(uid);body={agentid,userid:uid};break;
+        case 'agent/set_workbench_data':check(uid);body={...fields,agentid,userid:uid};break;
+        case 'message/send':
+          check(uid);
+          body={msgtype:'textcard',agentid,touser:uid,textcard:fields,
+            enable_duplicate_check:1,duplicate_check_interval:14400};
+          break;
+        default:throw Error('Unsupported WeCom operation');
+      }
+      return client.request(stored(),match,path,query,body);
+    }
+    return {agentid,at:g.at,eligible:id=>!!recipient(id),call};
+  }
+  return {config,record,drain,application:appKeys?application:undefined,channel,...login};
 }

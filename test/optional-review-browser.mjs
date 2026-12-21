@@ -51,7 +51,8 @@ test('可选验收 · 直接完成、验收退回和待验收成果交接',async
     await click('dialog .extraTerms summary');
     for(const [key,value] of Object.entries({title,brief:'安排本周样品发货',requirements:'样品清单\n核对各型号的数量'}))
       await loc('dialog [name='+key+']').fill(value);
-    await loc('dialog [name=owner]').selectOption('1');
+    await loc('dialog .findOwner').click();
+    await loc('dialog [data-owner="1"]').click();
     const toggle=loc('dialog [name=needsReview]'),who=loc('dialog [name=reviewer]');
     assert(!await toggle.isChecked());
     assert(await who.isHidden()&&await who.isDisabled());

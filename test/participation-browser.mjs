@@ -183,6 +183,8 @@ test('首页在桌面和手机统一显示指派任务和协作任务，保留�
   await page.locator('.taskQuery').waitFor();
   assert.equal(await scope.inputValue(),'mine');
   assert.equal(await listed(ids.unrelated).count(),0);
+  assert(await scope.isHidden());
+  await page.locator('[data-a=toggleFilters]').click();
   await scope.selectOption('company');
   assert.equal(await listed(ids.unrelated).count(),1);
   await navigate('home');

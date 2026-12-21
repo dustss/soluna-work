@@ -84,6 +84,7 @@ test('双端快捷操作、草稿隔离、真实截止时间、必交附件、�
     const created=(await state(phone)).tasks.find(t=>t.title==='联系物流确认签收');
     assert.equal(created.owner,1);assert.equal(created.due,today(2));
     assert.equal(created.brief,created.title);assert.equal(created.criteria,created.title);assert.equal(created.mode,'none');
+    assert.equal(await phone.locator('.taskDetail').getByText(created.title,{exact:true}).count(),1);
     await close(phone);
     await create(phone);
     await f.locator('.findOwner').click();
@@ -91,6 +92,9 @@ test('双端快捷操作、草稿隔离、真实截止时间、必交附件、�
     await capture(phone,'owner');
     await f.locator('[data-owner="3"]').click();
     assert.equal(await f.locator('[name=owner]').inputValue(),'3');
+    assert(await f.locator('[name=owner]').isHidden());
+    assert.match(await f.locator('.publishSummary').innerText(),/周宁负责.*提交即完成/);
+    await f.locator('.findOwner').click();
     await f.locator('.myself').click();
     assert.equal(await f.locator('[name=owner]').inputValue(),'1');
     await close(phone);
@@ -112,7 +116,13 @@ test('双端快捷操作、草稿隔离、真实截止时间、必交附件、�
     await phone.locator('dialog [data-a=progress]').click();
     assert.equal(await body(phone).inputValue(),'样品还有两箱待核对');
     await close(phone);
-    await finish(phone,3);
+    const blocked=phone.locator('.workRow').filter({has:phone.locator('.workItem[data-id="3"]')});
+    assert.equal(await blocked.locator('[data-a=finishTask]').count(),0);
+    await blocked.getByText('查看前置任务').click();
+    assert.match(await phone.locator('dialog h1').innerText(),/外箱尺寸/);
+    await close(phone);
+    await blocked.locator('.workItem').click();
+    await phone.locator('dialog [data-a=output]').click();
     assert(await phone.locator('dialog [type=submit]').isDisabled());
     await phone.locator('.resultHint [data-a=task]').click();
     await phone.locator('.taskDetail').waitFor();await close(phone);
@@ -133,10 +143,30 @@ test('双端快捷操作、草稿隔离、真实截止时间、必交附件、�
     await action(phone,'stat','reviewMe');
     assert.equal(await phone.locator('.taskList .rowbody').count(),1);
     await preview(phone,'review');
+    await phone.locator('.rowbody[data-id="6"]').click();
+    await phone.locator('dialog [data-a=accept]').click();
+    await phone.locator('dialog .footer .primary').click();
+    await phone.locator('dialog .tag.done').waitFor();
+    await close(phone);
     await action(phone,'myScope','assigned');
     assert.equal(await phone.locator('#taskScope').inputValue(),'assigned');
     assert.equal(await phone.locator('[data-a=tab][aria-pressed=true]').getAttribute('data-id'),'doing');
+    assert(await phone.locator('#taskScope').isHidden());
+    await phone.locator('[data-a=toggleFilters]').click();
+    await capture(phone,'filters');
+    await phone.locator('[data-a=tab][data-id=due]').click();
+    assert(await phone.locator('#taskScope').isHidden());
+    assert.match(await phone.locator('.filterSummary').innerText(),/今天及逾期/);
+    await phone.locator('[data-a=resetList]').click();
+    assert.equal(await phone.locator('#taskScope').inputValue(),'mine');
+    await action(phone,'myScope','assigned');
     await capture(phone,'list');
+    await action(phone,'useResult',3);
+    assert.equal(await phone.locator('dialog select[name=destination]').inputValue(),'3');
+    await phone.locator('dialog .footer .primary').click();
+    await phone.locator('dialog .goodbox').filter({hasText:'外箱尺寸'}).waitFor();
+    await close(phone);
+    await phone.locator('[data-a=finishTask][data-id="3"]').waitFor();
     for(const width of [320,360,390,430]){
       await phone.setViewportSize({width,height:780});await capture(phone,'list-'+width);
       await create(phone);await capture(phone,'new-'+width);await close(phone);
@@ -180,6 +210,9 @@ test('双端快捷操作、草稿隔离、真实截止时间、必交附件、�
     await pc.locator('.welcome').filter({hasText:'陈川'}).waitFor();
     assert(!await pc.evaluate(()=>JSON.stringify(sessionStorage).includes('仅供本人查看的草稿')));
     await pc.locator('nav [data-id=tasks]').click();
+    const parent=pc.locator('tr[data-task="1"]');
+    assert.equal(await parent.locator('[data-a=finishTask]').count(),0);
+    assert(await parent.getByText('查看子任务').isVisible());
     await pc.locator('tr[data-task="1"] .taskSubject').click();
     await pc.locator('dialog .taskDetail').waitFor();
     for(const width of [881,1024,1366]){

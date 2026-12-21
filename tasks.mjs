@@ -160,7 +160,10 @@ export function publish(s,me,p,who,attach,{workflowDue}={}){
   for(const i of helpers)run('INSERT INTO helpers VALUES(?,?)',t.id,i);
   run('DELETE FROM plans WHERE task=? AND person<>? AND person NOT IN (SELECT person FROM helpers WHERE task=?)',t.id,owner,t.id);
   const log=event(t.id,uid,'edit',diff.join('\n')||'已确认任务约定',0,owner);
-  if(t.owner!==owner)event(t.id,uid,'handoff','任务已交接给 '+person(owner),0,t.owner,log);
+  if(t.owner!==owner){
+    event(t.id,uid,'handoff','任务已交接给 '+person(owner),0,t.owner,log);
+    s.taskNotice?.(log,t.id,'assign',owner,uid);
+  }
   return {task:t.id};
 }
 

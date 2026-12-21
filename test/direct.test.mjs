@@ -5,7 +5,9 @@ import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {createHash} from 'node:crypto';
 import {createServer,request} from 'node:http';
-import {spawn} from 'node:child_process';
+import {spawn,spawnSync} from 'node:child_process';
+import {delivery} from '../wecom/delivery.mjs';
+import {counts,menu,board,sameBoard,sameMenu} from '../wecom/station.mjs';
 import {once} from 'node:events';
 import {openStore,stamp,today} from '../db.mjs';
 import {act,state} from '../work.mjs';
@@ -515,8 +517,10 @@ if(process.env.STATION_TEST_PLAYWRIGHT)test('Offline Chrome: PC owner sync and m
         assert.equal(await page.locator('dialog [name=owner]').inputValue(),'4');
         assert.equal(await page.locator('dialog [name=owner] option').count(),2);
         assert.equal(await page.locator('dialog [name=audienceMode]').count(),0);
-        await page.locator('dialog [name=owner]').selectOption('1');
-        await page.locator('dialog .ownerNote').filter({hasText:'我派出的'}).waitFor();
+        await page.locator('dialog .findOwner').click();
+        await page.locator('dialog [data-owner="1"]').click();
+        await page.locator('dialog .ownerNote').filter({hasText:'全员可见'}).waitFor();
+        assert.equal(await page.locator('dialog [name=owner]').inputValue(),'1');
         await page.keyboard.press('Escape');
         await page.reload();
         await page.locator('.personal').waitFor();
@@ -637,6 +641,142 @@ async function taskRoster(t){
   const other=create(lin,'制作产品图册');
   return {...f,nina,xu,lin,mine,peer,shared,other};
 }
+async function stationFixture(t){
+  const f=await taskRoster(t),{s,person}=f;
+  const calls=[],mock=directory(f.opts);
+  let clock=Date.now(),fail=false,enabled=true;
+  const fetcher=async(url,opts)=>{
+    if(url.pathname==='/cgi-bin/gettoken')return mock(url,opts);
+    assert.equal(url.origin,'https://qyapi.weixin.qq.com');
+    assert.equal(url.searchParams.get('access_token'),'fake-app');
+    const body=opts.body?JSON.parse(opts.body):null;
+    const path=url.pathname.slice(9);
+    calls.push({path,body,agent:url.searchParams.get('agentid')});
+    const response=fail?{errcode:42001}:path==='agent/get_workbench_template'&&enabled?board():{errcode:0};
+    return {ok:true,json:async()=>response};
+  };
+  const wx=createSuite(s,config,{fetcher,firstLink:true,primary:1,background:false,stage:'direct'});
+  const bus=delivery(s,wx,()=>clock);
+  const action=(id,p)=>s.tx(()=>act(s,person(id),p));
+  const plan={title:'样品客户保密名称',brief:'私密资料',owner:f.nina,reviewer:1,priority:2,due:today(2),requirements:'不出现在提醒里'};
+  const create=(extra={})=>action(1,{action:'create',...plan,...extra}).task;
+  const version=task=>s.get('SELECT version FROM tasks WHERE id=?',task).version;
+  const output=task=>s.get("SELECT max(id) id FROM events WHERE task=? AND kind='output'",task).id;
+  const messages=()=>calls.filter(c=>c.path==='message/send').map(c=>c.body);
+  return {...f,calls,wx,bus,action,plan,create,version,output,messages,advance:n=>{clock+=n},fail:b=>{fail=b},enabled:b=>{enabled=b}};
+}
+test('提醒随任务提交入队，交接给新负责人，提交和退回只发下一位，旧任务和过程不补发',async t=>{
+  const {s,wx,bus,action,create,plan,version,output,nina,xu,messages}=await stationFixture(t);
+  await bus.send();
+  assert.deepEqual(messages(),[]);
+  assert.throws(()=>s.tx(()=>{s.createTask(plan,1);throw Error('rollback')}));
+  create({owner:1,reviewer:null});
+  const task=create();
+  assert.equal(s.get('SELECT count(*) n FROM wx_task_delivery').n,1);
+  await Promise.all([bus.send(),bus.send()]);
+  action(nina,{action:'progress',body:'私密资料',task});
+  await bus.send();
+  assert.equal(messages().length,1);
+  action(1,{...plan,owner:xu,task,action:'edit',version:version(task)});
+  await bus.send();
+  action(xu,{action:'output',task,body:'私密资料',version:version(task)});
+  assert.equal(counts(s).find(r=>r.person===1).review,1);
+  await bus.send();
+  action(1,{action:'handoffReviewer',task,version:version(task),previous:1,reviewer:nina,confirmed:true});
+  await bus.send();
+  action(nina,{action:'return',task,source:output(task),body:'私密资料'});
+  await bus.send();
+  action(xu,{action:'output',task,body:'私密资料',version:version(task)});
+  action(nina,{action:'accept',task,source:output(task)});
+  await bus.send();
+  assert.deepEqual(messages().map(m=>m.touser),['new','same','owner','new','same']);
+  assert.match(messages()[2].textcard.title,/验收/);
+  assert.match(messages()[4].textcard.title,/退回/);
+  assert.match(messages()[0].textcard.description,/19:00/);
+  for(const m of messages()){
+    assert.equal(m.agentid,42);
+    assert.equal(m.msgtype,'textcard');
+    assert.equal(m.enable_duplicate_check,1);
+    assert.equal(new URL(m.textcard.url).searchParams.get('entry'),'task-'+task);
+    assert(!/客户|私密|不出现在|toparty|totag|@all/.test(JSON.stringify(m)));
+  }
+  const direct=create({reviewer:null});
+  action(nina,{action:'output',task:direct,version:version(direct),body:'已完成'});
+  await bus.send();
+  assert.equal(messages().length,5);
+  assert(!wx.channel().eligible(2));
+  await assert.rejects(wx.channel().call('message/send',{},2));
+  assert.equal(s.get('SELECT count(*) n FROM wx_task_delivery').n,0);
+});
+test('失败后可恢复，任务废弃、人员停用和授权撤销都阻止旧提醒',async t=>{
+  const {s,wx,bus,action,create,version,advance,fail,nina,messages}=await stationFixture(t);
+  create();fail(true);
+  await bus.send();await bus.send();
+  assert.equal(messages().length,1);
+  assert.equal(s.get('SELECT attempts FROM wx_task_delivery').attempts,1);
+  fail(false);advance(11000);
+  const restarted=delivery(s,wx,()=>Date.now()+12000);
+  await restarted.send();
+  assert.deepEqual(messages()[1],messages()[0]);
+  const task=create();
+  action(1,{action:'delete',task,confirmed:true,version:version(task)});
+  await restarted.send();
+  create();
+  s.run('UPDATE wx_directory SET status=2 WHERE person=?',nina);
+  await restarted.send();
+  assert.equal(messages().length,2);
+  assert.equal(s.get('SELECT count(*) n FROM wx_task_delivery').n,0);
+  const active=wx.channel();
+  wx.record({kind:'cancel_auth',time:at+3,payload:config.corpId});
+  await assert.rejects(active.call('agent/get_workbench_template'));
+});
+test('菜单直达，工作台只用本人进行中任务和待验收成果，按北京时间跨日，未变不重发',async t=>{
+  const {s,wx,bus,enabled,advance,calls,nina,xu,lin,shared,mine,peer}=await stationFixture(t);
+  assert(sameMenu(menu));
+  assert.deepEqual(menu.button.map(b=>b.url),['doing','new','sent'].map(k=>site+'/?entry='+k));
+  await wx.channel().call('menu/create',menu);
+  assert.equal(calls[0].agent,'42');
+  assert.deepEqual(calls[0].body,menu);
+  await wx.channel().call('agent/set_workbench_template',board());
+  assert.equal(calls[1].body.replace_user_data,false);
+  assert.deepEqual(calls[1].body.keydata.items.map(r=>r.data),['-','-']);
+  enabled(false);await bus.refresh();
+  const changes=()=>calls.filter(c=>c.path==='agent/set_workbench_data').map(c=>c.body);
+  assert.equal(changes().length,0);
+  enabled(true);advance(61000);await bus.refresh();
+  assert.equal(changes().length,4);
+  assert(sameBoard(changes().find(v=>v.userid==='new'),board({due:0,review:0})));
+  s.run('UPDATE tasks SET due=? WHERE id IN (?,?)',today(),shared,mine);
+  s.run('UPDATE tasks SET due=? WHERE id=?',today(-1),peer);
+  s.run('INSERT INTO helpers VALUES(?,?)',mine,nina);
+  const get=id=>counts(s).find(c=>c.person===id);
+  assert.equal(get(nina).due,1);
+  assert.equal(get(xu).due,2);
+  assert.equal(get(lin).due,1);
+  assert.equal(counts(s,today(-1)).find(c=>c.person===xu).due,1);
+  await bus.refresh();
+  assert.equal(changes().length,4);
+  advance(8000);await bus.refresh();advance(8000);await bus.refresh();
+  assert.equal(changes().length,7);
+  assert(sameBoard(changes().findLast(v=>v.userid==='same'),board({due:2,review:0})));
+  assert(!JSON.stringify(changes()).includes('样品'));
+});
+test('运营工具仅访问已启用的绑定，使用只读数据库并通过私有文件描述符保存配置',async t=>{
+  const {s}=await taskRoster(t);
+  const file=join(s.dir,'fixture.json');
+  writeFileSync(file,JSON.stringify(config));
+  const env={WORK_DIR:s.dir,STATION_WECOM_CONFIG_FILE:file,STATION_LOGIN_MODE:'wecom',STATION_ADMIN_PERSON_ID:'1'};
+  const cli=spawnSync(process.execPath,['--disable-warning=ExperimentalWarning','--input-type=module','-e',
+    `import {mockApi} from './test/wecom-api-fixture.mjs';
+    globalThis.fetch=async(u,o)=>u.pathname.endsWith('/gettoken')?mockApi()(u,o):
+      {ok:true,json:async()=>u.pathname.endsWith('/menu/get')?{errcode:46003}:{type:'normal'}};
+    await import('./ops/wecom-station.mjs');`,'--','operator','snapshot','42'],
+    {cwd:join(import.meta.dirname,'..'),env,stdio:['ignore','pipe','pipe','pipe'],encoding:'utf8'});
+  assert.equal(cli.status,0,cli.stderr);
+  assert.equal(JSON.parse(cli.stdout).eligible,4);
+  assert.deepEqual(JSON.parse(cli.output[3]).menu.button,[]);
+  assert(!/fake-app|example-org|permanent|userid/.test(cli.stdout));
+});
 test('企微直登普通成员可以跨端指派另一名在职同事，不能指派已禁用或未激活成员',async t=>{
   const {s,opts,nina,xu}=await taskRoster(t);
   const {login,http}=await serve(t,s,opts);
@@ -714,7 +854,7 @@ if(process.env.STATION_TEST_PLAYWRIGHT)test('统一面板按登录人默认选�
     const page=await ctx.newPage();page.setDefaultTimeout(6000);
     page.on('pageerror',e=>errors.push(e.message));
     await page.goto(site+'/#tasks');
-    await page.locator('#taskScope').waitFor();
+    await page.locator('#taskScope').waitFor({state:'attached'});
     assert.equal(await page.locator('[data-a=toggleView]').count(),0);
     return page;
   }
@@ -732,6 +872,7 @@ if(process.env.STATION_TEST_PLAYWRIGHT)test('统一面板按登录人默认选�
   assert.deepEqual(await ids(staff),[mine]);
   await screen(admin,'scope-admin');
   await screen(staff,'scope-mine');
+  await staff.locator('[data-a=toggleFilters]').click();
   await scope(staff).selectOption('wx:3');
   assert.deepEqual(await ids(staff),[mine,peer,shared]);
   assert.equal(await staff.locator('#person,#taskScope option[value="wx:9"]').count(),0);
@@ -763,7 +904,9 @@ if(process.env.STATION_TEST_PLAYWRIGHT)test('统一面板按登录人默认选�
   assert.equal(await staff.locator('dialog[open]').count(),0);
   assert(!await staff.getByText('制作产品图册').count());
   await staff.goto(site+'/#tasks');
-  await staff.reload();await scope(staff).selectOption('company');
+  await staff.reload();
+  await staff.locator('[data-a=toggleFilters]').click();
+  await scope(staff).selectOption('company');
   assert.deepEqual(await ids(staff),[1,mine,peer,shared]);
   await staff.setViewportSize({width:1366,height:800});
   await staff.locator('#taskSearch').fill('图册');

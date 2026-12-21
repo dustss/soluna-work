@@ -144,7 +144,9 @@ export function openStore(dir, demo=false){
   if(get("SELECT value FROM meta WHERE name='mode'").value!==mode) throw Error('演示和正式数据必须使用不同目录');
   migrateStation({db,tx,get});
   function event(task,actor,kind,body='',minutes=0,target=null,source=null,at=stamp()){
-    return insert('INSERT INTO events(task,actor,kind,body,minutes,target,source,at) VALUES(?,?,?,?,?,?,?,?)',task,actor,kind,body,minutes,target,source,at);
+    const id=insert('INSERT INTO events(task,actor,kind,body,minutes,target,source,at) VALUES(?,?,?,?,?,?,?,?)',task,actor,kind,body,minutes,target,source,at);
+    store.taskNotice?.(id,task,kind,target,actor);
+    return id;
   }
   function createTask(data,actor,at=stamp()){
     const {title,brief,criteria,goal,parent,owner,reviewer=null,priority,due,helpers=[],
@@ -162,5 +164,6 @@ export function openStore(dir, demo=false){
     const ev=event(id,actor,'input',brief,0,owner,null,at);
     return {id,ev};
   }
-  return {db,dir,all,get,run,insert,tx,event,createTask};
+  const store={db,dir,all,get,run,insert,tx,event,createTask};
+  return store;
 }

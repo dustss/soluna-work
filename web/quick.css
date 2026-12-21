@@ -2,9 +2,9 @@
 .main>header{position:sticky;top:0;z-index:6}
 header [data-a=create]{display:flex;gap:0}
 header [data-a=create] .ic{margin-right:5px}
-.boardLinks,.workActions,.mobileRowActions,.ownerTop,.dateChoices,.personalScopes,.draftTools,.scopeBar,.manageActions{display:flex;align-items:center;gap:6px}
-.boardLinks .btn,.ownerTop .btn{min-height:34px;padding:5px 9px;font-size:13px;gap:5px}
-.boardLinks .btn:hover,.ownerTop .btn:hover,.dateChoices button:hover{background:#eaf4ee}
+.boardLinks,.workActions,.mobileRowActions,.dateChoices,.personalScopes,.draftTools,.scopeBar,.manageActions{display:flex;align-items:center;gap:6px}
+.boardLinks .btn{min-height:34px;padding:5px 9px;font-size:13px;gap:5px}
+.boardLinks .btn:hover,.dateChoices button:hover{background:#eaf4ee}
 .workActions{flex:none}
 .workActions .btn,.mobileRowActions .btn,.taskActions .btn{font-size:13px;white-space:nowrap;min-height:34px;padding:6px 9px}
 .rowProgress{background:#eaf5ef;color:var(--green)}
@@ -54,7 +54,6 @@ header [data-a=create] .ic{margin-right:5px}
 .taskUpdate .fields{min-width:0}
 .fastCreate .fields,.fastCreate .taskFields{gap:12px}
 .fastCreate .fields>*{min-width:0}
-.fastCreate .fastHelp{display:block;margin-top:-7px;color:#597165}
 .fastCreate .extraTerms{margin-top:-2px}
 .fastCreate .optional summary{font-weight:500;color:var(--green)}
 .fastCreate .pair,.fastCreate .reviewChoice{min-width:0}
@@ -71,14 +70,26 @@ header [data-a=create] .ic{margin-right:5px}
 .ownerResults{max-height:182px;overflow:auto;overscroll-behavior:contain}
 .ownerResults button{display:block;border-bottom:1px solid var(--line);width:100%;background:#fff;padding:9px;overflow-wrap:anywhere;color:var(--green)}
 .ownerResults button:hover{background:#e3f2eb}
-.ownerTop .btn{padding-inline:5px}
-.fastCreate .footer{gap:10px}
-.fastCreate .ownerTools{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:end;gap:6px 10px}
-.fastCreate .ownerTools .ownerSearch{display:contents}
-.fastCreate .ownerTools .ownerLookup{grid-column:1/-1}
-.fastCreate .ownerTools .ownerTop{min-height:42px;gap:6px}
-.fastCreate .ownerTools .ownerTop .btn{padding:6px}
-.fastCreate .ownerTools .myself{font-size:12px}
+.ownerSearch{display:grid;gap:5px;font-size:13px;font-weight:500}
+.findOwner{display:flex;align-items:center;justify-content:space-between;gap:8px;border:1px solid #d7e2db;border-radius:8px;font-size:14px;font-weight:400;padding:8px 11px;min-height:42px;background:white}
+.findOwner span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.findOwner .ic,.openFilters .ic{width:15px;height:15px;transform:rotate(90deg)}
+.findOwner[aria-expanded=true] .ic,.openFilters[aria-expanded=true] .ic{transform:rotate(-90deg)}
+.findOwner[aria-expanded=true]{border-color:var(--green)}
+.ownerLookup .myself{justify-self:start}
+.compose .footer{gap:8px;flex-wrap:wrap}
+.publishSummary{flex:1;min-width:0;color:#3b6154;font-size:13px;line-height:1.6;overflow-wrap:anywhere}
+.taskList .personalScopes .openFilters{display:flex;gap:2px;align-items:center;justify-content:center;flex:0 0 auto}
+.taskList .personalScopes .openFilters[aria-expanded=true]{color:var(--green);background:white}
+.taskListToolbar #moreFilters{width:100%;min-width:0}
+#moreFilters .taskListFilters{padding:6px 0 0}
+.filterSummary{display:flex;width:100%;align-items:center;justify-content:space-between;gap:5px;font-size:12px;color:var(--muted);min-height:32px;margin:-5px 0 3px;padding-left:5px}
+.filterSummary span{overflow-wrap:anywhere}
+.filterSummary .btn{font-size:12px;min-height:36px;flex:none;padding:4px 9px}
+.deliveryTerms{margin:14px 0}
+.quickSummary .deliveryTerms{margin:0}
+.taskDetail .deliveryTerms+.reviewActions{margin-top:10px}
+.blockedNote{overflow-wrap:anywhere}
 .fastCreate .dueChoice{align-items:end}
 .fastCreate .dateChoices{align-self:end;min-height:42px}
 .fastCreate .taskSettings{width:100%}
@@ -157,8 +168,9 @@ header [data-a=create] .ic{margin-right:5px}
   .taskUpdate .updateModes .btn{min-height:44px}
 }
 @media(max-width:630px){
-  .fastCreate .ownerTools:has(.myself:not([hidden])){grid-template-columns:minmax(0,1fr)}
-  .fastCreate .ownerTools .ownerTop{min-height:0}
+  .compose .publishSummary{flex:1 0 100%;font-size:12px}
+  .taskList .personalScopes .openFilters{padding-inline:5px}
+  .taskList .personalScopes .openFilters .ic{width:12px}
   .fastCreate .fields .pair.dueChoice{gap:6px}
   .workRow{display:grid;grid-template-columns:minmax(0,1fr) auto;column-gap:4px;row-gap:0;padding:1px 11px 0 14px}
   .workRow .workItem{padding:12px 0;min-height:66px}

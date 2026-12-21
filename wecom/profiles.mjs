@@ -48,5 +48,9 @@ export function profiles(s,crypt,realm){
     }
     return {departments,directory,myContact};
   }
-  return {member,department,view};
+  function userId(id){
+    const row=s.get('SELECT data FROM wx_member_profiles WHERE person=?',id);
+    return row&&open('member',id,row.data).userid;
+  }
+  return {member,department,view,userId};
 }

@@ -5,6 +5,7 @@ import {join,resolve} from 'node:path';
 import {openStore,token} from './db.mjs';
 import {callbackHost,callbackPath,appCallbackPath,receive,receiveApplication} from './wecom/protocol.mjs';
 import {configuredSuite,site} from './wecom/suite.mjs';
+import {startDelivery} from './wecom/delivery.mjs';
 import {clearFlow} from './wecom/login.mjs';
 import stationEntry from './web/entries.js';
 import {directInUse,directPhase} from './wecom/direct.mjs';
@@ -87,6 +88,7 @@ if(wx?.links&&(!Number.isSafeInteger(adminId)||adminId<1||!s.get(`SELECT 1 FROM 
     AND NOT EXISTS(SELECT 1 FROM temporary_passwords WHERE person=people.id)`,adminId)))
   throw Error('An activated primary administrator is required');
 const staff=staffImports(s,!!wx?.links);
+if(production&&direct)startDelivery(s,wx);
 setInterval(staff.purge,60000).unref();
 const hasWecomSessions=!!s.get("SELECT 1 FROM sqlite_master WHERE type='table' AND name='wx_session'");
 const types={'/directory.js':'text/javascript','/staff.js':'text/javascript','/staff.css':'text/css','/':'text/html','/station.js':'text/javascript','/minutes.js':'text/javascript','/forms.js':'text/javascript',

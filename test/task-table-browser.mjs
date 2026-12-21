@@ -111,7 +111,8 @@ test('全员共享桌面表格，管理员在全部任务中连续操作，窄�
     const toggle=loc('dialog [name=needsReview]'),reviewer=loc('dialog [name=reviewer]');
     assert(!(await toggle.isChecked()));
     assert(await reviewer.isDisabled());
-    await loc('dialog [name=owner]').selectOption('1');
+    await loc('dialog .findOwner').click();
+    await loc('dialog [data-owner="1"]').click();
     await toggle.check();
     assert(await reviewer.locator('option[value="1"]').evaluate(el=>el.disabled));
     await reviewer.selectOption('4');
@@ -221,6 +222,7 @@ test('全员共享桌面表格，管理员在全部任务中连续操作，窄�
     assert.equal(await loc('.taskTable,[data-a=trash]').count(),0);
     assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
     await screen('tasks-phone');
+    await click('[data-a=toggleFilters]');
     await click('[data-a=tab][data-id=discarded]');
     assert.match(await loc('.discardedRow').innerText(),/废弃前为已完成/);
     assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
