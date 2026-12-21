@@ -2,6 +2,7 @@ import {createHash} from 'node:crypto';
 import {token} from '../db.mjs';
 import {createLinks} from './link.mjs';
 import {directIdentity} from './direct.mjs';
+import {panelReader} from './panel.mjs';
 
 const name='__Host-soluna-wx';
 const cookie=(value,age)=>name+'='+value+'; Secure; HttpOnly; SameSite=Lax; Path=/; Max-Age='+age;
@@ -109,5 +110,6 @@ export function createLogin(s,{scope,mode,corpId,site,grant,identify,members,che
   const mark=(digest,member)=>s.run('INSERT INTO wx_session VALUES(?,?,?)',digest,scope,member);
   const permits=(row,id)=>row?.scope===scope&&ready()&&person(row.member,grant())===id;
   const attest=(ua,sid)=>start(ua,undefined,identity.prepare(sid));
-  return {ready,begin,finish,mark,permits,only,check,links,identity,attest};
+  const panel=identity?.direct?panelReader(s,{grant,identity,memberId,identify,site,ready}):null;
+  return {ready,begin,finish,mark,permits,only,check,links,identity,attest,panel};
 }

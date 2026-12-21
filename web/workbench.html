@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta name="color-scheme" content="light dark">
+  <title>任务驿站 · 工作台</title>
+  <link rel="stylesheet" href="/workbench.css">
+  <script defer src="/workbench.js"></script>
+</head>
+<body>
+  <main aria-label="任务驿站">
+    <header>
+      <a data-entry="doing" href="wxwork://openurl?url=https%3A%2F%2Fsoluna.dusts.me%2F%3Fentry%3Ddoing"><span>手头任务</span><strong id="doing">–</strong><i></i></a>
+      <a data-entry="review" href="wxwork://openurl?url=https%3A%2F%2Fsoluna.dusts.me%2F%3Fentry%3Dreview"><span>待我验收</span><strong id="review">–</strong><i></i></a>
+    </header>
+    <ol aria-label="手头任务清单" hidden></ol>
+    <a id="empty" data-entry="doing" href="wxwork://openurl?url=https%3A%2F%2Fsoluna.dusts.me%2F%3Fentry%3Ddoing">打开手头任务</a>
+    <footer>
+      <a class="brand" data-entry="today" href="wxwork://openurl?url=https%3A%2F%2Fsoluna.dusts.me%2F%3Fentry%3Dtoday"><img src="/station.svg" alt="">任务驿站</a>
+      <a class="create" data-entry="new" href="wxwork://openurl?url=https%3A%2F%2Fsoluna.dusts.me%2F%3Fentry%3Dnew"><b aria-hidden="true">＋</b>新建任务</a>
+    </footer>
+  </main>
+</body>
+</html>

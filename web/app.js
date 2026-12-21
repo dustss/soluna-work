@@ -72,7 +72,8 @@ async function refresh(quiet=false,followLink=false){
   const n=++seq;
   const route=!S||followLink;
   const entry=route?currentEntry():'';
-  const hash=entry?(entryViews[entry]?'tasks':'home'):location.hash.slice(1);
+  const quickEntry=/^(work|finish)-(\d+)$/.exec(entry);
+  const hash=entry?(entryViews[entry]||quickEntry?'tasks':'home'):location.hash.slice(1);
   const target=route?hash:page;
   const flows=target==='workflows';
   const all=historyAll||['tasks','goals','outputs','knowledge'].includes(target)||flows||entry.startsWith('task-');
@@ -85,8 +86,8 @@ async function refresh(quiet=false,followLink=false){
       // Consume a shortcut only after authentication. Later refreshes,
       // logout and account switches must not reopen a form or task.
       history.replaceState(null,'',location.pathname);
-      if(entryViews[entry]){
-        const [range,status]=entryViews[entry];
+      if(entryViews[entry]||quickEntry){
+        const [range,status]=entryViews[entry]||entryViews.doing;
         resetTaskFilters(range);tab=status;
       }
     }
@@ -113,6 +114,13 @@ async function refresh(quiet=false,followLink=false){
   if(entry==='talk'){
     if(S.draftEnabled)talkHub();
     else notify('当前未启用工作对话，可直接打开任务记录进展。');
+  }
+  if(quickEntry){
+    const t=task(+quickEntry[2]);
+    if(!open(t)||!mine(t))notify('这项任务已不在你的手头任务中。');
+    else if(quickEntry[1]==='work')openQuick(t,'progress');
+    else if(t.owner===me.id&&finishName(t)&&!blockers(t).length)openQuick(t,'output');
+    else detail(t.id);
   }
   if(entry.startsWith('task-')){
     const id=Number(entry.slice(5));

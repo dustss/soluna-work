@@ -474,6 +474,8 @@ test('直达入口只保留登录前选定的站内视图，回调参数不能�
   const {s}=await armed(t),{http}=await serve(t,s);
   for(const [search,expected] of [
     ['entry=task-912','/?entry=task-912'],['entry=new&redirect=https://invalid.test','/?entry=new'],
+    ['entry=work-7','/?entry=work-7'],['entry=finish-15','/?entry=finish-15'],
+    ['entry=work-0','/'],['entry=finish-02','/'],['entry=finish-9999999999999999','/'],
     ['entry=review','/?entry=review'],['entry=task-0','/'],['entry=task-9999999999999999','/'],
     ['entry=new&entry=sent','/'],['entry=//invalid.test','/'],['entry=__proto__','/'],['entry=delete','/']
   ]){
@@ -730,7 +732,7 @@ test('失败后可恢复，任务废弃、人员停用和授权撤销都阻止�
   wx.record({kind:'cancel_auth',time:at+3,payload:config.corpId});
   await assert.rejects(active.call('agent/get_workbench_template'));
 });
-test('菜单直达，工作台只用本人进行中任务和待验收成果，按北京时间跨日，未变不重发',async t=>{
+test('工作台统计全部手头任务，含未来和逾期，协作去重，未变不重发',async t=>{
   const {s,wx,bus,enabled,advance,calls,nina,xu,lin,shared,mine,peer}=await stationFixture(t);
   assert(sameMenu(menu));
   assert.deepEqual(menu.button.map(b=>b.url),['doing','new','sent'].map(k=>site+'/?entry='+k));
@@ -739,27 +741,174 @@ test('菜单直达，工作台只用本人进行中任务和待验收成果，�
   assert.deepEqual(calls[0].body,menu);
   await wx.channel().call('agent/set_workbench_template',board());
   assert.equal(calls[1].body.replace_user_data,false);
-  assert.deepEqual(calls[1].body.keydata.items.map(r=>r.data),['-','-']);
+  assert.deepEqual(calls[1].body.webview,{url:site+'/workbench.html',height:'double_row',
+    hide_title:true,enable_webview_click:true});
   enabled(false);await bus.refresh();
   const changes=()=>calls.filter(c=>c.path==='agent/set_workbench_data').map(c=>c.body);
   assert.equal(changes().length,0);
   enabled(true);advance(61000);await bus.refresh();
   assert.equal(changes().length,4);
-  assert(sameBoard(changes().find(v=>v.userid==='new'),board({due:0,review:0})));
+  const get=id=>counts(s).find(c=>c.person===id);
+  assert(sameBoard(changes().find(v=>v.userid==='new'),board(get(nina))));
+  assert.equal(get(nina).doing,1);
+  assert.equal(get(xu).doing,2);
+  assert.equal(get(lin).doing,2);
   s.run('UPDATE tasks SET due=? WHERE id IN (?,?)',today(),shared,mine);
   s.run('UPDATE tasks SET due=? WHERE id=?',today(-1),peer);
   s.run('INSERT INTO helpers VALUES(?,?)',mine,nina);
-  const get=id=>counts(s).find(c=>c.person===id);
-  assert.equal(get(nina).due,1);
-  assert.equal(get(xu).due,2);
-  assert.equal(get(lin).due,1);
-  assert.equal(counts(s,today(-1)).find(c=>c.person===xu).due,1);
-  await bus.refresh();
+  assert.equal(get(nina).doing,1);
+  assert.equal(get(xu).doing,2);
+  advance(8000);await bus.refresh();
   assert.equal(changes().length,4);
+  s.run("UPDATE tasks SET status='review',reviewer=? WHERE id=?",nina,shared);
+  s.run("UPDATE agreements SET mode='assigned' WHERE task=?",shared);
+  assert.equal(get(nina).review,1);
+  assert.equal(get(lin).doing,1);
+  assert.equal(get(xu).doing,1);
   advance(8000);await bus.refresh();advance(8000);await bus.refresh();
   assert.equal(changes().length,7);
-  assert(sameBoard(changes().findLast(v=>v.userid==='same'),board({due:2,review:0})));
+  assert(sameBoard(changes().findLast(v=>v.userid==='same'),board(get(xu))));
+  assert.equal(new URL(board(get(nina)).webview.url).searchParams.get('r'),'1');
   assert(!JSON.stringify(changes()).includes('样品'));
+});
+test('工作台只读授权与站内登录分离，限制为本人范围，回调防重放，失效即停止显示',async t=>{
+  const {s,opts,nina,xu,mine}=await taskRoster(t);
+  const {http,login}=await serve(t,s,opts);
+  const me=counts(s).find(x=>x.person===nina);
+  const path='/api/workbench?m='+me.mark;
+  const before=s.get('SELECT count(*) n FROM sessions').n;
+  assert.equal((await http(path)).code,401);
+  assert.equal((await http('/auth/workbench')).url,'/workbench.html?checked=1');
+  const start=await http('/auth/workbench'+new URL(board(me).webview.url).search+'&next=https://invalid.test',null,'',true);
+  const url=new URL(start.url);
+  assert.equal(url.origin,'https://open.weixin.qq.com');
+  assert.equal(url.searchParams.get('scope'),'snsapi_base');
+  assert.equal(url.searchParams.get('redirect_uri'),site+'/auth/workbench/callback');
+  const cb='/auth/workbench/callback?code=new&state='+url.searchParams.get('state');
+  const browser=start.cookies[0].split(';')[0];
+  assert.equal((await http(cb)).cookies.length,1);
+  const back=await http(cb,null,browser);
+  assert.match(back.url,/^\/workbench\.html\?checked=1&m=[a-f0-9]{24}&d=1&r=0$/);
+  const proof=back.cookies.find(x=>x.startsWith('__Host-station-view=')).split(';')[0];
+  assert.equal((await http(cb,null,browser)).cookies.length,1);
+  assert.equal(s.get('SELECT count(*) n FROM sessions').n,before);
+  assert.equal((await http('/api/state',null,proof)).code,401);
+  assert.equal((await http('/api/action',{action:'progress',task:mine,body:'无效'},proof)).code,401);
+  const data=(await http(path,null,proof)).data;
+  assert.deepEqual(data,{doing:1,review:0,items:[{id:mine,title:'核对渠道样品',action:'complete'}]});
+  const other=counts(s).find(x=>x.person===xu);
+  assert.equal((await http('/api/workbench?m='+other.mark,null,proof)).code,401);
+  const staff=await login('new',true);
+  assert.deepEqual((await http(path,null,staff)).data,data);
+  assert.equal((await http('/api/workbench?m='+other.mark,null,staff)).code,401);
+  s.run('UPDATE wx_directory SET status=2 WHERE person=?',nina);
+  assert.equal((await http(path,null,proof)).code,401);
+  assert.equal((await http(path,null,staff)).code,401);
+});
+
+if(process.env.STATION_TEST_PLAYWRIGHT)test('工作台内嵌卡片双计数、滚动列表、进展、完成、提交与新建，切换账号和过期任务安全返回',async t=>{
+  const {s,opts,nina,xu,mine,person}=await taskRoster(t);
+  const create=(title,owner,reviewer,helpers=[],priority=2)=>s.tx(()=>act(s,person(1),{
+    action:'create',title,owner,reviewer,priority,helpers,due:today(3),brief:'测试目标',requirements:'按清单提交'})).task;
+  const review=create('复核海外样品出库清单',nina,1,[],1);
+  const helped=create('确认新包装尺寸',xu,null,[nina]);
+  create('核对库存与预留量 <img src=x>',nina,null);
+  const received=create('清点仓库样品',xu,nina);
+  s.tx(()=>act(s,person(xu),{action:'output',task:received,version:1,body:'清点完毕'}));
+  const {port,http,login}=await serve(t,s,opts);
+  const {chromium}=createRequire(import.meta.url)(process.env.STATION_TEST_PLAYWRIGHT);
+  const browser=await chromium.launch({headless:true,executablePath:process.env.STATION_TEST_BROWSER});
+  try{
+    const ctx=await browser.newContext({offline:true,serviceWorkers:'block',viewport:{width:390,height:212},userAgent:'Mozilla/5.0 Mobile wxwork/test'});
+    const errors=[];let checks=0;
+    await ctx.route('**/*',async route=>{
+      const req=route.request(),url=new URL(req.url());
+      if(url.origin===site){
+        const result=await localResponse(port,req,url);
+        // Chromium offline interception can bypass routing on a direct 303.
+        // Recreate the same top-level navigation and keep the actual flow cookies.
+        if(result.status===303){
+          const location=new URL(result.headers.location,site);
+          assert([site,'https://open.weixin.qq.com'].includes(location.origin));
+          return route.fulfill({contentType:'text/html',headers:{'set-cookie':result.headers['set-cookie']||''},
+            body:'<script>location.replace('+JSON.stringify(location.href)+')</script>'});
+        }
+        return route.fulfill(result);
+      }
+      if(url.origin!=='https://open.weixin.qq.com'||url.searchParams.get('redirect_uri')!==site+'/auth/workbench/callback'||++checks>1){
+        errors.push('unexpected destination');return route.abort();
+      }
+      const back=new URL('/auth/workbench/callback',site);
+      back.searchParams.set('state',url.searchParams.get('state'));back.searchParams.set('code','new');
+      return route.fulfill({contentType:'text/html',body:'<script>location.replace('+JSON.stringify(back.href)+')</script>'});
+    });
+    const page=await ctx.newPage();page.setDefaultTimeout(6000);
+    page.on('pageerror',e=>errors.push(e.message));
+    const summary=counts(s).find(r=>r.person===nina);
+    const card=board(summary).webview.url;
+    await page.goto(card,{waitUntil:'commit'});
+    await page.locator('li').first().waitFor();
+    assert.equal(checks,1);
+    assert.equal(await page.locator('li').count(),4);
+    assert.equal(await page.locator('li img').count(),0);
+    assert.equal(await page.locator('#doing').innerText(),'4');
+    assert.equal(await page.locator('#review').innerText(),'1');
+    assert.deepEqual(await page.locator('li em').allTextContents(),['1','2','3','4']);
+    assert.equal(await page.locator('li span').first().innerText(),'复核海外样品出库清单');
+    const target=async l=>{
+      const href=new URL(await l.getAttribute('href'));
+      assert.equal(href.protocol,'wxwork:');assert.equal(href.hostname,'openurl');
+      const url=new URL(href.searchParams.get('url'));
+      assert.equal(url.origin,site);return url.searchParams.get('entry');
+    };
+    assert.equal(await target(page.locator('header a').first()),'doing');
+    assert.equal(await target(page.locator('header a').last()),'review');
+    assert.equal(await target(page.locator('footer .create')),'new');
+    const first=page.locator('li').first(),second=page.locator('li').nth(1),third=page.locator('li').nth(2);
+    assert.equal(await target(first.locator('a').first()),'work-'+review);
+    assert.equal(await target(first.locator('a').last()),'finish-'+review);
+    assert.equal(await target(second.locator('a').last()),'finish-'+mine);
+    assert.equal(await target(third.locator('a').last()),'work-'+helped);
+    for(const [width,height] of [[320,212],[390,212],[430,212],[320,171]]){
+      await page.setViewportSize({width,height});
+      assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth&&
+        document.querySelector('footer').getBoundingClientRect().bottom<=innerHeight+1&&
+        document.querySelector('ol').scrollHeight>document.querySelector('ol').clientHeight));
+      if(process.env.STATION_PREVIEW_DIR)await page.screenshot({path:join(process.env.STATION_PREVIEW_DIR,'panel-'+width+'-'+height+'.png')});
+    }
+    const sid=await login('new',true);
+    await ctx.addCookies([{name:'__Host-sid',value:sid.split('=')[1],secure:true,httpOnly:true,url:site+'/'}]);
+    await page.setViewportSize({width:390,height:844});
+    const visit=entry=>page.goto(site+'/?entry='+entry);
+    const shot=async name=>{
+      if(process.env.STATION_PREVIEW_DIR)await page.screenshot({path:join(process.env.STATION_PREVIEW_DIR,'panel-'+name+'.png')});
+    };
+    await visit('doing');await page.locator('.rowbody').first().waitFor();
+    assert.equal(await page.locator('.rowbody').count(),4);
+    await visit('review');await page.locator('.rowbody').first().waitFor();
+    assert.equal(await page.locator('.rowbody').count(),1);
+    await visit('new');await page.locator('form[data-action=create]').waitFor();
+    for(const [entry,name,submit] of [['work-'+helped,'progress','保存进展'],['finish-'+review,'review','提交验收'],['finish-'+mine,'finish','提交并完成']]){
+      await visit(entry);
+      const f=page.locator('dialog.quickEdit .taskUpdate');
+      await f.waitFor();
+      assert.equal(await f.locator('[type=submit]').innerText(),submit);
+      if(name==='progress')assert.equal(await f.locator('[data-a=output]').count(),0);
+      await f.locator('textarea').fill(name==='progress'?'已复核样品尺寸':'已按清单确认');
+      await shot(name);
+      await f.locator('[type=submit]').click();
+      await page.locator('dialog[open]').waitFor({state:'hidden'});
+    }
+    assert.equal(s.get('SELECT status FROM tasks WHERE id=?',mine).status,'done');
+    assert.equal(s.get('SELECT status FROM tasks WHERE id=?',review).status,'review');
+    assert.equal(s.get("SELECT count(*) n FROM events WHERE task=? AND kind='progress'",helped).n,1);
+    await visit('finish-'+mine);await page.locator('#toast').filter({hasText:'不在你的手头任务'}).waitFor();
+    assert.equal(await page.locator('dialog[open]').count(),0);
+    await page.goto(card);await page.locator('li').first().waitFor();
+    assert.equal(await page.locator('#doing').innerText(),'2');
+    assert.equal((await http('/api/workbench',null,sid)).data.doing,2);
+    assert.deepEqual(errors,[]);
+  }finally{await browser.close()}
 });
 test('运营工具仅访问已启用的绑定，使用只读数据库并通过私有文件描述符保存配置',async t=>{
   const {s}=await taskRoster(t);

@@ -6,6 +6,7 @@ import {openStore,token} from './db.mjs';
 import {callbackHost,callbackPath,appCallbackPath,receive,receiveApplication} from './wecom/protocol.mjs';
 import {configuredSuite,site} from './wecom/suite.mjs';
 import {startDelivery} from './wecom/delivery.mjs';
+import {panelRedirect,panelData} from './wecom/panel.mjs';
 import {clearFlow} from './wecom/login.mjs';
 import stationEntry from './web/entries.js';
 import {directInUse,directPhase} from './wecom/direct.mjs';
@@ -91,7 +92,8 @@ const staff=staffImports(s,!!wx?.links);
 if(production&&direct)startDelivery(s,wx);
 setInterval(staff.purge,60000).unref();
 const hasWecomSessions=!!s.get("SELECT 1 FROM sqlite_master WHERE type='table' AND name='wx_session'");
-const types={'/directory.js':'text/javascript','/staff.js':'text/javascript','/staff.css':'text/css','/':'text/html','/station.js':'text/javascript','/minutes.js':'text/javascript','/forms.js':'text/javascript',
+const types={'/workbench.html':'text/html','/workbench.css':'text/css','/workbench.js':'text/javascript',
+  '/directory.js':'text/javascript','/staff.js':'text/javascript','/staff.css':'text/css','/':'text/html','/station.js':'text/javascript','/minutes.js':'text/javascript','/forms.js':'text/javascript',
   '/entries.js':'text/javascript','/deadlines.js':'text/javascript','/task-table.js':'text/javascript','/task-table.css':'text/css',
   '/gantt.js':'text/javascript','/gantt.css':'text/css',
   '/quick.js':'text/javascript','/quick.css':'text/css',
@@ -194,6 +196,8 @@ const server=createServer(async(req,res)=>{
       return sessionName+'='+key+opts+'; Max-Age=43200';
     };
     const ip=secure?(req.headers['x-real-ip']||req.socket.remoteAddress):req.socket.remoteAddress;
+    if(!post&&(path==='/auth/workbench'||path==='/auth/workbench/callback'))
+      return await panelRedirect(req,res,url,wx?.panel,()=>limit('panel:'+ip,300));
     if(!post&&(path==='/auth/wecom'||path==='/auth/callback')){
       let location='/';
       if(req.method==='GET'&&path==='/auth/callback'&&wx?.check){
@@ -272,6 +276,10 @@ const server=createServer(async(req,res)=>{
       return row;
     };
     const me=current();
+    if(!post&&path==='/api/workbench'){
+      const result=panelData(s,me,wx?.panel,req.headers.cookie||'',url.searchParams);
+      return result?send(result):send({wecom:!!wx?.panel&&wx.ready()},401);
+    }
     if(!me)return send({error:'请登录后继续',demo,accepting:!demo&&!wx?.only&&accepting(s),
       ...(wx?.only?{wecomOnly:true,wecom:wx.ready(),direct}:{}),
       ...(adminId?{adminLogin:true,wecomPair:wx.links.read(req.headers.cookie||'')}:{})},401);
@@ -329,7 +337,9 @@ const server=createServer(async(req,res)=>{
       staff.discard(sid);
       s.run('DELETE FROM sessions WHERE digest=?',sid);
       const expired=sessionName+'='+opts+'; Max-Age=0';
-      res.setHeader('Set-Cookie',adminId?[expired,clearFlow,clearLink]:expired);return send({ok:true});
+      res.setHeader('Set-Cookie',wx?.panel?[expired,clearFlow,wx.panel.forget(req.headers.cookie||'')]:
+        adminId?[expired,clearFlow,clearLink]:expired);
+      return send({ok:true});
     }
     if(post&&path==='/api/view')return send({error:'面板已统一，请刷新后在「全部任务」选择范围。'},410);
     if(post&&path==='/api/workflows'){

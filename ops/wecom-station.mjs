@@ -32,7 +32,7 @@ async function main(){
   };
   const getData=async person=>{
     const res=await api.call('agent/get_workbench_data',{},person);
-    return res.data??(res.type?{type:res.type,keydata:res.keydata}:null);
+    return res.data??(res.type?{type:res.type,keydata:res.keydata,webview:res.webview}:null);
   };
   const rows=counts(s);
   status.active=rows.length;
@@ -64,6 +64,7 @@ async function main(){
         catch(e){status.personalSnapshotError=code(e)}
       }
     }
+    if(status.personalSnapshotError)process.exitCode=1;
     writeFileSync(3,JSON.stringify(snapshot));
   }
   if(mode==='verify'){
