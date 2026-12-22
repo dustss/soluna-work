@@ -15,7 +15,6 @@
 .taskListToolbar .taskFilters{flex:1 1 100%;min-width:0;gap:8px;padding:0}
 .taskListToolbar .taskFilters select{min-width:0;max-width:100%;flex:1 1 0;width:auto;min-height:42px}
 @media(min-width:540px){.taskListToolbar .taskFilters select:only-child{max-width:300px}}
-.taskTable.readOnly th.taskActions{width:76px}
 .taskLock.ic{width:14px;height:14px;margin-right:5px;color:var(--green);vertical-align:-2px}
 #taskTabs{gap:clamp(14px,1.55vw,27px);padding:0;border:0;flex-wrap:wrap;overflow:visible}
 #taskTabs button{min-height:57px}
@@ -58,6 +57,7 @@
 .discardedRow p{font-size:13px;margin:4px 0}
 .discardedRow .btn,.discardedRow .tag{flex-shrink:0}
 @media(max-width:630px){
+  form[data-action=delete] .footer .btn{min-height:44px}
   .discardedRow{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:9px;padding:14px}
   .discardedRow .grow{grid-row:span 2}
   .discardedRow .tag{justify-self:center}

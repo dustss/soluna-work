@@ -28,11 +28,14 @@ function changes(old,next,person,keys=Object.keys(labels)){
   });
 }
 
-// This narrow update never goes through the assignment or approval paths.
-// It is also available for reviewed work and approvals owned by another manager.
+export function canDeleteTask(me,t){
+  return !!me.manager||!!t&&t.creator===me.id&&t.owner===me.id;
+}
+
 export function manageTask(s,me,p){
-  requireThat(me.manager,'此操作仅限管理员');
   const t=s.get(`SELECT t.*,d.previousStatus FROM tasks t LEFT JOIN task_trash d ON d.task=t.id WHERE t.id=?`,Number(p.task));
+  if(p.action==='delete')requireThat(canDeleteTask(me,t),'只能删除由你创建且仍由你负责的任务');
+  else requireThat(me.manager,'此操作仅限管理员');
   const restore=p.action==='restore';
   requireThat(t&&(t.status==='discarded')===restore&&!!t.previousStatus===restore&&t.version===p.version,'任务已更新，请刷新后重试',409);
   const at=stamp();

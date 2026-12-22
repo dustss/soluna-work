@@ -160,15 +160,16 @@ function render(){
   if(page==='workflows')workflowPage.mount();
   restoreTable?.();
 }
-function rows(ts,plan=false){
+function rows(ts,{plan=false,actions=false}={}){
   if(!ts.length)return empty('这里暂时没有任务','ListChecks');
   return ts.map(t=>{
     const marked=S.focus.includes(t.id),last=S.events.find(e=>e.task===t.id&&['progress','material','return','output'].includes(e.kind));
+    const buttons=actions?quickButtons(t)+taskDeleteButton(t):'';
     return `<article class="row">${plan&&open(t)?ico(marked?'移出今日':'加入今日','focus','Star',t.id).replace('class="icon"','class="icon '+(marked?'gold':'')+'"'):avatar(t.owner)}
     <button class="rowbody" data-a="task" data-id="${t.id}"><div class="rowtitle">${t.visibility?ic('Lock','taskLock'):''}${t.priority===1&&open(t)?ic('Flag','urgent'):''}${esc(t.title)}</div>
     <p>${[!plan?nameOf(t.owner):'',(last?.body||t.brief)!==t.title?esc(last?.body||t.brief):''].filter(Boolean).join(' · ')}</p>${page==='tasks'&&taskNext(t)?'<small class="nextLine">'+taskNext(t)+'</small>':''}</button>
     <button class="due ${late(t)?'urgent':''}" data-a="task" data-id="${t.id}">${status(t)}<small>${t.status==='done'?when(t.finished):dueLabel(t.due)}${late(t)?' 已超期':''}</small></button>
-    ${ico('查看任务','task','ChevronRight',t.id)}${page==='tasks'&&open(t)&&mine(t)?'<div class="mobileRowActions">'+quickButtons(t)+'</div>':''}</article>`;
+    ${ico('查看任务','task','ChevronRight',t.id)}${buttons?'<div class="mobileRowActions">'+buttons+'</div>':''}</article>`;
   }).join('');
 }
 function attention(review){
@@ -510,13 +511,18 @@ document.addEventListener('submit',async e=>{
       if(a==='output'&&task(p.task)?.status==='review')return notify('已提交，等'+preferred(personOf(task(p.task).reviewer))+'验收');
       return completed?celebrate():notify(success[a]||'已保存');
     }
-    if(f.returnToList&&canManageTable())return tableSaved(r,a);
+    if(f.returnToList&&(a==='delete'||canManageTable()))return tableSaved(r,a);
     if(f.resumeTalk){await openTalk(f.resumeTalk);if(completed)celebrate();else notify(success[a]||'已保存');return}
     if(r.task&&task(r.task)){taskOrigin=origin;detail(r.task)}
     if(r.meeting)openMinute(r.meeting);
     if(a==='plan'&&reopen)detail(reopen);
     if(completed)celebrate();else notify(r.created?'已发布 '+r.created+' 项任务':success[a]||'已保存');
   }catch(ex){
+    if(a==='delete'&&ex.status===403){
+      close();
+      try{await refresh()}catch{}
+      return notify(ex.message);
+    }
     if((a==='editGoal'||a==='deleteGoal'||a==='meetingDelete')&&ex.status===409){
       try{await refresh()}catch{}
     }

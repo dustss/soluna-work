@@ -945,6 +945,29 @@ test('企微直登普通成员可以跨端指派另一名在职同事，不能�
   }
   assert.equal(s.get('SELECT COUNT(*) n FROM tasks WHERE title=?',task.title).n,1);
 });
+test('企微直登按当前员工身份校验个人删除，保留管理员恢复权限',async t=>{
+  const {s,opts,nina,mine}=await taskRoster(t);
+  const {login,http}=await serve(t,s,opts);
+  const staff=await login('new',true),peer=await login('same'),admin=await login('owner');
+  const read=async cookie=>(await http('/api/state?history=all',null,cookie)).data;
+  const write=(cookie,p)=>http('/api/action',p,cookie);
+  const {data:{task}}=await write(staff,{action:'create',title:'盘点样品',brief:'核对数量',
+    requirements:'记录库存',priority:2,due:today(2),owner:nina});
+  const row=(await read(staff)).tasks.find(t=>t.id===task);
+  assert.equal(row.canDelete,true);
+  assert.equal((await read(peer)).tasks.find(t=>t.id===task).canDelete,false);
+  const deletion={action:'delete',task,confirmed:true,version:row.version};
+  assert.equal((await write(staff,{...deletion,task:mine})).code,403);
+  assert.equal((await write(peer,{...deletion,owner:nina,creator:nina,canDelete:true})).code,403);
+  assert.equal((await write(staff,deletion)).code,200);
+  assert(!(await read(peer)).tasks.some(t=>t.id===task));
+  const item=(await read(admin)).trash.find(t=>t.id===task);
+  assert.equal(item.actor,nina);
+  const restore={action:'restore',task,version:item.version};
+  assert.equal((await write(staff,restore)).code,403);
+  assert.equal((await write(admin,restore)).code,200);
+  assert((await read(staff)).tasks.some(t=>t.id===task&&t.canDelete));
+});
 test('企微主部门、兼任部门和下级部门去重，转部门后重新核对授权，附件还有独立权限',async t=>{
   const {s,sync,opts,nina,xu,lin,other,person}=await taskRoster(t);
   const {login,http}=await serve(t,s,opts);

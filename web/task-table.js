@@ -126,8 +126,8 @@ function taskResults(scope=taskScope()){
   const filtered=q||scope.filtered||tab!=='all';
   if(!list.length)return {tabs,count:0,body:empty(filtered?'没有匹配的任务':'暂无任务','ListChecks',
     filtered?btn('清除筛选','clearTaskFilters','','outline'):'')+more()};
-  if(!taskTableActive())return {tabs,count:list.length,body:rows(list)+more()};
-  const body=`<table class="taskTable ${me.manager?'':'readOnly'}" aria-label="全部任务">
+  if(!taskTableActive())return {tabs,count:list.length,body:rows(list,{actions:true})+more()};
+  const body=`<table class="taskTable ${me.manager?'':'memberTable'}" aria-label="全部任务">
     <thead><tr><th scope="col">任务名称与进展</th><th class="taskOwner" scope="col">负责人</th>
       <th class="taskReviewer" scope="col">验收人</th><th class="taskPriority" scope="col">优先级</th>
       <th class="taskDeadline" scope="col">提交截止</th><th class="taskStatus" scope="col">状态</th>
@@ -135,6 +135,9 @@ function taskResults(scope=taskScope()){
     <tbody>${list.map(t=>taskTableRow(t,latest.get(t.id)||t.brief)).join('')}</tbody>
   </table>`;
   return {tabs,body:body+more()};
+}
+function taskDeleteButton(t){
+  return t.canDelete?btn('删除','deleteTask',t.id,'removeTask'):'';
 }
 function taskTableRow(t,progress){
   const id=t.id,overdue=late(t);
@@ -144,6 +147,7 @@ function taskTableRow(t,progress){
   if(progress===t.title)progress='';
   const quick=quickButtons(t);
   const main=quick||btn(canReview(t)?'处理验收':t.creator===me.id&&open(t)?'跟进':'查看','task',id,'ghost');
+  const manage=(me.manager?btn('编辑','edit',id,'ghost'):'')+taskDeleteButton(t);
   return `<tr data-task="${id}">
     <td><button type="button" class="taskSubject" data-a="task" data-id="${id}" title="${esc(t.title)}">
       <b>${t.visibility?ic('Lock','taskLock'):''}${esc(t.title)}</b><small>#${id}　${next?'<span class="nextLine">'+next+(progress?' · ':'')+'</span>':''}${esc(progress)}</small>
@@ -155,7 +159,7 @@ function taskTableRow(t,progress){
       ${overdue?'<small>已逾期</small>':reviewLate?'<small class="urgent">验收逾期</small>':t.finished?'<small>'+when(t.finished)+' 完成</small>':''}</td>
     <td>${status(t)}</td>
     <td><div class="taskActions" role="group" aria-label="${esc(t.title)}">
-      ${main}${me.manager?'<div class="manageActions">'+btn('编辑','edit',id,'ghost')+btn('删除','deleteTask',id,'removeTask')+'</div>':''}
+      ${main}${manage?'<div class="manageActions">'+manage+'</div>':''}
     </div></td></tr>`;
 }
 function updateTaskTable(){
@@ -195,7 +199,7 @@ function tableEditor(t=null){
 }
 function confirmTaskDelete(id){
   const t=task(id);
-  if(!canManageTable()||!t)return;
+  if(page!=='tasks'||!t?.canDelete)return;
   const links=S.links.filter(l=>l.src===id||l.dst===id);
   const uses=S.adoptions.filter(a=>eventOf(a.output)?.task===id);
   const paused=children(t).filter(c=>open(c)&&c.mode==='self'&&c.parents.length===1);
@@ -207,7 +211,7 @@ function confirmTaskDelete(id){
   ].filter(Boolean);
   form('delete','删除任务',
     `<div class="taskNote">${status(t)}<p>#${id} · ${nameOf(t.owner)} 负责</p></div><b>${esc(t.title)}</b>
-      <p>删除后，任务将进入「已废弃」，移出待办和统计。原进度、附件和验收记录都会保留，管理员可恢复到「${stages[t.status]}」。</p>
+      <p>删除后，这项任务将从所有人的任务列表和统计中移除。进展、附件和验收记录都会保留，管理员可在「已废弃」中恢复到「${stages[t.status]}」。</p>
       ${notes.length?'<div class="warnbox">'+notes.map(n=>'<p>'+n+'</p>').join('')+'</div>':''}`,
     {task:id,version:t.version,confirmed:true},'确认删除');
   dialog.querySelector('form').returnToList=true;

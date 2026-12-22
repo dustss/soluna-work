@@ -1,7 +1,7 @@
 import {today,stamp} from './db.mjs';
 import {InputError,requireThat,check,str,criteriaList} from './checks.mjs';
 import {meetingAction} from './minutes.mjs';
-import {publish,changeLink,adopt,orderWork,planWork,manageTask} from './tasks.mjs';
+import {publish,changeLink,adopt,orderWork,planWork,manageTask,canDeleteTask} from './tasks.mjs';
 import {publishDrafts} from './drafts.mjs';
 import {advanceWorkflow} from './workflows.mjs';
 import {taskAccess,taskDepartments,setAudience} from './visibility.mjs';
@@ -21,6 +21,7 @@ export function state(s,me,demo,history=false){
   const tasks=s.all('SELECT t.*,a.* FROM tasks t JOIN agreements a ON t.id=a.task WHERE t.id IN ('+subset+') ORDER BY priority,due,id');
   const byId=new Map(tasks.map(t=>{
     delete t.task;delete t.parent;delete t.goal;
+    t.canDelete=canDeleteTask(me,t);
     if(restricted.has(t.id))t.visibility=me.manager?restricted.get(t.id):{mode:'restricted'};
     return [t.id,Object.assign(t,{helpers:[],parents:[],goals:[]})];
   }));

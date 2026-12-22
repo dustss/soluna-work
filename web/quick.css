@@ -19,7 +19,11 @@ header [data-a=create] .ic{margin-right:5px}
 .personalScopes button{color:#455f54;padding:6px 13px;min-height:34px;border-radius:8px;font-size:13px;font-weight:500;white-space:nowrap;text-align:center}
 .personalScopes button[aria-pressed=true]{font-weight:650;background:white;box-shadow:0 1px 4px #1a432819;color:var(--green)}
 .personalScopes button:hover{background:#fafffc}
-.taskTable th.taskActions,.taskTable.readOnly th.taskActions{width:164px}
+.taskTable th.taskActions{width:164px}
+@media(min-width:1100px){
+  .memberTable:has(.removeTask) th.taskActions{width:204px}
+  .memberTable .manageActions{margin-left:auto}
+}
 .taskTable div.taskActions{flex-wrap:wrap;gap:3px}
 .taskTable .taskActions .btn{padding:6px 7px;font-size:12px}
 .manageActions{gap:2px}
@@ -36,8 +40,10 @@ header [data-a=create] .ic{margin-right:5px}
 .taskList .row .due small{white-space:normal}
 .taskList .rowbody{min-width:0}
 .taskList .rowbody .nextLine{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.mobileRowActions{grid-column:2/-1;justify-content:flex-start;gap:10px}
+.mobileRowActions{grid-column:2/-1;justify-content:flex-start;flex-wrap:wrap;gap:10px}
 .mobileRowActions .btn{min-height:44px;padding-inline:14px}
+.mobileRowActions .removeTask{margin-left:auto;color:#b24a36;padding-inline:10px}
+.mobileRowActions:has(.removeTask:only-child){grid-area:1/4}
 .taskListFilters{flex-wrap:wrap}
 .taskDetail .facts b{overflow-wrap:anywhere}
 .draftTools{justify-content:space-between;min-width:0;flex-wrap:wrap}

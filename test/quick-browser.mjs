@@ -52,7 +52,7 @@ test('双端快捷操作、草稿隔离、真实截止时间、必交附件、�
   const capture=async(p,name)=>{
     await p.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));
     const overflow=await p.evaluate(()=>[document.documentElement,...document.querySelectorAll(
-      'header,.taskScroll,dialog[open],.ownerLookup,.workRow,.quickInside,.taskListToolbar,.taskUpdate,.scopeBar,.personalScopes,.qheader,.taskActions,.workActions,.dateChoices')]
+      'header,.taskScroll,dialog[open],.ownerLookup,.workRow,.quickInside,.taskListToolbar,.taskUpdate,.scopeBar,.personalScopes,.qheader,.taskActions,.mobileRowActions,.workActions,.dateChoices')]
       .filter(el=>el.clientWidth&&el.scrollWidth>el.clientWidth+1).map(el=>[el.className,el.scrollWidth,el.clientWidth]));
     if(process.env.STATION_PREVIEW_DIR)await p.screenshot({path:join(process.env.STATION_PREVIEW_DIR,'quick-'+name+'.png'),animations:'disabled'});
     assert.deepEqual(overflow,[],name);
@@ -202,6 +202,40 @@ test('双端快捷操作、草稿隔离、真实截止时间、必交附件、�
     await body(pc).fill('应发十箱，实发十箱');
     await submit(pc);await done(pc);
     assert.equal((await state(pc)).tasks.find(t=>t.id===2).status,'review');
+    // The same employee sees the action on their own row, never on a manager's assignment.
+    for(const p of [pc,phone]){
+      await go(p,'doing');
+      const remove=p.locator('[data-a=deleteTask]');
+      await remove.first().waitFor();
+      assert.deepEqual(await remove.evaluateAll(list=>list.map(b=>+b.dataset.id)),[created.id]);
+      assert.equal(await p.locator('[data-a=restoreTask],[data-id=discarded],.taskActions [data-a=edit]').count(),0);
+      await remove.evaluate(b=>b.scrollIntoView({block:'center'}));
+      await capture(p,p===pc?'own-desktop':'own-phone');
+      await remove.click();
+      assert.match(await p.locator('form[data-action=delete]').innerText(),/所有人.*管理员.*恢复/);
+      assert(await p.locator('dialog .footer .outline').evaluate(b=>b===document.activeElement));
+      if(p===pc){
+        await p.locator('dialog .footer .outline').click();
+        assert(await remove.isVisible());
+      }else{
+        await capture(phone,'own-confirm');
+        await p.locator('dialog .footer .primary').click();
+        await remove.waitFor({state:'hidden'});
+        await p.locator('#toast').filter({hasText:'已移入「已废弃」'}).waitFor();
+        assert.equal(await p.locator('#taskScope').inputValue(),'assigned');
+        assert(!(await state(p)).tasks.some(t=>t.id===created.id));
+      }
+    }
+    await create(pc);
+    await pc.locator('dialog [name=title]').fill('整理本周物流记录');
+    await pc.locator('dialog .footer .primary').click();
+    await pc.locator('dialog .taskDetail').waitFor();await close(pc);
+    await pc.locator('#taskSearch').fill('本周物流记录');
+    await pc.locator('.taskActions [data-a=deleteTask]').click();
+    await pc.locator('dialog .footer .primary').click();
+    await pc.locator('.taskPanel .empty').waitFor();
+    assert.equal(await pc.locator('#taskSearch').inputValue(),'本周物流记录');
+    assert(!(await state(pc)).tasks.some(t=>t.title==='整理本周物流记录'));
     await go(pc,'today');await create(pc);
     await capture(pc,'desktop-new');await close(pc);
     await note(pc,4);await body(pc).fill('仅供本人查看的草稿');await close(pc);

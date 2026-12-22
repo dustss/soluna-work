@@ -513,6 +513,57 @@ test('管理者对送审和完成任务只改基本信息，不能更改原约�
   assert.equal(s.all('PRAGMA foreign_key_check').length,0);
 });
 
+test('员工仅可删除本人创建且仍由本人负责的任务，交接后旧页面和新负责人都不能删',t=>{
+  const {go,view,task,spec,create}=fixture(t);
+  const own={...spec,mode:'none',reviewer:null};
+  const id=go(1,'create',own).task;
+  const remove={task:id,version:task(id).version,confirmed:true};
+  assert.equal(task(id).canDelete,true);
+  assert.equal(view(3).tasks[0].canDelete,false);
+  assert.throws(()=>go(1,'delete',{...remove,confirmed:false}),{status:400});
+  assert.throws(()=>go(1,'delete',{...remove,version:0}),{status:409});
+  assert.throws(()=>go(1,'editBasics',remove),{status:403});
+  go(1,'edit',{...own,...remove,owner:3});
+  assert.equal(task(id).canDelete,false);
+  assert.throws(()=>go(1,'delete',remove),{status:403});
+  const assigned=create(),helper=create({owner:3,helpers:[1]}),review=create({owner:3,mode:'assigned',reviewer:1});
+  for(const [user,target] of [[1,id],[3,id],[1,assigned],[1,helper],[1,review]]){
+    const row=view(user).tasks.find(t=>t.id===target);
+    assert.equal(row.canDelete,false);
+    assert.throws(()=>go(user,'delete',{task:target,version:row.version,confirmed:true,
+      creator:user,owner:user,canDelete:true,manager:true}),{status:403});
+  }
+  assert.equal(view(2).trash.length,0);
+});
+
+test('个人删除保留原状态和操作人，只有管理员可查看已废弃列表并恢复',t=>{
+  const {go,view,task,spec,submit,accept}=fixture(t);
+  const id=go(1,'create',{...spec,mode:'assigned',helpers:[3],goals:[1]}).task;
+  for(const status of ['doing','review','done']){
+    if(status==='review')submit(id);
+    if(status==='done')accept(id);
+    const before=task(id);
+    assert.equal(before.status,status);
+    assert.equal(before.canDelete,true);
+    const remove={task:id,version:before.version,confirmed:true};
+    assert.deepEqual(go(1,'delete',remove),{deleted:id});
+    assert.throws(()=>go(1,'delete',remove),{status:409});
+    for(const user of [1,3]){
+      const current=view(user);
+      assert.equal(current.tasks.length,0);
+      assert.equal(current.goals[0].total,0);
+      assert(!('trash' in current));
+    }
+    const [item]=view(2).trash;
+    assert.deepEqual([item.id,item.previousStatus,item.actor],[id,status,1]);
+    const restore={task:id,version:item.version};
+    assert.throws(()=>go(1,'restore',restore),{status:403});
+    go(2,'restore',restore);
+    assert.equal(task(id).status,status);
+    assert.deepEqual(view(1).events.slice(0,2).map(e=>[e.kind,e.actor]),[['restore',2],['delete',1]]);
+  }
+});
+
 test('删除必须确认并核对权限和版本，历史查询、待办、附件、统计与导出一起移除，恢复后可继续',t=>{
   const {s,go,task,user,view,spec,create}=fixture(t);
   const id=create({title:'旧样品复核',helpers:[3],goals:[1]});
