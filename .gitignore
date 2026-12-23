@@ -1,11 +1,15 @@
 .local/
-.env
-.env.*
+.env*
+/ops/deployment.json
+/backups/
+/files/
 *.sqlite*
 *.db*
 *.key
 *.pem
 *.cred
+*.p12
+*.pfx
 *.log
 *.pyc
 __pycache__/
