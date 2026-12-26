@@ -1,0 +1,200 @@
+/* The register shares the station's palette and the same mobile drawer. */
+.issueHeading,.issueReminder,.issueNext,.issueNotice,.issueAudience{display:flex;align-items:center;gap:10px}
+.issueHeading{justify-content:space-between;margin:3px 0 22px}
+.issueHeading h1{margin-bottom:5px}
+.issueHeading .btn{min-height:42px;padding-inline:17px;white-space:nowrap}
+.issueHeading p{font-size:14px}
+.issueReminder{width:100%;padding:14px 18px;margin:0 0 18px;border:1px solid #e9dfc8;background:#fffaf0;border-radius:13px;color:#80551c;flex-wrap:wrap}
+.issueReminder span{flex:1;font-size:13px}
+.issueReminder:hover{background:#fff5e0}
+.issueRegister{overflow:hidden}
+.issueTabs{display:flex;padding:0 21px;gap:clamp(12px,2.6vw,40px);border-bottom:1px solid var(--line)}
+.issueTabs button{display:flex;align-items:center;gap:8px;font-size:14px;position:relative;color:#60726b;min-height:61px}
+.issueTabs button b{background:#f0f3f0;padding:0 8px;border-radius:7px;font-size:13px}
+.issueTabs button[data-id=returned] b{background:#fff1e8;color:#a54e2b}
+.issueTabs button[aria-pressed=true]{color:var(--green);font-weight:600}
+.issueTabs button[aria-pressed=true] b{color:#fff;background:var(--green)}
+.issueTabs button[aria-pressed=true]:after{content:"";height:3px;background:var(--green);position:absolute;inset:auto 0 0;border-radius:3px 3px 0 0}
+.issueFilters{display:grid;grid-template-columns:minmax(150px,1fr) 165px;padding:17px 21px;gap:10px}
+.issueFilters label{position:relative;align-items:center}
+.issueFilters label .ic{position:absolute;left:12px;color:var(--muted)}
+.issueFilters input,.issueFilters select{border-radius:10px;width:100%;height:41px;font-size:13px}
+.issueFilters input{padding-left:37px;background:#f8faf8;border-color:var(--line)}
+.issueGrid{display:grid;grid-template-columns:minmax(0,3fr) minmax(77px,.62fr) minmax(100px,.7fr) 106px 17px;gap:14px;align-items:center;padding:16px 21px;width:100%;overflow-wrap:anywhere}
+.issueLegend{background:#f6f8f5;color:var(--muted);font-size:12px;padding-block:9px}
+.issueRow{border-top:1px solid #edf0ed;font-size:13px}
+.issueRow:hover{background:#f6faf7}
+.issueRow .ic{color:#899c93}
+.issueSubject,.issueOwner,.issueStatus{display:grid;justify-items:start;min-width:0;gap:3px}
+.issueSubject b{font-size:15px;line-height:1.45}
+.issueSubject small{display:block;max-width:100%;text-overflow:ellipsis;overflow:hidden;white-space:nowrap}
+.issueSubject small:empty{display:none}
+.issueStatus .tag{font-size:12px}
+.issueUpdated{color:#597067}
+.issueAudience{justify-content:center;font-size:12px;gap:6px;margin:15px 0}
+.issueAudience .ic{width:15px}
+.issueEmpty{padding:40px 0 58px}
+.issueEmpty .empty>.ic{padding:15px;background:#edf6ef;color:var(--green);border-radius:18px;width:64px;height:64px}
+.issueEmpty p:first-of-type{font-size:17px;color:var(--pine);font-weight:600;margin-top:7px}
+.issueDetail h1{font-size:21px;margin-bottom:5px}
+.issueNext,.issueNotice,.issueProof{color:var(--pine);background:#f0f6f1;border-radius:10px;padding:12px 14px}
+.issueNext{margin:15px 0}
+.issueFacts{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:11px 14px}
+.issueFacts{border-bottom:1px solid var(--line);padding-bottom:16px}
+.issueFacts>div{display:grid;gap:1px;align-content:start}
+.issueLogHeading{display:flex;align-items:center;justify-content:space-between;gap:6px;margin:18px 0 9px}
+.issueLogHeading h3{font-size:15px;margin:0}
+.issueLogHeading .btn{font-size:12px;color:#325d91;background:#eef4fb;min-height:32px;padding:5px 9px}
+.issueDetail .bodytext,.issueProof .bodytext{font-size:14px;white-space:pre-wrap;color:#3c554a}
+.issueEvent,.issueProof{font-size:13px}
+.issueEvent{margin-left:6px;border-left:1px solid var(--line);position:relative;padding:0 0 20px 19px}
+.issueEvent .wrap small{margin-left:auto}
+.issueEvent:last-child{border-color:transparent;padding-bottom:2px}
+.issueEvent:before{content:"";width:9px;height:9px;position:absolute;border-radius:50%;top:5px;left:-5px;background:#90ad9f;box-shadow:0 0 0 3px white}
+.issueEvent:first-of-type:before{background:var(--green)}
+.issueEvent.event-return b{color:#a85225}
+.issueEvent.event-accept b{color:var(--green)}
+.issueEvent .bodytext,.issueProof .bodytext{margin-top:5px}
+.issueProof{min-width:0;overflow-wrap:anywhere}
+.issueNotice{font-size:13px}
+.issueActions{flex-wrap:wrap;gap:8px}
+.issueActions .btn,.issueEditor .footer .btn{min-height:41px}
+dialog.issueEditor{width:min(600px,96vw)}
+.issueEditor .fields{grid-template-columns:minmax(0,1fr);gap:12px}
+.issueEditor select,.issueEditor input:not([type=checkbox]){width:100%;min-width:0}
+.issueEditor textarea{min-height:76px}
+.issueEditor input[type=file]{font-size:13px;padding:7px}
+.issueEditor .footer{gap:9px}
+@media(max-width:680px){
+  .issueHeading{align-items:center;margin:3px 0 15px;display:grid;grid-template-columns:1fr auto;gap:6px}
+  .issueHeading>div{display:contents}
+  .issueHeading h1{font-size:21px;margin:0}
+  .issueHeading p{grid-row:2;grid-column:1/-1;font-size:13px}
+  .issueHeading .btn{min-height:39px;padding-inline:12px}
+  .issueTabs{padding:0 4px;gap:0}
+  .issueTabs button{flex:1;flex-direction:column-reverse;justify-content:center;min-height:69px;gap:1px;font-size:12px;white-space:nowrap}
+  .issueTabs button b,.issueTabs button[aria-pressed=true] b,.issueTabs button[data-id=returned] b{background:none;font-size:19px;padding:0;line-height:1.35}
+  .issueTabs button[aria-pressed=true] b{color:var(--green)}
+  .issueTabs button[aria-pressed=true]:after{inset-inline:9px}
+  .issueFilters{grid-template-columns:minmax(0,1fr) 113px;padding:13px;gap:8px}
+  .issueFilters select{padding-inline:6px}
+  .issueFilters input,.issueFilters select{height:40px;font-size:14px}
+  .issueFilters input::placeholder{font-size:12px}
+  .issueLegend{display:none}
+  .issueRow{grid-template-columns:minmax(0,1fr) auto;grid-template-areas:"subject state" "owner updated";gap:9px;padding:15px 14px}
+  .issueRow>.ic{display:none}
+  .issueSubject{grid-area:subject}
+  .issueSubject b{font-size:15px}
+  .issueOwner{grid-area:owner;display:flex;align-items:baseline;gap:6px}
+  .issueStatus{grid-area:state;align-self:start;justify-items:end;max-width:100px;text-align:right}
+  .issueStatus small{font-size:11px}
+  .issueUpdated{grid-area:updated;text-align:right;font-size:12px}
+  .issueReminder{gap:7px;padding:12px;margin-bottom:12px}
+  .issueReminder span{font-size:12px;text-align:right}
+  .issueAudience{font-size:11px}
+  .issueActions,.issueEditor .footer{padding:11px 12px calc(11px + env(safe-area-inset-bottom))}
+  .issueActions .btn{padding-inline:10px;flex:1 0 auto}
+  .issueEditor .fields{padding-inline:15px}
+  .issueDetail h1{font-size:19px}
+  .issueDetail .issueEvent .wrap small{margin-left:0}
+  .issueEvent{padding-left:13px}
+  .issueDetail .bodytext{font-size:14px}
+}
+@media(max-height:700px){aside{overflow-y:auto}}
+.issueInbox,.issueBusy,.issuePicked>div,.issueAssign,.issueAdd{display:flex;align-items:center;gap:10px}
+.issueInbox{margin-top:5px}
+.issueInbox .btn{min-height:34px;padding:5px 10px}
+.issueInbox .btn.ghost{background:#edf4ee}
+.issueInbox .btn.chosen{background:var(--green);color:white}
+.issueAssign select{flex:1;width:auto}
+.issuePaste{display:grid;gap:9px;min-width:0}
+.issuePaste label{font-weight:600}
+.issuePaste textarea{height:clamp(140px,24dvh,250px);line-height:1.7;min-width:0;width:100%;padding:12px}
+.issuePaste #issueSample{padding:2px 0;min-height:24px;font-size:12px}
+.issueAdd label{display:flex;position:relative;overflow:hidden;color:var(--green);font-weight:500;cursor:pointer}
+.issueAdd label:focus-within{outline:2px solid var(--green)}
+.issueAdd input[type=file]{position:absolute;inset:0;opacity:0;cursor:pointer}
+.issuePicked{display:grid;gap:6px}
+.issuePicked:empty{display:none}
+.issuePicked>div{background:#f6f8f5;padding:4px 9px;border-radius:8px;font-size:13px}
+.issuePicked span{min-width:0;flex:1;overflow-wrap:anywhere}
+.issuePicked small{margin-left:8px}
+.issueOriginal{font-size:13px;min-width:0}
+.issueDetail .issueOriginal{margin-top:12px}
+.issueOriginal summary{cursor:pointer;color:var(--green);font-weight:500;padding:6px 0}
+.issueOriginal p{white-space:pre-wrap;overflow-wrap:anywhere;max-height:32dvh;overflow-y:auto;background:#f6f8f5;border-radius:9px;padding:12px;color:#4b6056}
+.issueConfirm textarea{min-height:min(36dvh,370px);line-height:1.7;padding:12px}
+.issueRead{font-size:12px;overflow-wrap:anywhere;margin-bottom:-4px}
+.issueRead:not(.urgent){color:var(--green)}
+.issueNotice{font-size:13px;padding:10px 13px;gap:7px}
+.issueNotice span{margin-left:auto}
+.issueNotice .ic{width:16px}
+.issueBusy{flex-wrap:wrap;color:var(--green);font-size:13px}
+.issueBusy .btn{margin-left:auto}
+.issueBusy .ic{animation:issueSpin 1.3s linear infinite}
+.issueDisclosure{line-height:1.7}
+.issueEditor .footer{flex-wrap:wrap}
+.issueEditor .footer .primary{min-width:118px}
+.issueEditor .footer .primary .ic{margin-right:1px}
+@keyframes issueSpin{to{transform:rotate(1turn)}}
+@media(max-width:680px){
+  .issueInbox{grid-column:1/-1;grid-row:2}
+  .issueOwner:before{content:"负责人";color:var(--muted);font-size:12px}
+  .issueEditor .footer .btn{padding-inline:10px;min-height:44px}
+  .issueEditor .issueAssign select{font-size:14px;max-width:78%}
+  .issueEditor .issueNotice{padding-inline:10px}
+  .issueEditor .issuePaste textarea{font-size:15px}
+  .issueEditor textarea{font-size:15px}
+  .issueEditor .issueAdd label{min-height:40px}
+  .issueFilters input{padding-left:30px}
+  .issueFilters label .ic{left:8px;width:16px}
+  .issueFilters select{font-size:13px}
+}
+@media(max-width:400px){
+  .issueFilters{grid-template-columns:minmax(0,1fr) 100px;padding:10px;gap:6px}
+  .issueFilters input::placeholder{font-size:11px}
+}
+.issueHeading>.issueTools{display:flex;align-items:center;gap:8px}
+.issuePolicyHint,.issueAllocation,.issuePool,.issueCaution{padding:14px;border-radius:10px;background:#f4f7f3;font-size:13px}
+.issuePool>div{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:4px 10px;max-height:180px;overflow-y:auto}
+.issuePool .check{min-height:34px;font-size:13px;font-weight:400}
+.issuePool .check:has(:disabled){opacity:.55}
+.issuePool h3{margin:12px 0 4px}
+.issuePoolCount{color:var(--green);font-weight:600;margin-top:10px}
+.issuePolicyHint{display:flex;gap:8px;color:#416453}
+.issueAllocation{display:flex;gap:15px;align-items:start;flex-wrap:wrap}
+.issueAllocation span{display:grid;gap:1px;margin-right:18px}
+.issueAllocation details{margin-left:auto;color:var(--green)}
+.issueAllocation label{margin-top:7px}
+.issueSheet{display:grid;gap:13px;min-width:0}
+.issueSheet h2{font-size:19px;display:block;line-height:1.5}
+.issueSheet p,.issueCaution p{white-space:pre-wrap;font-size:14px;color:#2d433d;overflow-wrap:anywhere}
+.issueSection b{display:block;font-size:12px;margin-bottom:3px;color:#59736a}
+.issueDetail .issueSheet{margin:18px 0}
+.issueSection.needInfo,.issueCaution{background:#fff6e6;border-radius:10px;padding:12px 14px;color:#965923}
+.issueSection.needInfo b{color:#99571d}
+.issueCaution{margin:12px 0}
+.issueEvent.event-supplement .wrap b{color:#325d91}
+.issueEvent.event-supplement:before{background:#477fb6}
+.issuePreviewTop small{color:var(--green)}
+.issuePreviewTop .btn{min-height:29px;padding:4px}
+.issueAdd small{text-align:right}
+.issueAdd label{flex-shrink:0}
+@media(max-width:680px){
+ .issueHeading .issueTools .btn{padding-inline:9px}
+ .issueTools .outline{border:none;background:none}
+ .issueTools .outline .ic{display:none}
+ .issuePool>div{grid-template-columns:1fr}
+ .issueAllocation details{margin-left:0}
+ .issueHeading:has(.issueTools .outline) h1{font-size:19px}
+ .issueHeading>.issueTools{gap:2px}
+ .issueEditor .issueAdd small{font-size:11px}
+ .issueEditor .issueAdd label{padding-inline:9px}
+ .issueActions:has(.btn:nth-child(4)){display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}
+ .issueEditor .issueNotice{flex-wrap:wrap}
+}
+.issueMedia{min-width:0;margin-top:6px}
+.issueMedia summary{font-size:13px;color:var(--green);cursor:pointer;padding-block:5px}
+.issueMedia img,.issueMedia video{display:block;max-width:100%;max-height:50dvh;border-radius:8px}
+.issueMedia video{background:#132721;width:100%}
+.issueMedia div{font-size:13px}

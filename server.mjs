@@ -13,6 +13,9 @@ import {directInUse,directPhase} from './wecom/direct.mjs';
 import {clearLink} from './wecom/link.mjs';
 import {act,state,InputError,requireThat} from './work.mjs';
 import {taskAccess} from './visibility.mjs';
+import {provisionIssueReviewer,changeIssuePolicy} from './issue-policy.mjs';
+import {setupIssues,issueDesk,issueDetail,issueAction,findIssues} from './issues.mjs';
+import {previewIssue} from './issue-draft.mjs';
 import {workflowState,workflowAction,dispatchDue} from './workflows.mjs';
 import {setupMinutes,prepareImport,readMinutes,meetingState,maxMeetingText,transcriptInput,previewTranscript,confirmTranscript} from './minutes.mjs';
 import {seed} from './demo.mjs';
@@ -83,6 +86,12 @@ if(wx?.identity?.armed){
   catch{throw Error('Guarded initial directory sync failed')}
 }
 if(stage&&!wx?.identity)throw Error('WeCom mode unavailable');
+setupIssues(s);
+if(demo){
+  const sample=s.get("SELECT id FROM people WHERE login='chen' AND active=1 AND manager=1");
+  if(sample)provisionIssueReviewer(s,sample.id,false);
+}
+const issueAI=draftEnabled&&!!modelConfig()?.key;
 const adminId=wx?.links?Number(process.env.STATION_ADMIN_PERSON_ID):0;
 if(wx?.links&&(!Number.isSafeInteger(adminId)||adminId<1||!s.get(`SELECT 1 FROM people
   WHERE id=? AND active=1 AND manager=1 AND login GLOB '1[3-9]*' AND length(login)=11
@@ -93,6 +102,7 @@ if(production&&direct)startDelivery(s,wx);
 setInterval(staff.purge,60000).unref();
 const hasWecomSessions=!!s.get("SELECT 1 FROM sqlite_master WHERE type='table' AND name='wx_session'");
 const types={'/workbench.html':'text/html','/workbench.css':'text/css','/workbench.js':'text/javascript',
+  '/issues.js':'text/javascript','/issues.css':'text/css',
   '/directory.js':'text/javascript','/staff.js':'text/javascript','/staff.css':'text/css','/':'text/html','/station.js':'text/javascript','/minutes.js':'text/javascript','/forms.js':'text/javascript',
   '/entries.js':'text/javascript','/deadlines.js':'text/javascript','/task-table.js':'text/javascript','/task-table.css':'text/css',
   '/gantt.js':'text/javascript','/gantt.css':'text/css',
@@ -161,7 +171,7 @@ const server=createServer(async(req,res)=>{
     res.setHeader('Cache-Control','no-store');
     res.setHeader('X-Content-Type-Options','nosniff');
     res.setHeader('Referrer-Policy','no-referrer');
-    res.setHeader('Content-Security-Policy',"default-src 'self'; img-src 'self' blob:; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'");
+    res.setHeader('Content-Security-Policy',"default-src 'self'; img-src 'self' blob:; media-src 'self' blob:; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'");
     const url=new URL(req.url,origin),path=url.pathname;
     const post=req.method==='POST';
     // Only these exact endpoints authenticate WeCom signatures in place of CSRF.
@@ -351,8 +361,42 @@ const server=createServer(async(req,res)=>{
       revision++;
       return send(result);
     }
+    if(post&&path==='/api/issues/policy'){
+      requireThat(me.manager,'仅管理员可修改问题单设置');
+      const [p]=await decode(req);
+      const actor=current();
+      requireThat(actor?.id===me.id&&actor.manager&&p?.asUser===me.id,'账号或权限已变更',409);
+      const result=s.tx(()=>changeIssuePolicy(s,actor,p));
+      revision++;
+      return send(result);
+    }
+    if(post&&path==='/api/issues/search'){
+      const p=await readForm();
+      requireThat(current()?.id===me.id&&p.asUser===me.id,'请重新登录',409);
+      return send({ids:findIssues(s,p.query)});
+    }
+    if(post&&path==='/api/issues/preview'){
+      requireThat(issueAI,'当前未连接 AI，可以先按原文建单。',503);
+      requireThat(uploading<8,'请稍后重试',429);busy=true;uploading++;
+      limit('draft:'+me.id,40);
+      limit('draft-total',900,3600000);
+      const [p,files]=await decode(req,512000);
+      const verify=()=>requireThat(current()?.id===me.id&&p?.asUser===me.id,'账号已变化，请重新打开问题单。',409);
+      verify();
+      const cancel=new AbortController();
+      res.on('close',()=>cancel.abort());
+      const result=await drafting.run(me.id,cancel.signal,()=>previewIssue(p,files,me.id,cancel.signal));
+      if(cancel.signal.aborted)return;
+      verify();
+      return send(result);
+    }
+    if(!post&&path==='/api/issues'){
+      const id=Number(url.searchParams.get('id'));
+      return send({me:me.id,issue:issueDetail(s,id)});
+    }
     if(!post&&path==='/api/state'){
-      const ver=[revision,me.id,me.manager,url.searchParams.get('history')==='all'?'all':'recent'].join('-')+'-'+new Date(Date.now()+28800000).toISOString().slice(0,16);
+      const includeIssues=url.searchParams.get('issues')==='1';
+      const ver=[revision,me.id,me.manager,url.searchParams.get('history')==='all'?'all':'recent',+includeIssues].join('-')+'-'+new Date(Date.now()+28800000).toISOString().slice(0,16);
       if(url.searchParams.get('v')===ver)return send({same:true});
       const info={...(stage?{}:accountData(s,me,demo)),...wx?.identity?.view(me,sid)};
       if(adminId&&me.manager&&!stage){
@@ -361,6 +405,7 @@ const server=createServer(async(req,res)=>{
         info.accounts=info.accounts.map(({id,login})=>({id,login,primary:id===adminId,...wx.links.status(id)}));
       }
       return send({...state(s,me,demo,url.searchParams.get('history')==='all'),ver,draftEnabled,...info,
+        issueDesk:{...issueDesk(s,me,includeIssues),ai:issueAI},
         ...(me.manager&&url.searchParams.get('workflows')==='1'?{workflows:workflowState(s,me)}:{}),
         ...(adminId?{wecomTeam:true,localAdmin:!!me.localAdmin}:{}),
         ...(wx?.only?{wecomOnly:true}:{}),
@@ -417,8 +462,10 @@ const server=createServer(async(req,res)=>{
       res.writeHead(200,{'Content-Type':'application/octet-stream','Content-Disposition':"attachment; filename*=UTF-8''"+encodeURIComponent(row.name)});
       return res.end(row.content);
     }
-    if(!post&&/^\/files\/\d+$/.test(path)){
-      const row=s.get(`SELECT a.* FROM attachments a JOIN events e ON a.event=e.id JOIN ${taskAccess(s,me).table} t ON t.id=e.task WHERE a.id=?
+    if(!post&&/^\/(?:issue-files|files)\/\d+$/.test(path)){
+      const row=path.startsWith('/issue-files/')?
+        s.get('SELECT * FROM issue_files WHERE id=?',Number(path.split('/').at(-1))):
+        s.get(`SELECT a.* FROM attachments a JOIN events e ON a.event=e.id JOIN ${taskAccess(s,me).table} t ON t.id=e.task WHERE a.id=?
         AND (? OR NOT a.restricted OR ? IN(t.owner,t.reviewer,t.creator,e.actor) OR EXISTS(SELECT 1 FROM helpers h WHERE h.task=t.id AND h.person=?))`,Number(path.slice(7)),me.manager,me.id,me.id);
       requireThat(row,'附件不存在或没有权限',404);
       const filename=join(dir,'files',row.key);statSync(filename);
@@ -492,10 +539,12 @@ const server=createServer(async(req,res)=>{
       const result=s.tx(()=>administer(s,person,p,adminId));
       revision++;return send(result);
     }
-    if(post&&path==='/api/action'){
+    if(post&&(path==='/api/action'||path==='/api/issues')){
       requireThat(uploading<8,'请稍后重试',429);busy=true;uploading++;
       const [p,attachments]=await decode(req);
       requireThat(p&&typeof p==='object'&&typeof p.action==='string','请填写操作内容',400);
+      const issue=path==='/api/issues';
+      if(issue)requireThat(p.action.startsWith('issue-')&&!p.dialogue&&p.asUser===me.id,'请重新打开问题单',409);
       if(p.action==='publishDrafts'||p.dialogue)requireThat(draftEnabled,'当前环境未开启草稿发布',404);
       if(p.action==='publishDrafts')requireThat(p.dialogue?.id,'请先整理并核对任务');
       if(p.dialogue)requireThat(!['meetingNote','meetingPublish','meetingRevise','meetingNew','meetingDelete'].includes(p.action));
@@ -519,7 +568,7 @@ const server=createServer(async(req,res)=>{
       const person=current();requireThat(person,'请重新登录',401);
       if(p.dialogue&&created.length)requireThat(!s.get(`SELECT 1 FROM conversations c JOIN conversation_turns m ON m.thread=c.id AND m.revision=c.revision
           WHERE c.id=? AND c.author=? AND (c.confirmed IS NOT NULL OR json_extract(m.proposal,'$.receipt') IS NOT NULL)`,String(p.dialogue.id),person.id),'本次提交已完成，请勿重复上传',409);
-      const result=s.tx(()=>applyProposal(s,person,p,created,demo));
+      const result=s.tx(()=>issue?issueAction(s,person,p,created):applyProposal(s,person,p,created,demo));
       created.length=0;revision++;return send(result);
     }
     return send({error:'没有这个页面'},404);

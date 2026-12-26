@@ -475,6 +475,8 @@ test('直达入口只保留登录前选定的站内视图，回调参数不能�
   for(const [search,expected] of [
     ['entry=task-912','/?entry=task-912'],['entry=new&redirect=https://invalid.test','/?entry=new'],
     ['entry=work-7','/?entry=work-7'],['entry=finish-15','/?entry=finish-15'],
+    ['entry=issues','/?entry=issues'],['entry=issue-new','/?entry=issue-new'],
+    ['entry=issue-18','/?entry=issue-18'],['entry=issue-0','/'],['entry=issue-12&entry=issues','/'],
     ['entry=work-0','/'],['entry=finish-02','/'],['entry=finish-9999999999999999','/'],
     ['entry=review','/?entry=review'],['entry=task-0','/'],['entry=task-9999999999999999','/'],
     ['entry=new&entry=sent','/'],['entry=//invalid.test','/'],['entry=__proto__','/'],['entry=delete','/']
@@ -1309,4 +1311,34 @@ if(process.env.STATION_TEST_PLAYWRIGHT)test('企微通讯录桌面与手机展�
       await ctx.close();
     }
   }finally{await browser.close()}
+});
+
+test('企微直登的售后问题单独立于任务，可按部门派单，处理中的补充必须先核对再关单',async t=>{
+  const {s,opts,nina,xu,lin}=await taskRoster(t);
+  const {login,http}=await serve(t,s,opts);
+  const admin=await login('owner'),sales=await login('new',true),peer=await login('same'),handler=await login('former');
+  const countBefore=count(s,'tasks');
+  const policy={asUser:1,version:0,mode:'random',people:[1,lin],departments:['wx:9'],reviewer:1};
+  const update=(p,user)=>http('/api/issues/policy',p,user);
+  const desk=async user=>(await http('/api/state?issues=1',null,user)).data.issueDesk;
+  const submit=(p,user)=>http('/api/issues',p,user);
+  assert.equal((await update({...policy,asUser:xu},peer)).code,403);
+  assert.equal((await update(policy,admin)).code,200);
+  assert.equal((await desk(sales)).policy.count,1);
+  const created=await submit({action:'issue-create',asUser:nina,policyVersion:1,body:'包装欠件'},sales);
+  assert.equal(created.code,200);
+  const issue=created.data.issue;
+  assert.equal((await desk(admin)).unseen,1);
+  assert.equal((await desk(handler)).handling,1);
+  assert.equal((await desk(peer)).rows[0].owner,lin);
+  assert.equal((await submit({issue,action:'issue-submit',asUser:lin,body:'已补寄',version:1},handler)).code,200);
+  const source=(await desk(admin)).rows[0].submission;
+  const accept={issue,action:'issue-accept',source,asUser:1,version:2};
+  assert.equal((await submit({issue,action:'issue-supplement',asUser:nina,version:2,body:'客户确认收货'},sales)).code,200);
+  assert.equal((await submit(accept,admin)).code,409);
+  assert.equal((await submit({...accept,version:3},admin)).code,200);
+  const detail=await http('/api/issues?id='+issue,null,peer);
+  assert.equal(detail.data.issue.status,'closed');
+  assert.equal(detail.data.issue.events[1].body,'客户确认收货');
+  assert.equal(count(s,'tasks'),countBefore);
 });

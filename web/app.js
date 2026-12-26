@@ -73,11 +73,13 @@ async function refresh(quiet=false,followLink=false){
   const route=!S||followLink;
   const entry=route?currentEntry():'';
   const quickEntry=/^(work|finish)-(\d+)$/.exec(entry);
-  const hash=entry?(entryViews[entry]||quickEntry?'tasks':'home'):location.hash.slice(1);
+  const issueEntry=entry==='issues'||entry.startsWith('issue-');
+  const hash=entry?(issueEntry?'issues':entryViews[entry]||quickEntry?'tasks':'home'):location.hash.slice(1);
   const target=route?hash:page;
   const flows=target==='workflows';
   const all=historyAll||['tasks','goals','outputs','knowledge'].includes(target)||flows||entry.startsWith('task-');
-  const r=await request('state?history='+(all?'all':'recent')+(flows?'&workflows=1':'')+'&v='+(quiet&&S?encodeURIComponent(S.ver):''));
+  const r=await request('state?history='+(all?'all':'recent')+(flows?'&workflows=1':'')+
+    (target==='issues'?'&issues=1':'')+'&v='+(quiet&&S?encodeURIComponent(S.ver):''));
   if(!r||r.same||seq!==n||quiet&&(dialog.open||saving||workflowPage.busy()))return;
   const manager=!!r.people.find(p=>p.id===r.me)?.manager;
   if(route){
@@ -91,7 +93,8 @@ async function refresh(quiet=false,followLink=false){
         resetTaskFilters(range);tab=status;
       }
     }
-    page=['tasks','goals','team','outputs'].includes(hash)?hash:'home';
+    page=['tasks','goals','team','outputs','issues'].includes(hash)?hash:'home';
+    if(page==='issues')issuePage.reset();
     if(hash==='employees')page='team';
     if(hash==='knowledge'&&r.draftEnabled){page='outputs';tab='knowledge'}
     if(hash==='minutes'&&r.meetings)page='minutes';
@@ -104,12 +107,13 @@ async function refresh(quiet=false,followLink=false){
     close();page='home';mode='all';resetTaskFilters();historyAll=false;resetMinutes();resetBoard();
   }
   // Leave the keyboard and IME alone while a member is writing on the dashboard.
-  if(quiet&&document.activeElement?.matches('#wxLookup,#goalSearch,#findEntry'))return;
+  if(quiet&&document.activeElement?.matches('#wxLookup,#goalSearch,#findEntry,.issueFilters input,.issueFilters select'))return;
   if(quiet&&homeSession&&document.activeElement?.matches('#homeTalk textarea:focus'))return;
   const previousId=S?.events[0]?.id||0;
   const recent=quiet&&S?.me===r.me?r.events.filter(e=>e.id>previousId&&e.actor!==r.me&&e.target===r.me&&
     (['accept','recognize','thanks','adopt'].includes(e.kind)||['output','reviewHandoff'].includes(e.kind)&&r.tasks.some(t=>t.id===e.task&&t.status==='review'&&t.reviewer===r.me))):[];
   S=r;stateReceivedAt=Date.now();me=personOf(r.me);workNotes.sync();if(S.accepting!==undefined)canApply=S.accepting;render();
+  if(issueEntry&&page==='issues'&&entry!=='issues')await issuePage.click(entry==='issue-new'?'new':'open',entry.slice(6));
   if(entry==='new')compose();
   if(entry==='talk'){
     if(S.draftEnabled)talkHub();
@@ -150,7 +154,7 @@ function render(){
   const log=$('#homeTalk .turns');
   if(log&&homeSession)homeSession.scrollTop=log.scrollTop;
   const restoreTable=rememberTaskTable(),ganttTop=$('.ganttScroll')?.scrollTop;
-  stationShell({home,minutes:minutesPage,tasks:taskList,team,goals,outputs,workflows:workflowPage.view,
+  stationShell({home,minutes:minutesPage,tasks:taskList,team,goals,outputs,workflows:workflowPage.view,issues:issuePage.view,
     gantt:typeof ganttPage!=='undefined'&&ganttPage.view});
   const hash=page==='outputs'&&tab==='knowledge'?'knowledge':page;
   if(location.hash.slice(1)!==hash&&(location.hash||page!=='home'))history.replaceState(null,'','#'+hash);
@@ -280,6 +284,7 @@ function profile(id){
     (S.canCheckWecom?btn('核对企微身份','wecomCheck','','outline'):'')+btn('退出登录','logout','','ghost','LogOut'):S.accounts&&canManage(p)?btn('编辑账号','editAccount',id,'outline')+(S.wecomTeam?'':btn('重置密码','reset',id,'ghost')):'')}</div>`)
 }
 async function act(a,id){
+  if(a.startsWith('issue-'))return issuePage.click(a.slice(6),id);
   if(a.startsWith('wf-'))return workflowPage.click(a.slice(3),id);
   if(a.startsWith('meeting'))return meetingClick(a,id);
   if(adminActions.includes(a)){
@@ -344,6 +349,7 @@ async function act(a,id){
       if(S?.wecomOnly)pauseAutoLogin();
       return refresh();
     case 'nav':
+      if(id==='issues')return issuePage.go();
       close();
       if(id==='team')accountTab=S.applications?.length?'requests':'users';
       page=id;resetTaskFilters();window.scrollTo(0,0);break;
@@ -426,11 +432,12 @@ async function act(a,id){
     case 'focus':await request('action',{action:a,task:+id,on:!S.focus.includes(+id)});return refresh();
     case 'password':return form(a,'修改密码',input('原密码','current','','password')+passwordFields());
     case 'editBio':if(S.direct)return;return form('profile','编辑个人说明书',input('欢迎同事称呼我为','nickname',me.nickname,'text',false,'例如 小林、Alice，留空则显示姓名')+area('个人介绍','intro',me.intro,false)+input('擅长的事 · 用顿号分隔','skills',me.skills,'text',false)+area('偏好的协作方式','habits',me.habits,false)+input('兴趣爱好','interests',me.interests,'text',false));
-    case 'inbox':pop('工作消息',alerts().map(item).join('')||empty('暂时没有消息'));await request('action',{action:'read'});return refresh();
+    case 'inbox':pop('工作消息',issuePage.reminder()+alerts().map(item).join('')||empty('暂时没有消息'));await request('action',{action:'read'});return refresh();
     case 'accept':case 'return':return eventForm(a,+id);
     default:return;
   }
   render();
+  if(a==='nav'&&id==='home')await refresh(true);
   if(['tasks','goals','outputs'].includes(page)&&S.more)await refresh();
 }
 document.addEventListener('click',e=>{
@@ -462,8 +469,16 @@ document.addEventListener('submit',async e=>{
   e.preventDefault();if(saving)return;
   const f=e.target,a=f.dataset.action,err=f.querySelector('.error');
   if(a==='meetingText'||a==='meetingTextSave')return submitMeetingText(f,a,err);
+  if(a==='issue-create'&&f.organize&&!e.submitter?.hasAttribute('data-raw'))return issuePage.organize(f);
   const fd=new FormData(f);
   const p={...Object.fromEntries(fd),...(f.meta||{}),action:a};
+  if(a==='issue-policy')return issuePage.savePolicy(f,fd);
+  if(a==='issue-handoff')p.owner=Number(p.owner);
+  if(a==='issue-create'){
+    if(f.inputStage)p.body=p.original;
+    if(p.override)p.override=Number(p.override);
+    else delete p.override;
+  }
   if(f.simple&&a==='create'){
     p.brief=p.brief.trim()||p.title.trim();
     p.requirements=p.requirements.trim()||p.title.trim();
@@ -499,12 +514,14 @@ document.addEventListener('submit',async e=>{
     const body=new FormData();delete p.files;
     body.set('data',JSON.stringify(p));
     for(const file of f.attachments||fd.getAll('files'))if(file.size)body.append('files',file);
-    const r=await request('action',body);if(!r)return;
+    const isIssue=a.startsWith('issue-');
+    const r=await request(isIssue?'issues':'action',body);if(!r)return;
     if(a==='meetingPublish'||a==='meetingNew'||a==='meetingRevise')resetMinutes();
     const reopen=cur,origin=taskOrigin;
     f.afterSave?.();
     close();
     try{await refresh()}catch{return notify('已保存，列表刷新失败，请刷新后查看。')}
+    if(isIssue)return await issuePage.saved(r.issue,a.slice(6),p.asUser);
     const completed=a==='output'&&task(p.task)?.status==='done';
     if(f.returnHome){
       returnToRow(origin);
@@ -518,6 +535,10 @@ document.addEventListener('submit',async e=>{
     if(a==='plan'&&reopen)detail(reopen);
     if(completed)celebrate();else notify(r.created?'已发布 '+r.created+' 项任务':success[a]||'已保存');
   }catch(ex){
+    if(a.startsWith('issue-')&&ex.status===409){
+      try{await refresh()}catch{}
+      if(a==='issue-create'&&issuePage.syncPolicy(f))ex.message='管理员刚更新了分配设置，已保留你的内容和附件。请核对新设置后再次确认。';
+    }
     if(a==='delete'&&ex.status===403){
       close();
       try{await refresh()}catch{}

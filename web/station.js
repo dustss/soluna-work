@@ -7,7 +7,7 @@ function celebrate(){
   el.prepend(Object.assign(document.createElement('span'),{textContent:'✦　'}));
   setTimeout(()=>el.classList.remove('celebrate'),3100);
 }
-function resetBoard(){boardTab='today';arranging=false;resetHomeTalk()}
+function resetBoard(){boardTab='today';arranging=false;resetHomeTalk();issuePage.reset()}
 function demoGate(){
   const role=(id,name,label,hint)=>`<button type="button" class="demoRole" data-a="demo" data-id="${id}">
     <span class="demoIcon">${ic(id==='lin'?'Compass':'BriefcaseBusiness')}</span>
@@ -19,9 +19,10 @@ function demoGate(){
     <p class="fine">本机样例数据独立保存，请勿录入真实客户资料。</p>`;
 }
 function stationShell(views){
-  const unread=alerts().filter(e=>e.id>S.last).length;
+  const pending=issuePage.pending();
+  const unread=alerts().filter(e=>e.id>S.last).length+pending;
   const links=[
-    ['home','House','我的驿站'],['tasks','ListChecks','全部任务'],['goals','Target','经营目标'],
+    ['home','House','我的驿站'],['tasks','ListChecks','全部任务'],['issues','Headphones','售后问题单',pending],['goals','Target','经营目标'],
     ['outputs','FolderOpen',S.draftEnabled?'成果与知识':'成果库'],['team','Users','团队成员',S.applications?.length],
     ...(me.manager?[['minutes','NotebookPen','会议事项']]:[])
   ];
@@ -147,6 +148,7 @@ function home(){
       ${due?`<p class="dueSummary">${ic('Clock3')}${due} 项今天到期或已逾期</p>`:''}</div>
     <div class="tripStats">${stats.map(([k,i,l,n])=>`<button data-a="stat" data-id="${k}"><span>${ic(i)}${l}</span><b>${n}</b></button>`).join('')}</div></section>
     ${registrationNotice()}
+    ${issuePage.reminder()}
     ${onboarding?`<div class="guide"><b>开始团队协作</b>${btn('添加成员','member','','outline','UserRoundPlus')}${btn('设定目标','goal','','outline','Target')}</div>`:''}
     <div class="cols homeBoard"><div class="stack">
     ${personalPanel(groups)}

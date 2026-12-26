@@ -11,7 +11,9 @@ const name=join(backups,new Date().toISOString().replace(/:/g,'-')+'.sqlite');
 await backup(source,name);source.close();
 const db=new DatabaseSync(name,{readOnly:true});
 if(db.prepare('PRAGMA integrity_check').get().integrity_check!=='ok')throw Error('Snapshot error');
-const missing=db.prepare('SELECT key FROM attachments').all().filter(f=>!existsSync(join(dir,'files',f.key))).length;
+const hasIssues=db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='issue_files'").get();
+const missing=db.prepare('SELECT key FROM attachments'+(hasIssues?' UNION ALL SELECT key FROM issue_files':''))
+  .all().filter(f=>!existsSync(join(dir,'files',f.key))).length;
 db.close();
 if(missing)throw Error('Missing files');
 console.log('Backup verified',createHash('sha256').update(readFileSync(name)).digest('hex').slice(0,10));
