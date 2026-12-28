@@ -949,6 +949,20 @@ test('企微直登普通成员可以跨端指派另一名在职同事，不能�
   }
   assert.equal(s.get('SELECT COUNT(*) n FROM tasks WHERE title=?',task.title).n,1);
 });
+test('HRM 菜单仅对匹配站内编号和当前资料的企微成员跳转，不返回本机配置',async t=>{
+  const {s,opts,nina}=await taskRoster(t);
+  const entry=s.get('SELECT id,name,team FROM people WHERE id=?',nina);
+  writeFileSync(join(s.dir,'hrm-menu.json'),JSON.stringify(entry));
+  const {login,http}=await serve(t,s,opts);
+  const staff=await login('new',true),peer=await login('same');
+  const read=async cookie=>(await http('/api/state',null,cookie)).data;
+  assert.equal((await read(staff)).hrmEntry,true);
+  assert.equal((await read(peer)).hrmEntry,undefined);
+  s.run("UPDATE people SET team='调岗' WHERE id=?",nina);
+  assert.equal((await read(staff)).hrmEntry,undefined);
+  s.run("UPDATE people SET team=?,name='已更名' WHERE id=?",entry.team,nina);
+  assert.equal((await read(staff)).hrmEntry,undefined);
+});
 test('企微直登按当前员工身份校验个人删除，保留管理员恢复权限',async t=>{
   const {s,opts,nina,mine}=await taskRoster(t);
   const {login,http}=await serve(t,s,opts);

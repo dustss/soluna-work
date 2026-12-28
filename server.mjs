@@ -81,6 +81,13 @@ const appMode=production&&appFlags.length===1&&['--wecom-app-callback=shared','-
   ?appFlags[0].split('=')[1]:'off';
 const wx=production?configuredSuite(s,{appMode,stage}):null;
 const direct=!!wx?.identity?.direct;
+// This optional site-local menu preference only selects a landing page.
+// The HRM service handles its own access checks.
+let hrmMenu;
+if(direct){
+  try{hrmMenu=JSON.parse(readFileSync(join(dir,'hrm-menu.json'),'utf8'))}
+  catch(e){if(e.code!=='ENOENT')console.warn('HRM menu preference unavailable')}
+}
 if(wx?.identity?.armed){
   try{await wx.identity.synchronize(undefined,true)}
   catch{throw Error('Guarded initial directory sync failed')}
@@ -399,6 +406,7 @@ const server=createServer(async(req,res)=>{
       const ver=[revision,me.id,me.manager,url.searchParams.get('history')==='all'?'all':'recent',+includeIssues].join('-')+'-'+new Date(Date.now()+28800000).toISOString().slice(0,16);
       if(url.searchParams.get('v')===ver)return send({same:true});
       const info={...(stage?{}:accountData(s,me,demo)),...wx?.identity?.view(me,sid)};
+      if(direct&&me.active&&hrmMenu?.id===me.id&&hrmMenu.team===me.team&&hrmMenu.name===me.name)info.hrmEntry=true;
       if(adminId&&me.manager&&!stage){
         info.accepting=false;
         info.applications=[];

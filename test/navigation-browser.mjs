@@ -53,8 +53,14 @@ test('经营目标、任务附件的筛选与下载、成果转知识与版本�
   };
   const count=async()=>page.evaluate(async()=> (await (await fetch('/api/state')).json()).tasks.length);
   const original=await count();
-  assert.deepEqual(await loc('aside nav [data-a=nav] span').allTextContents(),['我的驿站','全部任务','售后问题单','经营目标','成果与知识','团队成员','会议事项']);
+  assert.deepEqual(await loc('aside nav [data-a=nav] span').allTextContents(),['我的驿站','全部任务','售后问题单','经营目标','成果与知识','团队成员','HRM','会议事项']);
   assert.equal(await loc('aside [data-a=create],aside [data-a=knowledge],[data-id=manage]').count(),0);
+  await nav('hrm');
+  await loc('.body h1').filter({hasText:'HRM'}).waitFor();
+  await page.reload();
+  await loc('.body [data-a=nav][data-id=team]').click();
+  await loc('aside [data-id=team][aria-current=page]').waitFor();
+  await nav('goals');
   await check(page,'goals-desktop');
   await click('[data-a=goal]');
   await loc('dialog [name=name]').fill('减少寄样漏件');

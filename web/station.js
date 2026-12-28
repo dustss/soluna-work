@@ -311,6 +311,10 @@ function detail(id){
 }
 
 function hrmPage(){
+  if(S.direct&&S.hrmEntry&&me.active){
+    location.replace('/hrm/');
+    return '<a href="/hrm/">进入简人力工作台</a>';
+  }
   const admin=me.manager&&S.accounts;
   return title('HRM','人力资源 · '+(admin?'个人资料与成员管理':'个人资料与团队通讯录'))+
     '<div class="people"><section class="card bio">'+avatar(me.id)+'<h2>'+esc(me.name)+'</h2><p>'+esc(me.team||'未设置部门')+'</p>'+
