@@ -277,6 +277,8 @@ test('首页直接对话与新建任务，支持手动补充、更新进展、�
     assert(await review.locator('[name=due]').evaluate(el=>el===document.activeElement));
     await review.locator('[name=title]').fill('核对寄样箱数');
     await review.locator('[name=owner]').selectOption('3');
+    await review.locator('[name=audienceMode]').selectOption('custom');
+    await review.locator('[name=viewPeople][value="5"]').check();
     await review.getByText('更多设置',{exact:false}).first().click();
     await review.locator('[name=context]').fill('只在手工表单填写的背景');
     await review.locator('[name=scope]').fill('仅核对样品');
@@ -296,6 +298,7 @@ test('首页直接对话与新建任务，支持手动补充、更新进展、�
     assert(!/只在手工|boxes.txt|核对寄样箱数/.test(JSON.stringify(messages[thread])));
     assert.equal(await review.locator('[name=title]').inputValue(),'核对寄样箱数');
     assert.equal(await review.locator('[name=owner]').inputValue(),'3');
+    assert(await review.locator('[name=viewPeople][value="5"]').isChecked());
     assert(await review.locator('[name=due]').inputValue());
     assert(await review.locator('[name=restricted]').isChecked());
     assert.equal(await review.locator('[name=files]').evaluate(el=>el.files.length),1);
@@ -306,6 +309,7 @@ test('首页直接对话与新建任务，支持手动补充、更新进展、�
     const after=await state(),posted=after.tasks.find(t=>t.title==='核对寄样箱数');
     assert.equal(after.tasks.length,before+1);
     assert.equal(posted.owner,3);
+    assert.deepEqual(posted.visibility,{mode:'custom',people:[5],departments:[]});
     assert.equal(posted.reviewer,2);
     assert.equal(posted.context,'只在手工表单填写的背景');
     assert.equal(posted.scope,'仅核对样品');

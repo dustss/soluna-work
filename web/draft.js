@@ -200,7 +200,8 @@ function newTask(parent=null,goal=null,saved=null,prefill=''){
     data.parents=parent?[parent]:[];
     data.fileRequired=card.querySelector('[name=fileRequired]').checked;
     data.restricted=card.querySelector('[name=restricted]').checked;
-    if(me.manager){data.visibility=readAudience(card);delete data.audienceMode}
+    data.visibility=readAudience(card);
+    delete data.audienceMode;
     return data;
   }
   function review(){

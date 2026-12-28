@@ -4,7 +4,7 @@ import {meetingAction} from './minutes.mjs';
 import {publish,changeLink,adopt,orderWork,planWork,manageTask,canDeleteTask} from './tasks.mjs';
 import {publishDrafts} from './drafts.mjs';
 import {advanceWorkflow} from './workflows.mjs';
-import {taskAccess,taskDepartments,setAudience} from './visibility.mjs';
+import {taskAccess,taskDepartments,canSetAudience,setAudience} from './visibility.mjs';
 export {InputError,requireThat};
 export const memberFields='id,name,nickname,team,manager,intro,skills,interests,habits,active';
 export function state(s,me,demo,history=false){
@@ -22,7 +22,8 @@ export function state(s,me,demo,history=false){
   const byId=new Map(tasks.map(t=>{
     delete t.task;delete t.parent;delete t.goal;
     t.canDelete=canDeleteTask(me,t);
-    if(restricted.has(t.id))t.visibility=me.manager?restricted.get(t.id):{mode:'restricted'};
+    t.canSetVisibility=canSetAudience(me,t);
+    if(restricted.has(t.id))t.visibility=t.canSetVisibility?restricted.get(t.id):{mode:'restricted'};
     return [t.id,Object.assign(t,{helpers:[],parents:[],goals:[]})];
   }));
   const trash=me.manager?s.all(`SELECT t.id,t.title,t.owner,t.creator,t.reviewer,t.status,t.version,d.actor,d.deletedAt,d.previousStatus
@@ -78,6 +79,7 @@ export function state(s,me,demo,history=false){
   }
   return {me:id,demo,now:stamp(),tasks,more:tasks.length<s.get('SELECT count(*) n FROM '+table).n,
     taskDepartments:groups.filter(d=>me.manager||d.mine),
+    audienceDepartments:groups.map(({key,name})=>({key,name})),
     ...(me.manager?{trash}:{}),
     goals:s.all(`SELECT g.*,count(t.id) total,count(t.finished) done${me.manager?',count(tg.task) linked':''}
       FROM goals g LEFT JOIN task_goals tg ON tg.goal=g.id LEFT JOIN ${table} t ON t.id=tg.task
@@ -138,10 +140,10 @@ export function act(s,me,p,files=[],demo=false,uploads=[]){
   const {get,run,all,event,insert}=s;
   const uid=me.id, admin=!!me.manager, kind=p.action;
   if(kind==='visibility'){
-    requireThat(admin&&!p.dialogue&&!files.length);
+    requireThat(!p.dialogue&&!files.length);
     return setAudience(s,me,Number(p.task),p.visibility,p.version);
   }
-  if(Object.hasOwn(p,'visibility'))requireThat(admin&&['create','meetingPublish'].includes(kind)&&!p.dialogue);
+  if(Object.hasOwn(p,'visibility'))requireThat(kind==='edit'||!p.dialogue&&['create','editBasics','meetingPublish'].includes(kind));
   const who=v=>{
     const w=get("SELECT id,coalesce(nullif(nickname,''),name) name,manager FROM people WHERE id=? AND active=1",Number(v));
     check(w&&(!me.direct||get('SELECT 1 FROM wx_directory WHERE person=? AND status=1',w.id)),'请选择有效成员');return w;

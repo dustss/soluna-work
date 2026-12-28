@@ -197,6 +197,25 @@ test('员工在工作对话派给其他成员，原话匹配到本人时保留�
   const mine=await ask(1,{text:'明天整理清单'},{tasks:[{...row,owner:'',reviewer:''}]});
   assert.equal(mine.items[0].owner,1);
 });
+test('员工可逐项确认草稿范围，并在对话编辑表单调整范围，模型不能代选',async t=>{
+  const {s,person,write,ask,spec,raw}=fixture(t);
+  const row={...spec,owner:'我',reviewer:'',visibility:{mode:'all'}};
+  const r=await ask(1,{text:'我明天核对物料并整理清单。'},{tasks:[row,{...row,title:'整理清单'}]});
+  assert(r.items.every(item=>!Object.hasOwn(item,'visibility')));
+  const publish=visibility=>write(1,{action:'publishDrafts',asUser:1,request:r.dialogue.request,confirmed:true,
+    items:[{...r.items[0],visibility:{mode:'related'}},{...r.items[1],visibility}]},r);
+  assert.throws(()=>publish({mode:'custom'}),/第 2 项/);
+  assert.equal(s.get('SELECT count(*) n FROM tasks').n,1);
+  const {tasks:[first,second]}=publish({mode:'custom',people:[5]});
+  const visible=(id,task)=>state(s,person(id),true).tasks.some(t=>t.id===task);
+  assert(!visible(5,first)&&visible(5,second)&&!visible(6,second));
+  const edit=await ask(1,{kind:'task',target:first,text:'改成紧急'},{action:'edit',body:'调整优先级',
+    changes:{priority:1,visibility:{mode:'all'}}});
+  assert.deepEqual(edit.changes,{priority:1});
+  write(1,{...r.items[0],...edit.changes,action:'edit',task:first,version:1,visibility:{mode:'custom',people:[6]}},edit);
+  assert(visible(6,first)&&!visible(5,first));
+  assert(!Object.hasOwn(raw(1,edit).confirmed.values,'visibility'));
+});
 test('只有明确的单项普通进展自动写，否定、疑问、累计用时、幻觉数字和越权均不自动写',async t=>{
   const {ask,prompt,s,item,raw,task}=fixture(t);
   const plan={action:'progress',body:'今天核对 8 箱。',minutes:30,certain:true};

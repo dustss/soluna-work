@@ -2,7 +2,7 @@ import {stamp,today} from './db.mjs';
 import {priorityRisk,saveAgreement} from './station-schema.mjs';
 import {check,requireThat,str,dateValue,submissionDate,ids,criteriaList} from './checks.mjs';
 import deadlines from './web/deadlines.js';
-import {taskAccess,validateAudience} from './visibility.mjs';
+import {taskAccess,validateAudience,changeAudience} from './visibility.mjs';
 
 const active=t=>t?.status==='doing';
 const goalIds=(s,id)=>s.all('SELECT goal FROM task_goals WHERE task=?',id).map(g=>g.goal);
@@ -46,7 +46,7 @@ export function manageTask(s,me,p){
   const at=stamp();
   if(p.action==='editBasics'){
     const keys=['title','brief','priority'];
-    check(Object.keys(p).every(k=>[...keys,'action','task','version'].includes(k)),'仅可修改任务名称、目标和优先级');
+    check(Object.keys(p).every(k=>[...keys,'action','task','version','visibility'].includes(k)),'仅可修改任务名称、目标、优先级和可见范围');
     const data={title:str(p,'title',120),brief:str(p,'brief'),priority:readPriority(p.priority)};
     const diff=changes(t,data,null,keys);
     if(data.priority!==t.priority){
@@ -54,10 +54,11 @@ export function manageTask(s,me,p){
       check(mode!=='self','请先由发布人调整自验方式，再修改优先级');
       s.run('UPDATE agreements SET risk=? WHERE task=?',priorityRisk(data.priority),t.id);
     }
-    if(diff.length){
+    const visibilityChanged=p.visibility!==undefined&&changeAudience(s,me,t.id,p.visibility,p.version);
+    if(diff.length||visibilityChanged){
       s.run('UPDATE tasks SET title=?,brief=?,priority=?,updated=?,version=version+1 WHERE id=?',
         data.title,data.brief,data.priority,at,t.id);
-      s.event(t.id,me.id,'edit',diff.join('\n'),0,t.owner);
+      if(diff.length)s.event(t.id,me.id,'edit',diff.join('\n'),0,t.owner);
     }
     return {task:t.id};
   }
@@ -168,6 +169,7 @@ export function publish(s,me,p,who,attach,{workflowDue}={}){
   const diff=changes(t,data,person);
   if(t.owner!==owner)diff.push('负责人从 '+person(t.owner)+' 交接给 '+person(owner));
   if(mode==='self')diff.push('发布人重新确认自验授权及验收清单\n'+criteria);
+  const visibilityChanged=p.visibility!==undefined&&changeAudience(s,me,t.id,p.visibility,p.version);
   run('UPDATE tasks SET title=?,brief=?,criteria=?,owner=?,reviewer=?,priority=?,updated=?,version=version+1 WHERE id=?',
     data.title,data.brief,criteria,owner,reviewer,data.priority,stamp(),t.id);
   saveAgreement(run,t.id,data);
@@ -176,7 +178,7 @@ export function publish(s,me,p,who,attach,{workflowDue}={}){
   run('DELETE FROM helpers WHERE task=?',t.id);
   for(const i of helpers)run('INSERT INTO helpers VALUES(?,?)',t.id,i);
   run('DELETE FROM plans WHERE task=? AND person<>? AND person NOT IN (SELECT person FROM helpers WHERE task=?)',t.id,owner,t.id);
-  const log=event(t.id,uid,'edit',diff.join('\n')||'已确认任务约定',0,owner);
+  const log=diff.length||!visibilityChanged?event(t.id,uid,'edit',diff.join('\n')||'已确认任务约定',0,owner):null;
   if(t.owner!==owner){
     event(t.id,uid,'handoff','任务已交接给 '+person(owner),0,t.owner,log);
     s.taskNotice?.(log,t.id,'assign',owner,uid);

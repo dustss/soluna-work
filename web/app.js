@@ -254,7 +254,10 @@ const tick=(key,label)=>`<label class="check"><input type="checkbox" name="${key
 function form(a,title,fields,meta={},submit='确认'){
   const previous=cur;
   show(`<form data-action="${a}"><div class="dialogtop"><h2>${esc(title)}</h2><div class="grow"></div>${ico('关闭','close','X')}</div><div class="fields">${fields}<div class="error"></div></div><div class="footer">${btn('取消',previous?'task':'close',previous,'outline')}<button class="btn primary">${esc(submit)}</button></div></form>`);
-  dialog.querySelector('form').meta={task:previous,...meta};
+  const f=dialog.querySelector('form');
+  f.meta={task:previous,...meta};
+  // Unrelated edits must preserve any grants no longer listed in the roster.
+  if((a==='edit'||a==='editBasics')&&f.elements.audienceMode)f.initialAudience=JSON.stringify(readAudience(f));
 }
 
 function eventForm(a,id){
@@ -476,8 +479,9 @@ document.addEventListener('submit',async e=>{
     p.requirements=p.requirements.trim()||p.title.trim();
   }
   const success={goal:'目标已新增',editGoal:'目标已更新',deleteGoal:'目标已删除',meetingDelete:'会议事项已删除',visibility:'可见范围已保存',plan:'个人安排已保存，交付日期不变',adopt:'已采用，原作者可以看到这次使用',create:'任务已发布',accept:'验收通过，成果已归档',output:'成果已提交，等待验收',progress:'进展已更新',handoffReviewer:'验收人已更新'};
-  if(me?.manager&&fd.has('audienceMode')){
-    p.visibility=readAudience(f);
+  if(fd.has('audienceMode')){
+    const audience=readAudience(f);
+    if(JSON.stringify(audience)!==f.initialAudience)p.visibility=audience;
     delete p.audienceMode;delete p.viewPeople;delete p.viewDepartments;
   }
   if(a==='meetingUpload'||a==='meetingImport')return confirmWorkbook(f,a,err);

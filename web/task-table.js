@@ -187,7 +187,7 @@ function tableEditor(t=null){
     const reviewer=canHandoffReviewer(t)?btn('更换验收人','handoffReviewer',t.id,'outline','Pencil'):'';
     form('editBasics','编辑任务 · #'+t.id,
       `<div class="taskNote">${status(t)}${reviewer}${note?'<p>'+note+'</p>':''}</div>`+
-      input('任务名称','title',t.title)+area('任务目标','brief',t.brief)+priorityField(t.priority),
+      input('任务名称','title',t.title)+area('任务目标','brief',t.brief)+priorityField(t.priority)+audienceFields(t.visibility),
       {version:t.version},'保存变更');
   }else{
     compose(t,null,null,true);

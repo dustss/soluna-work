@@ -27,12 +27,11 @@ function fixture(t){
   return {s,read,write,member,spec,create,set};
 }
 test('默认全员可见，管理员可在创建时或完成后限制单项任务，成员和部门按当前名册计算',t=>{
-  const {s,read,write,create,set,spec}=fixture(t);
+  const {s,read,write,create,set}=fixture(t);
   const id=create();
   const has=(member,task=id)=>read(member).tasks.some(t=>t.id===task);
   assert(has(6));
   assert.throws(()=>write(2,{action:'visibility',task:id,version:1,visibility:{mode:'all'}}),e=>e.status===403);
-  assert.throws(()=>write(2,{...spec,visibility:{mode:'related'}}),e=>e.status===403);
   for(const v of [null,{mode:'wrong'},{mode:'custom'},{mode:'custom',people:[88]},{mode:'custom',departments:['wx:888']}]){
     assert.throws(()=>set(id,v));
   }
@@ -62,6 +61,73 @@ test('默认全员可见，管理员可在创建时或完成后限制单项任�
   set(id,{mode:'all'});
   assert(has(6)&&!has(6,hidden));
   assert.equal(s.get('PRAGMA foreign_key_check'),undefined);
+});
+test('创建人指派给同事后仍能调整范围，参与人和获准查看的员工不能改或读取名单',t=>{
+  const {read,write,spec}=fixture(t);
+  const visibility={mode:'custom',people:[6],departments:[]};
+  const {task}=write(5,{...spec,visibility,restricted:true},[{filename:'核对附件',bytes:5,key:'demo'}]);
+  const row=id=>read(id).tasks.find(r=>r.id===task);
+  const change={action:'visibility',task,version:1,visibility:{mode:'related'}};
+  for(const id of [1,5,7]){
+    assert(row(id).canSetVisibility);
+    assert.deepEqual(row(id).visibility,visibility);
+  }
+  for(const id of [2,3,4,6]){
+    assert.equal(row(id).canSetVisibility,false);
+    assert.deepEqual(row(id).visibility,{mode:'restricted'});
+    assert.throws(()=>write(id,{...change,creator:id,manager:true}),{status:403});
+    assert.throws(()=>write(id,{...spec,...change,action:'edit'}),{status:403});
+  }
+  assert.equal(read(6).files.length,0);
+  assert.throws(()=>write(5,{...spec,...change,action:'edit'}),{status:403});
+  assert.throws(()=>write(5,{...change,action:'progress',body:'核对'}),{status:403});
+  write(5,change);
+  assert(!row(6));
+  assert.equal(row(5).version,2);
+  assert.throws(()=>write(1,{...change,visibility:{mode:'all'}}),{status:409});
+  write(2,{action:'output',task,version:2,body:'交付清单'});
+  assert.equal(row(5).status,'review');
+  write(5,{...change,version:3,visibility:{mode:'all'}});
+  assert.equal(row(6).status,'review');
+  assert.equal(read(6).files.length,0);
+  const source=read(3).events.find(e=>e.kind==='output').id;
+  write(3,{action:'accept',task,source});
+  write(5,{...change,version:row(5).version});
+  assert.equal(row(5).status,'done');
+  assert(!row(6));
+  assert.equal(read(5).events.filter(e=>e.kind==='visibility'&&e.actor===5).length,3);
+});
+test('可见范围与任务编辑一起保存，版本只递增一次，遗漏字段保留原范围，错误整笔回滚',t=>{
+  const {read,write,spec}=fixture(t);
+  const staff=read(2),key=staff.audienceDepartments.find(d=>d.name==='交付部').key;
+  assert(!staff.taskDepartments.some(d=>d.key===key));
+  assert(staff.audienceDepartments.every(d=>!Object.hasOwn(d,'members')));
+  const {task}=write(2,{...spec,visibility:{mode:'related'}}),row=id=>read(id).tasks[0];
+  assert(!row(5));
+  const edit={...spec,action:'edit',task,title:'已核对',version:1};
+  const custom={mode:'custom',people:[],departments:[key]};
+  assert.throws(()=>write(2,{...edit,visibility:{mode:'custom'}}),{status:400});
+  assert.throws(()=>write(2,{...edit,visibility:custom,owner:5}),/受限任务/);
+  assert.equal(row(2).title,spec.title);
+  write(2,{...edit,visibility:custom});
+  assert.deepEqual(row(2).visibility,custom);
+  assert.equal(row(5).title,edit.title);
+  assert.equal(row(5).version,2);
+  assert.throws(()=>write(7,{...edit,visibility:{mode:'all'}}),{status:409});
+  write(2,{...edit,version:2,brief:'补充说明'});
+  assert.deepEqual(row(7).visibility,custom);
+  write(7,{...edit,version:3,visibility:{mode:'related'}});
+  assert(!row(5));
+  const basics={action:'editBasics',task,version:4,title:edit.title,brief:edit.brief,priority:edit.priority};
+  assert.throws(()=>write(2,{...basics,visibility:{mode:'all'}}),{status:403});
+  assert.throws(()=>write(7,{...basics,priority:1,visibility:{mode:'custom',people:[999]}}),{status:400});
+  assert.equal(row(2).risk,'normal');
+  write(7,{...basics,visibility:{mode:'all'}});
+  assert.equal(row(5).version,5);
+  assert.equal(row(2).visibility,undefined);
+  write(7,{...basics,version:5,visibility:{mode:'all'}});
+  assert.equal(row(2).version,5);
+  assert.deepEqual(read(2).events.filter(e=>e.kind==='visibility').map(e=>e.actor),[7,7,2]);
 });
 test('关联任务、送审快照、目标、成果、历史搜索和跨任务日志均按可见范围返回',async t=>{
   const {s,read,write,create,set,member}=fixture(t);

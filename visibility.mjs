@@ -65,12 +65,15 @@ export function taskAccess(s,me,groups){
   return {table,hidden,restricted};
 }
 
+export function canSetAudience(me,t){
+  return !!me.manager||t?.creator===me.id;
+}
+
 export function validateAudience(s,me,rule){
-  requireThat(me.manager,'仅管理员可设置任务可见范围');
   check(rule&&['all','related','custom'].includes(rule.mode),'请选择任务可见范围');
   if(rule.mode!=='custom')return {mode:rule.mode,people:[],departments:[]};
   const {people=[],departments=[]}=rule;
-  const valid=new Set(taskDepartments(s,me).map(d=>d.key));
+  const valid=new Set(taskDepartments(s,{...me,manager:true}).map(d=>d.key));
   check(Array.isArray(departments)&&departments.every(key=>valid.has(key)),'部门已变更，请刷新后重新选择');
   const active=new Set(s.all('SELECT id FROM people WHERE active=1'+
     (me.direct?' AND id IN (SELECT person FROM wx_current_members WHERE status=1)':'')).map(r=>r.id));
@@ -79,16 +82,23 @@ export function validateAudience(s,me,rule){
   return {mode:'custom',people:[...new Set(people)].sort((a,b)=>a-b),departments:[...new Set(departments)].sort()};
 }
 
-export function setAudience(s,me,task,rule,version){
-  const audience=validateAudience(s,me,rule);
-  const current=s.get('SELECT t.version,v.audience FROM live_tasks t LEFT JOIN task_visibility v ON v.task=t.id WHERE t.id=?',task);
+// The caller advances the task version once, including when other fields change.
+export function changeAudience(s,me,task,rule,version){
+  const current=s.get('SELECT t.creator,t.version,v.audience FROM live_tasks t LEFT JOIN task_visibility v ON v.task=t.id WHERE t.id=?',task);
+  requireThat(canSetAudience(me,current),'仅任务创建人和管理员可设置可见范围');
   requireThat(current&&current.version===version,'任务已更新，请刷新后重新设置',409);
+  const audience=validateAudience(s,me,rule);
   const value=audience.mode==='all'?null:JSON.stringify(audience);
-  if(current.audience!==value){
-    if(value)s.run('INSERT OR REPLACE INTO task_visibility(task,audience) VALUES(?,?)',task,value);
-    else s.run('DELETE FROM task_visibility WHERE task=?',task);
+  if(current.audience===value)return false;
+  if(value)s.run('INSERT OR REPLACE INTO task_visibility(task,audience) VALUES(?,?)',task,value);
+  else s.run('DELETE FROM task_visibility WHERE task=?',task);
+  s.event(task,me.id,'visibility',({all:'全员可见',related:'仅任务相关人和管理员可见',custom:'已指定可见的部门或员工'})[audience.mode]);
+  return true;
+}
+
+export function setAudience(s,me,task,rule,version){
+  if(changeAudience(s,me,task,rule,version)){
     s.run('UPDATE tasks SET version=version+1,updated=? WHERE id=?',stamp(),task);
-    s.event(task,me.id,'visibility',({all:'全员可见',related:'仅任务相关人和管理员可见',custom:'已指定可见的部门或员工'})[audience.mode]);
   }
   return {task};
 }

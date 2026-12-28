@@ -61,9 +61,8 @@ const priorityField=priority=>sel('优先级','priority',['紧急 · 影响大',
 const requirementsLabel='交付物与验收标准';
 const audienceLabels={all:'全员可见',related:'仅任务相关人',custom:'指定部门或员工',restricted:'部分成员可见'};
 function audienceFields(value){
-  if(!me.manager)return '';
   const mode=value?.mode||'all',custom=mode==='custom';
-  const departments=S.taskDepartments||[],people=S.people.filter(p=>p.active);
+  const departments=S.audienceDepartments||S.taskDepartments||[],people=S.people.filter(p=>p.active);
   const gone=value?.departments?.some(key=>!departments.some(d=>d.key===key))||
     value?.people?.some(id=>!people.some(p=>p.id===id));
   return `<div class="audience">
@@ -89,12 +88,12 @@ function readAudience(root){
 }
 function visibilityButton(t){
   const label=audienceLabels[t.visibility?.mode||'all'];
-  if(!me.manager)return t.visibility?'<p class="audienceStatus">'+ic('Lock')+label+'</p>':'';
+  if(!t.canSetVisibility)return t.visibility?'<p class="audienceStatus">'+ic('Lock')+label+'</p>':'';
   return `<button type="button" class="audienceStatus" data-a="visibility" data-id="${t.id}">
     ${ic(t.visibility?'Lock':'Users')}可见范围　<b>${label}</b>${ic('ChevronRight')}</button>`;
 }
 function editAudience(t){
-  if(!t||!me.manager)return;
+  if(!t?.canSetVisibility)return;
   form('visibility','任务可见范围','<b>'+esc(t.title)+'</b>'+audienceFields(t.visibility)+
     '<small>只调整本任务。已下载的文件和已复制的内容无法收回。</small>',{task:t.id,version:t.version},'保存范围');
 }
@@ -146,6 +145,7 @@ function compose(t=null,parent=null,goal=null,wide=false){
     <div class="pair">${sel('负责人','owner',peopleOptions(fixedPeople?me.id:owner,fixedPeople?[me]:S.people))}
     ${t?'<label>提交截止日期<span class="fixedDue">'+dueLabel(t.due)+'</span></label>':input('提交截止日期（北京时间）','due',due,'date')}</div>
     ${t&&!me.manager&&!fixedPeople?'<small class="ownerNote" aria-live="polite"></small>':''}
+    ${!t||t.canSetVisibility?audienceFields(t?.visibility):''}
     ${priorityField(t?.priority)}
     ${reviewChoice(t,'',allowSelf)}
     ${fixedPeople?'<small>此任务已限制可见范围，调整负责人、协作人或验收人请联系管理员。</small>':''}
@@ -153,7 +153,6 @@ function compose(t=null,parent=null,goal=null,wide=false){
     ${allowSelf?`<p id="grantWarning" class="warnbox" role="alert" hidden>自验仅限较低优先级，请调整优先级或改选验收人。</p>
       <div id="grantBox">${tick('grant','我已确认任务影响小，授权负责人按以上清单逐项自验')}</div>`:''}
     ${choices('fileRequired',[[1,'完成时必须提交附件']],t?.fileRequired?[1]:[])}
-    ${t?'':audienceFields()}
     ${wide?'</div>':''}
     ${disclosure('关联目标与协作人',`${S.goals.length?'<b>支持的目标</b>'+choices('goals',S.goals.map(g=>[g.id,g.name]),goals):''}
       <b>共同参与的同事</b>${choices('helpers',S.people.filter(p=>p.active).map(p=>[p.id,fullName(p)]),t?.helpers)}`,!!goal)}
@@ -186,7 +185,7 @@ function compose(t=null,parent=null,goal=null,wide=false){
     const own=+el.owner.value;
     const note=f.querySelector('.ownerNote');
     if(note&&t){
-      note.textContent=own!==me.id?'交接后由'+preferred(personOf(own))+'提交成果，你将不能再编辑这项任务。':'';
+      note.textContent=own!==me.id?'交接后由'+preferred(personOf(own))+'提交成果。你仍可调整可见范围，不能再编辑其他任务信息。':'';
       note.hidden=!note.textContent;
     }
     if(!fixedPeople)for(const box of f.querySelectorAll('[name=helpers]')){
