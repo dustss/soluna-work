@@ -131,8 +131,11 @@ export function migrateStation({db,tx,get}){
   `));
 }
 
+// Keep the existing agreement column for old data and self-review checks.
+export const priorityRisk=priority=>[null,'high','normal','low'][priority];
+
 export function saveAgreement(run,id,a){
-  const {deliverable,context='',scope='',materials='',limits='',mode,risk='normal',
+  const {deliverable,context='',scope='',materials='',limits='',mode,risk=priorityRisk(a.priority),
     grantedBy=null,fileRequired=false,reviewDue=null}=a;
   run(`INSERT INTO agreements(task,deliverable,context,scope,materials,limits,mode,risk,grantedBy,fileRequired,reviewDue)
        VALUES(?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(task) DO UPDATE SET

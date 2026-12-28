@@ -280,7 +280,8 @@ test('首页直接对话与新建任务，支持手动补充、更新进展、�
     await review.getByText('更多设置',{exact:false}).first().click();
     await review.locator('[name=context]').fill('只在手工表单填写的背景');
     await review.locator('[name=scope]').fill('仅核对样品');
-    await review.locator('[name=priority]').selectOption('1');
+    assert.equal(await review.locator('[name=risk]').count(),0);
+    await review.locator('[name=priority]').selectOption({label:'紧急 · 影响大'});
     await review.getByText('添加任务附件').click();
     await review.locator('[name=files]').setInputFiles({name:'boxes.txt',mimeType:'text/plain',buffer:Buffer.from('demo')});
     await review.locator('[name=restricted]').check();
@@ -309,6 +310,7 @@ test('首页直接对话与新建任务，支持手动补充、更新进展、�
     assert.equal(posted.context,'只在手工表单填写的背景');
     assert.equal(posted.scope,'仅核对样品');
     assert.equal(posted.priority,1);
+    assert.equal(posted.risk,'high');
     assert.equal(posted.criteria,'按型号确认箱数并交清单');
     assert(after.files.some(file=>file.filename==='boxes.txt'&&file.restricted));
     await page.keyboard.press('Escape');await closed();
@@ -326,6 +328,8 @@ test('首页直接对话与新建任务，支持手动补充、更新进展、�
     await click('dialog .draftGo');
     const drafts=review.locator('.draftCard');
     await drafts.nth(1).waitFor();
+    assert.equal(await drafts.locator('[name=priority]').count(),2);
+    assert.equal(await drafts.locator('[name=risk]').count(),0);
     if(!await drafts.nth(1).evaluate(el=>el.open))await drafts.nth(1).locator('summary').first().click();
     await drafts.nth(1).locator('[name=audienceMode]').selectOption('related');
     await drafts.nth(1).getByText('添加任务附件').click();

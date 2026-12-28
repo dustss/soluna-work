@@ -30,12 +30,12 @@ export function publishDrafts(s,me,p,who,files,attach){
       const selected=files.slice(offset,offset+count);
       offset+=count;
       const {title,brief,requirements,deliverable,criteria,owner,reviewer,due,helpers,goals,parents,priority,
-        materials,limits,context,scope,risk,reviewDue,fileRequired}=row;
+        materials,limits,context,scope,reviewDue,fileRequired}=row;
       check(!row.grant&&(!row.mode||['none','assigned','publisher'].includes(row.mode)),'自验请在手动表单中明确授权');
       const terms=requirements===undefined?[deliverable,criteria]:[requirements];
       check([title,brief,...terms].every(v=>typeof v==='string'&&v.trim()),'请填写任务名称、目标、交付物与验收标准');
       const {task}=publish(s,me,{action:'create',title,brief,requirements,deliverable,criteria,owner,reviewer,needsReview:row.needsReview,due,
-        helpers,goals,parents,priority,materials,limits,context,scope,risk,reviewDue,fileRequired:fileRequired===true,visibility:row.visibility},
+        helpers,goals,parents,priority,materials,limits,context,scope,reviewDue,fileRequired:fileRequired===true,visibility:row.visibility},
         who,ev=>attach(ev,selected,row.restricted));
       // Dependencies use 1-based positions in the confirmed list, never database IDs.
       for(const no of ids(row.inputs??[])){

@@ -23,8 +23,8 @@ export function seed(s){
     const e=add('整理样品外箱尺寸记录',3,1,1,0,2,'复测箱体外径。','记录尺寸和误差。',[1]);
     const f=add('确认寄样地址和收件时段',4,2,1,1,1,'按最新对接信息确认。','收件信息可供仓库直接使用。',[],parent);
     const g=add('整理 X1 双语配件清单',1,2,2,0,2,'以终版样机为准。','列明标准配件与选配件。',[4]);
-    const label=add('更新样品柜标识',1,1,2,1,2,'方便销售和品质同事准确找到对应的实物样品。','型号与清单一致\n旧标签已移除\n新标签清晰可读',[],parent);
-    run("UPDATE agreements SET mode='self',risk='low',grantedBy=2,deliverable='完成样品柜换标，逐项确认即可' WHERE task=?",label);
+    const label=add('更新样品柜标识',1,1,2,1,3,'方便销售和品质同事准确找到对应的实物样品。','型号与清单一致\n旧标签已移除\n新标签清晰可读',[],parent);
+    run("UPDATE agreements SET mode='self',grantedBy=2,deliverable='完成样品柜换标，逐项确认即可' WHERE task=?",label);
     event(label,2,'grant','已授权按约定的三项清单自验',0,1,null,when(-1,'16:00:00'));
     run("UPDATE agreements SET deliverable='一份分色可发清单',materials='仓库现货、留样与销售预留明细',reviewDue=? WHERE task=?",when(0,'20:00'),a);
     run("UPDATE agreements SET deliverable='英文版产品参数表',materials='英文手册、双语配件清单、外箱尺寸记录' WHERE task=?",b);

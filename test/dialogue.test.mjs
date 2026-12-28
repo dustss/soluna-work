@@ -273,6 +273,16 @@ test('关闭须先交付，指定验收人亲审，不能换人、换动作或�
   }
   assert.equal(item().status,'done');
 });
+test('对话里的影响程度与优先级共用一项，发布只记录确认的优先级',async t=>{
+  const {ask,model,publish,s,raw,prompt}=fixture(t);
+  const draft=await ask(2,{text:'林晓负责，我验收，影响程度为高。'},{tasks:[{...model,priority:2}]});
+  assert.equal(draft.items[0].priority,1);
+  const {task}=publish(draft,[{...draft.items[0],risk:'low'}]);
+  assert.equal(s.get('SELECT risk FROM agreements WHERE task=?',task).risk,'high');
+  assert(!Object.hasOwn(raw(2,draft).confirmed.values.items[0],'risk'));
+  const edit=await ask(2,{...prompt,text:'影响程度改为小'},{action:'edit',body:'调整优先级',changes:{priority:2}});
+  assert.deepEqual(edit.changes,{priority:3});
+});
 test('模型错解紧急时修正实际优先级，新增协作者不会自动清除原同事',async t=>{
   const {s,ask,prompt,task,item,write,spec}=fixture(t);
   s.run('INSERT INTO helpers VALUES(?,3)',task);

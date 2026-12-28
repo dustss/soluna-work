@@ -336,7 +336,7 @@ const workflowPage=(()=>{
       input('任务目标','brief',n.brief,'text',true,'这一步要解决什么问题？')+
       '<div class="pair">'+assignment(n)+reviewChoice(n,n.id)+'</div>'+
       '<div class="pair"><label>派发后几小时内提交<input type="number" name="hours" min="1" max="8760" required value="'+n.hours+'"></label>'+
-      sel('优先级','priority',priorityOptions(n.priority))+'</div>'+
+      priorityField(n.priority)+'</div>'+
       input('交付物 · 可提供给下游','deliverable',n.deliverable,'text',true,'例如　可发备件清单')+
       area('完成标准 · 每行一项','criteria',n.criteria)+
       choices('fileRequired',[[1,'提交时必须附上文件']],n.fileRequired?[1]:[])+

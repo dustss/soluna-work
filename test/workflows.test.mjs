@@ -50,6 +50,7 @@ test('汇合节点在所有上游验收后才创建，需采用正确成果，�
   assert.equal(view().runs[0].nodes[2].task,null);
   const y=accept(b),c=view().runs[0].nodes[2].task;
   assert.equal(task(c).title,'处理并回访 · SH-01');
+  assert.equal(s.get('SELECT risk FROM agreements WHERE task=?',c).risk,'high');
   assert.equal(s.get('SELECT mode FROM agreements WHERE task=?',c).mode,'assigned');
   assert.equal(s.get("SELECT count(*) n FROM links WHERE kind='before'").n,2);
   assert.throws(()=>submit(c),/请先采用/);

@@ -76,6 +76,20 @@ test('全员共享桌面表格，管理员在全部任务中连续操作，窄�
       assert.equal(await loc('tbody .tag.'+stage).count(),count);
     }
     await screen('tasks-desktop');
+    await action(9,'编辑');
+    const priority=loc('dialog [name=priority]'),grant=loc('dialog [name=grant]');
+    assert.equal(await loc('dialog [name=risk]').count(),0);
+    assert.equal(await priority.inputValue(),'3');
+    await grant.check();
+    await priority.selectOption('1');
+    assert(await loc('#grantWarning').isVisible());
+    assert(await grant.isHidden()&&!await grant.isChecked());
+    assert(await priority.evaluate(el=>!el.validity.valid));
+    await priority.selectOption('3');
+    assert(await grant.isVisible()&&!await grant.isChecked());
+    assert(await priority.evaluate(el=>el.validity.valid));
+    await page.keyboard.press('Escape');
+    await waitClose();
     for(const width of [320,375,390]){
       await page.setViewportSize({width,height:844});
       await loc('.taskList').waitFor();
@@ -148,6 +162,7 @@ test('全员共享桌面表格，管理员在全部任务中连续操作，窄�
     const saved=await getState();
     const file=saved.files.find(f=>f.filename==='check.txt');
     const created=saved.tasks.find(t=>t.id===11);
+    assert.deepEqual([created.priority,created.risk],[2,'normal']);
     assert.equal(created.due,chosen);
     assert.equal(created.deliverable,requirements);
     assert.equal(created.criteria,requirements);
@@ -176,6 +191,7 @@ test('全员共享桌面表格，管理员在全部任务中连续操作，窄�
     await loc('dialog [name=priority]').selectOption('1');
     await submit();
     await row(11).getByText('核对本周出库清单',{exact:true}).waitFor();
+    assert.equal((await getState()).tasks.find(t=>t.id===11).risk,'high');
     assert.equal(await loc('#person').inputValue(),'1');
     assert.equal(await loc('#taskTabs .current').getAttribute('data-id'),'doing');
     assert.equal(await search.inputValue(),'出库清单');
@@ -217,6 +233,7 @@ test('全员共享桌面表格，管理员在全部任务中连续操作，窄�
       await submit();
       await row(id).getByText('复核'+before.title,{exact:true}).waitFor();
       const after=(await getState()).tasks.find(t=>t.id===id);
+      assert.deepEqual([after.priority,after.risk],[3,'low']);
       for(const k of ['status','submitted','finished','criteria','owner','reviewer','due','deliverable'])assert.equal(after[k],before[k],k);
     }
     await action(8,'删除');

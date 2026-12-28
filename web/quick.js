@@ -208,7 +208,7 @@ function fastCreate(f){
   const settings=document.createElement('details');
   settings.className='optional taskSettings';
   settings.innerHTML='<summary>更多设置 · 优先级、协作人、附件</summary><div class="optFields"></div>';
-  const priority=el.priority.closest('.pair'),file=el.fileRequired.closest('label');
+  const priority=el.priority.closest('label'),file=el.fileRequired.closest('label');
   file.after(settings);
   settings.lastChild.append(priority,file);
   const rest=[...f.querySelectorAll('.fields > details.optional')].filter(d=>d!==settings&&d!==more);

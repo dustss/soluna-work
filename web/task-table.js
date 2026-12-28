@@ -187,7 +187,7 @@ function tableEditor(t=null){
     const reviewer=canHandoffReviewer(t)?btn('更换验收人','handoffReviewer',t.id,'outline','Pencil'):'';
     form('editBasics','编辑任务 · #'+t.id,
       `<div class="taskNote">${status(t)}${reviewer}${note?'<p>'+note+'</p>':''}</div>`+
-      input('任务名称','title',t.title)+area('任务目标','brief',t.brief)+sel('优先级','priority',priorityOptions(t.priority)),
+      input('任务名称','title',t.title)+area('任务目标','brief',t.brief)+priorityField(t.priority),
       {version:t.version},'保存变更');
   }else{
     compose(t,null,null,true);
@@ -195,6 +195,10 @@ function tableEditor(t=null){
   }
   const f=dialog.querySelector('form');
   if(t)f.meta.task=t.id;
+  if(t?.mode==='self'&&editBasicsOnly(t)){
+    f.elements.priority.disabled=true;
+    f.meta.priority=t.priority;
+  }
   f.returnToList=!cur;
   f.elements.title.maxLength=120;
   f.elements.title.focus({preventScroll:true});

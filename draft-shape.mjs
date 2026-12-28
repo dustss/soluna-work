@@ -23,7 +23,10 @@ export function draftInput(data,now=stamp()){
 }
 
 export function priorityOf(text,fallback){
-  const match=[...text.matchAll(/(?:改为|改成|调整为|设为|优先级[为是]?|定为|调为|升为|降为|^)(紧急|普通|常规|较低|低优先级)/g)].at(-1);
+  const ratings={高:'紧急',大:'紧急',一般:'常规',小:'较低',低:'较低'};
+  const normalized=text.replace(/(?:影响程度|优先级)(?:改为|改成|调整为|设为|为|是|[：:])?\s*(高|大|一般|小|低)(?=$|[\s，。！？、,])/g,
+    (_,rating)=>'优先级'+ratings[rating]);
+  const match=[...normalized.matchAll(/(?:改为|改成|调整为|设为|优先级[为是]?|定为|调为|升为|降为|^)(紧急|普通|常规|较低|低优先级)/g)].at(-1);
   return match?({'紧急':1,'普通':2,'常规':2,'较低':3,'低优先级':3})[match[1]]:fallback;
 }
 

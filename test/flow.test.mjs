@@ -45,7 +45,7 @@ test('派单、协作、延期说明和验收回执，重复验收无效',t=>{
 });
 test('子任务、受限材料和负责人移交',t=>{
   const {s,user,go,id,sample}=run(t);
-  const sub=go(2,'create',{...sample,parent:id,owner:3,reviewer:3,mode:'self',risk:'low',grant:true}).task;
+  const sub=go(2,'create',{...sample,parent:id,owner:3,reviewer:3,mode:'self',priority:3,grant:true}).task;
   assert.throws(()=>go(1,'output',{task:id,body:'未完成'}));
   go(3,'output',{task:sub,checked:['列出日期']});
   go(3,'material',{task:id,body:'输入',restricted:true},[{filename:'test.pdf',key:'test',bytes:1}]);

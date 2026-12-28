@@ -1,5 +1,5 @@
 import {stamp,today} from './db.mjs';
-import {saveAgreement} from './station-schema.mjs';
+import {priorityRisk,saveAgreement} from './station-schema.mjs';
 import {check,requireThat,str,dateValue,submissionDate,ids,criteriaList} from './checks.mjs';
 import deadlines from './web/deadlines.js';
 import {taskAccess,validateAudience} from './visibility.mjs';
@@ -8,7 +8,12 @@ const active=t=>t?.status==='doing';
 const goalIds=(s,id)=>s.all('SELECT goal FROM task_goals WHERE task=?',id).map(g=>g.goal);
 const parentsOf=(s,id)=>s.all("SELECT t.* FROM live_links l JOIN live_tasks t ON l.dst=t.id WHERE l.src=? AND l.kind='part'",id);
 const labels={title:'标题',brief:'任务目标',deliverable:'交付物',criteria:'完成标准',context:'背景',scope:'范围',materials:'输入',limits:'约束',
-  priority:'优先级',reviewer:'验收人',mode:'确认方式',risk:'影响',fileRequired:'必须交附件',reviewDue:'验收期限',goals:'关联目标',helpers:'协作人'};
+  priority:'优先级',reviewer:'验收人',mode:'确认方式',fileRequired:'必须交附件',reviewDue:'验收期限',goals:'关联目标',helpers:'协作人'};
+function readPriority(value){
+  const priority=Number(value);
+  check([1,2,3].includes(priority),'优先级无效');
+  return priority;
+}
 const modes={none:'无需验收',publisher:'发布人亲审',assigned:'指定确认',self:'获授权自验',unconfirmed:'需重新指定'};
 function changes(old,next,person,keys=Object.keys(labels)){
   const combined=old.deliverable===old.criteria&&next.deliverable===next.criteria;
@@ -16,7 +21,7 @@ function changes(old,next,person,keys=Object.keys(labels)){
     if(k==='reviewer')return v==null?'无':person(v);
     if(k==='helpers')return v.map(person).join('、')||'无';
     if(k==='mode')return modes[v];
-    if(k==='risk')return ({low:'低',normal:'常规',high:'高'})[v];
+    if(k==='priority')return ['','紧急','常规','较低'][v];
     if(k==='fileRequired')return v?'是':'否';
     return String(v??'')||'无';
   };
@@ -42,9 +47,13 @@ export function manageTask(s,me,p){
   if(p.action==='editBasics'){
     const keys=['title','brief','priority'];
     check(Object.keys(p).every(k=>[...keys,'action','task','version'].includes(k)),'仅可修改任务名称、目标和优先级');
-    const data={title:str(p,'title',120),brief:str(p,'brief'),priority:+p.priority};
-    check([1,2,3].includes(data.priority),'优先级无效');
+    const data={title:str(p,'title',120),brief:str(p,'brief'),priority:readPriority(p.priority)};
     const diff=changes(t,data,null,keys);
+    if(data.priority!==t.priority){
+      const {mode}=s.get('SELECT mode FROM agreements WHERE task=?',t.id);
+      check(mode!=='self','请先由发布人调整自验方式，再修改优先级');
+      s.run('UPDATE agreements SET risk=? WHERE task=?',priorityRisk(data.priority),t.id);
+    }
     if(diff.length){
       s.run('UPDATE tasks SET title=?,brief=?,priority=?,updated=?,version=version+1 WHERE id=?',
         data.title,data.brief,data.priority,at,t.id);
@@ -105,10 +114,16 @@ export function publish(s,me,p,who,attach,{workflowDue}={}){
   if(mode==='assigned')check(!empty,'请选择验收人');
   if(mode==='publisher'&&supplied)check(Number(selected)===creator,'请核对发布人和验收人');
   const reviewer=mode==='none'?null:who(mode==='publisher'?creator:mode==='self'?owner:selected).id;
-  const risk=p.risk??t?.risk??'normal';
-  check(['none','publisher','assigned','self'].includes(mode)&&['low','normal','high'].includes(risk),'请指定任务影响与验收方式');
+  const priority=readPriority(p.priority);
+  // Older tasks could have independent ratings. Only a change of level or
+  // self-review terms replaces them. A stale client's risk cannot grant self-review.
+  const keepSelf=t?.mode==='self'&&mode==='self'&&t.owner===owner&&t.priority===priority;
+  const keepRating=t?.priority===priority&&t.mode!=='self'&&mode!=='self';
+  const risk=keepRating||keepSelf?t.risk:priorityRisk(priority);
+  check(['none','publisher','assigned','self'].includes(mode),'请指定验收方式');
   if(mode==='self'){
     requireThat(admin&&creator===uid&&owner!==uid&&p.grant===true,'自验需由发布主管明确授予其他负责人');
+    check((priority===3||keepSelf)&&(p.risk==null||p.risk==='low'),'自验仅限较低优先级，请调整优先级或改选验收人');
     check(risk==='low'&&parents.length>0&&parents.every(parent=>parent.creator===uid),'仅限同一发布人授权的低风险子任务');
   }else{
     check(reviewer!==owner,'请指定另一位同事验收。自验只开放给已获授权的低风险子任务');
@@ -127,10 +142,9 @@ export function publish(s,me,p,who,attach,{workflowDue}={}){
   const deliverable=combined?criteria:str(p,'deliverable',1500);
   const data={owner,reviewer,helpers,mode,risk,grantedBy:mode==='self'?uid:null,
     fileRequired:p.fileRequired===undefined?!!t?.fileRequired:!!p.fileRequired,
-    goals,parents:parents.map(q=>q.id),due,reviewDue,priority:+p.priority,
+    goals,parents:parents.map(q=>q.id),due,reviewDue,priority,
     title:str(p,'title',120),brief:str(p,'brief'),deliverable,criteria};
   for(const k of ['context','scope','materials','limits'])data[k]=str(p,k,2000,false);
-  check([1,2,3].includes(data.priority),'优先级无效');
   if(!edit){
     const audience=p.visibility===undefined?null:validateAudience(s,me,p.visibility);
     const out=s.createTask(data,uid);
@@ -145,7 +159,7 @@ export function publish(s,me,p,who,attach,{workflowDue}={}){
   }
   // A manager may assign a reviewer without removing another publisher's review requirement.
   if(creator!==uid&&t.mode!=='unconfirmed'){
-    const sameTerms=['risk','criteria','deliverable','reviewDue','fileRequired'].every(k=>k==='fileRequired'?!!t[k]===data[k]:t[k]===data[k]);
+    const sameTerms=['criteria','deliverable','reviewDue','fileRequired'].every(k=>k==='fileRequired'?!!t[k]===data[k]:t[k]===data[k]);
     const sameReview=t.mode===mode&&t.reviewer===reviewer;
     const assignsReviewer=admin&&t.mode!=='self'&&['publisher','assigned'].includes(mode);
     requireThat(sameTerms&&(sameReview||assignsReviewer),'只有发布人可以修改验收要求、取消验收或调整自验授权');

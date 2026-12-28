@@ -56,7 +56,8 @@ const disclosure=(summary,fields,expanded=false)=>`<details class="optional" ${e
 function choices(key,rows,chosen=[]){
   return '<div class="wrap">'+rows.map(([id,title])=>`<label class="check"><input name="${key}" type="checkbox" value="${id}" ${chosen.includes(id)?'checked':''}>${esc(title)}</label>`).join('')+'</div>';
 }
-const priorityOptions=priority=>['紧急','常规','较低'].map((n,i)=>option(i+1,n,priority||2)).join('');
+const priorityField=priority=>sel('优先级','priority',['紧急 · 影响大','常规 · 影响一般','较低 · 影响小']
+  .map((n,i)=>option(i+1,n,priority||2)).join(''));
 const requirementsLabel='交付物与验收标准';
 const audienceLabels={all:'全员可见',related:'仅任务相关人',custom:'指定部门或员工',restricted:'部分成员可见'};
 function audienceFields(value){
@@ -109,7 +110,7 @@ function reviewChoice(t,suffix='',allowSelf=false){
     <small>提交成果后直接完成</small>
     <label>验收人<select name="reviewer${suffix}">
       ${option('',unavailable?'原验收人已停用，请重新选择':'请选择验收人')}${peopleOptions(reviewer)}
-      ${allowSelf?option('self','授权低风险子任务自验',reviewer):''}
+      ${allowSelf?option('self','授权自验（限较低优先级）',reviewer):''}
     </select></label>
   </div>`;
 }
@@ -145,12 +146,12 @@ function compose(t=null,parent=null,goal=null,wide=false){
     <div class="pair">${sel('负责人','owner',peopleOptions(fixedPeople?me.id:owner,fixedPeople?[me]:S.people))}
     ${t?'<label>提交截止日期<span class="fixedDue">'+dueLabel(t.due)+'</span></label>':input('提交截止日期（北京时间）','due',due,'date')}</div>
     ${t&&!me.manager&&!fixedPeople?'<small class="ownerNote" aria-live="polite"></small>':''}
-    <div class="pair">${sel('优先级','priority',priorityOptions(t?.priority))}
-    ${sel('任务影响','risk',[['normal','常规'],['low','低风险'],['high','高风险']].map(([id,n])=>option(id,n,t?.risk)).join(''))}</div>
+    ${priorityField(t?.priority)}
     ${reviewChoice(t,'',allowSelf)}
     ${fixedPeople?'<small>此任务已限制可见范围，调整负责人、协作人或验收人请联系管理员。</small>':''}
     ${t&&t.creator!==me.id&&t.mode!=='unconfirmed'?'<small>验收要求由发布人调整。</small>':''}
-    ${allowSelf?`<div id="grantBox">${tick('grant','我已确认影响范围，并授权该负责人按以上清单逐项自验')}</div>`:''}
+    ${allowSelf?`<p id="grantWarning" class="warnbox" role="alert" hidden>自验仅限较低优先级，请调整优先级或改选验收人。</p>
+      <div id="grantBox">${tick('grant','我已确认任务影响小，授权负责人按以上清单逐项自验')}</div>`:''}
     ${choices('fileRequired',[[1,'完成时必须提交附件']],t?.fileRequired?[1]:[])}
     ${t?'':audienceFields()}
     ${wide?'</div>':''}
@@ -178,8 +179,8 @@ function compose(t=null,parent=null,goal=null,wide=false){
   }
   if(fixedReviewer)Object.assign(f.meta,{mode:t.mode,reviewer:t.reviewer});
   if(locked){
-    for(const k of ['requirements','criteria','deliverable','risk','fileRequired','reviewDue'])if(el[k])el[k].disabled=true;
-    Object.assign(f.meta,{criteria:t.criteria,deliverable:t.deliverable,risk:t.risk,fileRequired:t.fileRequired,reviewDue:t.reviewDue});
+    for(const k of ['requirements','criteria','deliverable','fileRequired','reviewDue'])if(el[k])el[k].disabled=true;
+    Object.assign(f.meta,{criteria:t.criteria,deliverable:t.deliverable,fileRequired:t.fileRequired,reviewDue:t.reviewDue});
   }
   function sync(e){
     const own=+el.owner.value;
@@ -206,10 +207,15 @@ function compose(t=null,parent=null,goal=null,wide=false){
         audienceLabels[el.audienceMode?.value||'all']].join(' · ');
     }
     if(el.grant){
-      el.grant.closest('#grantBox').hidden=!self;
-      el.grant.required=self;
-      if(self&&e?.target===el.reviewer)el.risk.value='low';
-      if([el.owner,el.reviewer,el.needsReview].includes(e?.target))el.grant.checked=false;
+      const original=t&&task(t.id);
+      const keep=original?.mode==='self'&&original.owner===own&&original.priority===+el.priority.value;
+      const warning=f.querySelector('#grantWarning');
+      const invalid=self&&!keep&&el.priority.value!=='3';
+      warning.hidden=!invalid;
+      el.priority.setCustomValidity(invalid?warning.textContent:'');
+      el.grant.closest('#grantBox').hidden=!self||invalid;
+      el.grant.required=self&&!invalid;
+      if([el.owner,el.reviewer,el.needsReview,el.priority].includes(e?.target))el.grant.checked=false;
     }
     if(el.reviewDue){
       el.reviewDue.closest('details').hidden=!enabled||self;

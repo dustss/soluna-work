@@ -304,12 +304,47 @@ test('已完成清单包含两种流程，已验收清单只包含实际验收�
   assert.deepEqual(ids('导出无需验收的任务'),[direct]);
 });
 
+test('优先级是唯一的等级输入，调整时同步影响并只写一条变更',t=>{
+  const {create,task,go,spec,view}=fixture(t);
+  const id=create({risk:'high'});
+  assert.equal(task(id).risk,'normal');
+  go(4,'edit',{...spec,task:id,version:1,priority:'1',risk:'low'});
+  assert.equal(task(id).risk,'high');
+  assert.equal(view(1).events.find(e=>e.task===id&&e.kind==='edit').body,'优先级从「常规」改为「紧急」');
+  const {title,brief}=spec;
+  go(4,'editBasics',{task:id,version:2,title,brief,priority:3});
+  assert.deepEqual([task(id).priority,task(id).risk,task(id).mode],[3,'low','publisher']);
+  assert.throws(()=>go(4,'editBasics',{task:id,version:3,title,brief,priority:2,risk:'low'}),/仅可修改/);
+  assert.throws(()=>create({priority:0}),/优先级/);
+});
+
+test('只改文字会保留旧任务影响和既有自验，换人或改优先级时重新核对',t=>{
+  const {s,create,task,go,spec,submit}=fixture(t);
+  const parent=create({priority:1});
+  s.run("UPDATE agreements SET risk='low' WHERE task=?",parent);
+  go(2,'edit',{...spec,task:parent,version:1,priority:1,title:'新标题'});
+  assert.equal(task(parent).risk,'low');
+  go(2,'edit',{...spec,task:parent,version:2});
+  assert.equal(task(parent).risk,'normal');
+  const id=create({parent,mode:'self',priority:3,grant:true});
+  s.run('UPDATE tasks SET priority=2 WHERE id=?',id);
+  const edit={...spec,task:id,version:1,mode:'self',grant:true,title:'旧自验任务'};
+  assert.throws(()=>go(2,'edit',{...edit,owner:3}),/优先级/);
+  assert.throws(()=>go(2,'edit',{...edit,priority:1,risk:'low'}),/优先级/);
+  go(2,'edit',edit);
+  assert.equal(task(id).risk,'low');
+  submit(id,{checked:spec.criteria.split('\n')});
+  assert.equal(task(id).status,'done');
+});
+
 test('本人验收必须有发布人明确授权、低风险、上级和完整清单，换人后原授权失效',t=>{
   const {go,task,spec,create,submit,view}=fixture(t);
-  const parent=create(),self={parent,mode:'self',risk:'low',grant:true};
-  for(const invalid of [{grant:false},{risk:'normal'},{parent:null},{owner:2}])assert.throws(()=>create({...self,...invalid}));
+  const parent=create(),self={parent,mode:'self',priority:3,grant:true};
+  for(const invalid of [{grant:false},{risk:'normal'},{priority:2},{priority:1,risk:'low'},{parent:null},{owner:2}])assert.throws(()=>create({...self,...invalid}));
   assert.throws(()=>go(1,'create',{...spec,...self}));
   const id=create(self),checked=spec.criteria.split('\n');
+  assert.throws(()=>go(4,'editBasics',{task:id,version:1,title:spec.title,brief:spec.brief,priority:1}),/自验/);
+  assert.equal(task(id).priority,3);
   assert.throws(()=>submit(id,{checked:checked.slice(0,1)}));
   assert.throws(()=>submit(id,{checked:['任意','描述']}));
   assert.throws(()=>go(4,'unlink',{task:id,other:parent,kind:'part'}));
@@ -623,7 +658,7 @@ test('删除必须确认并核对权限和版本，历史查询、待办、附�
 
 test('删除上级暂停自验，删除子任务暂停依赖，恢复不会追溯改变已送审版本',t=>{
   const {go,create,task,submit,spec,accept,view}=fixture(t);
-  const parent=create(),child=create({parent,mode:'self',risk:'low',grant:true});
+  const parent=create(),child=create({parent,mode:'self',priority:3,grant:true});
   const trash=id=>go(2,'delete',{task:id,confirmed:true,version:task(id).version});
   const restore=id=>go(2,'restore',{task:id,version:view(2).trash.find(t=>t.id===id).version});
   trash(parent);

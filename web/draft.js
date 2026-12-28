@@ -36,7 +36,7 @@ function newTask(parent=null,goal=null,saved=null,prefill=''){
     drafts=r.items.map(x=>{
       const lines=[x.deliverable,x.criteria].join('\n').split('\n').map(s=>s.trim()).filter(Boolean);
       return {...x,requirements:x.requirements??[...new Set(lines)].join('\n'),needsReview:x.needsReview??!!x.reviewer,
-        goals:[...seedGoals],parents:parent?[parent]:[],risk:'normal'};
+        goals:[...seedGoals],parents:parent?[parent]:[]};
     });
     questions=r.questions;
   }
@@ -162,8 +162,7 @@ function newTask(parent=null,goal=null,saved=null,prefill=''){
   }
   const ownerOptions=id=>option('','请选择',id)+peopleOptions(id);
   function buildCard(d,i){
-    const more=sel('优先级','priority',priorityOptions(d.priority))+
-      sel('影响范围','risk',[['normal','常规'],['high','高风险'],['low','低风险']].map(([v,n])=>option(v,n,d.risk)).join(''))+
+    const more=priorityField(d.priority)+
       (S.goals.length?'<b>关联目标</b>'+choices('goals',S.goals.map(g=>[g.id,g.name]),d.goals):'')+
       '<b>协作人</b>'+choices('helpers',S.people.filter(p=>p.active).map(p=>[p.id,fullName(p)]),d.helpers)+
       area('任务背景','context',d.context,false)+area('工作范围','scope',d.scope,false)+
