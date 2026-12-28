@@ -181,7 +181,7 @@ function rows(ts,{plan=false,actions=false}={}){
     const buttons=actions?quickButtons(t)+taskManageButtons(t):'';
     return `<article class="row" data-task="${t.id}">${plan&&open(t)?ico(marked?'移出今日':'加入今日','focus','Star',t.id).replace('class="icon"','class="icon '+(marked?'gold':'')+'"'):avatar(t.owner)}
     <button class="rowbody" data-a="task" data-id="${t.id}"><div class="rowtitle">${t.visibility?ic('Lock','taskLock'):''}${t.priority===1&&open(t)?ic('Flag','urgent'):''}${esc(t.title)}</div>
-    <p>${[!plan?nameOf(t.owner):'',(last?.body||t.brief)!==t.title?esc(last?.body||t.brief):''].filter(Boolean).join(' · ')}</p>${actions&&taskNext(t)?'<small class="nextLine">'+taskNext(t)+'</small>':''}</button>
+    <p>${[!plan?nameOf(t.owner):'',t.slot?short(t.slot)+' 定时创建':'',(last?.body||t.brief)!==t.title?esc(last?.body||t.brief):''].filter(Boolean).join(' · ')}</p>${actions&&taskNext(t)?'<small class="nextLine">'+taskNext(t)+'</small>':''}</button>
     <button class="due" data-a="task" data-id="${t.id}">${status(t)}<small>${t.status==='done'?when(t.finished):dueDateLabel(t.due)}</small></button>
     ${ico('查看任务','task','ChevronRight',t.id)}${buttons?'<div class="mobileRowActions">'+buttons+'</div>':''}</article>`;
   }).join('');
@@ -417,6 +417,8 @@ async function act(a,id){
     case 'clearTaskFilters':resetTaskFilters({stage:taskStage});break;
     case 'split':return newTask(+id);
     case 'create':return newTask();
+    case 'schedules':case 'schedule-new':case 'schedule-history':case 'schedule-edit':
+    case 'schedule-pause':case 'schedule-resume':case 'schedule-end':case 'schedule-confirm':return scheduleControl(a,id);
     case 'talkCreate':return homeSession.focus('toggleCreate');
     case 'progressTalk':return openQuick(task(id),'progress');
     case 'finishTask':return openQuick(task(id),'output');
@@ -488,6 +490,11 @@ document.addEventListener('submit',async e=>{
     p.brief=p.brief.trim()||p.title.trim();
     p.requirements=p.requirements.trim()||p.title.trim();
   }
+  if(a==='create'&&(f.owners||f.readRepeat?.())){
+    Object.assign(p,f.creationRequest,{owners:f.owners||[+p.owner],
+      repeat:f.readRepeat?.()||undefined,keepFiles:fd.has('keepFiles')});
+    delete p.owner;
+  }
   const success={goal:'目标已新增',editGoal:'目标已更新',deleteGoal:'目标已删除',meetingDelete:'会议事项已删除',visibility:'可见范围已保存',plan:'个人安排已保存，交付日期不变',adopt:'已采用，原作者可以看到这次使用',create:'任务已发布',accept:'验收通过，成果已归档',output:'成果已提交，等待验收',progress:'进展已更新',handoffReviewer:'验收人已更新'};
   if(fd.has('audienceMode')){
     const audience=readAudience(f);
@@ -532,6 +539,13 @@ document.addEventListener('submit',async e=>{
     try{await refresh()}catch{return notify('已保存，列表刷新失败，请刷新后查看。')}
     if(isFile)return notify(fileFeedback[a]);
     if(isIssue)return await issuePage.saved(r.issue,a.slice(6),p.asUser);
+    if(r.schedule&&a==='create'){
+      scheduleList(r.schedule);
+      return notify((r.created?'首期已创建 '+r.created+' 项':'定时任务已启用')+'，下次创建 '+r.nextAt.replace('T',' '));
+    }
+    if(a==='create'&&r.tasks?.length>1){
+      return pop('已发布 '+r.created+' 项独立任务',rows(r.tasks.map(task).filter(Boolean)));
+    }
     const completed=a==='output'&&task(p.task)?.status==='done';
     if(f.returnHome){
       returnToRow(origin);

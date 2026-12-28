@@ -165,7 +165,7 @@ function bindShortcuts(session,f,update,draft){
     manual.textContent=target?'手动更新':'手动填写';
     syncManual();
     field.placeholder=target?'这项任务有什么新进展？也可以说遇到的困难。':
-      active?'说说要做的事，生成草稿后可以手动补充…':placeholder;
+      active?'说说要做的事。批量或定时创建请点「手动填写」。':placeholder;
   };
   session.focus=(kind,taskId)=>{
     if(f.getAttribute('aria-busy')==='true')return notify('正在整理上一条消息');

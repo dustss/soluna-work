@@ -80,7 +80,12 @@ function newTask(parent=null,goal=null,saved=null,prefill=''){
     };
     f.onclick=e=>{
       const action=e.target.closest('[data-draft]')?.dataset.draft;
-      if(action==='manual')manualTask(f.elements.description.value);
+      if(['manual','batch','repeat'].includes(action)){
+        manualTask(f.elements.description.value);
+        const form=dialog.querySelector('form');
+        if(action==='batch')form.setOwners([],true);
+        if(action==='repeat')form.querySelector('.repeatToggle').click();
+      }
       if(action==='resume')close();
       if(action==='edit'){
         const cards=[...f.querySelectorAll('.draftCard')];
@@ -99,6 +104,11 @@ function newTask(parent=null,goal=null,saved=null,prefill=''){
       <div class="wordBox"><textarea id="workWords" name="description" maxlength="8000" rows="4" placeholder="例如，明天我来盘点样品，整理一份按型号分类的库存表。">${esc(prefill)}</textarea>
       <div class="between"><span>只生成草稿，确认后才发布</span><small class="wordCount"></small></div></div>
       <div class="sampleLine"><span>试试示例</span>${['一项任务','多人交接','信息待补充'].map((v,i)=>`<button type="button" data-example="${i}">${i===1&&!demoLead?'两项交接':v}</button>`).join('')}</div>
+      <div class="createWays">
+        ${tool('批量创建','batch','Users')}
+        ${parent?'':tool('定时创建','repeat','RefreshCcw')}
+        <small>${parent?'每位负责人各完成一项子任务':'每人一项，可按日、周、月重复'}</small>
+      </div>
       <p class="draftNote">对话内容会发送给 DeepSeek，保存在「工作对话」的历史记录里。发布前仅自己可见。</p>`,
       `<label class="intent"><select aria-label="任务拆分方式" name="intent">${[['auto','自动判断'],['single','保留一项'],['split','拆成多项']].map(([v,l])=>option(v,l,intent)).join('')}</select></label><div class="grow"></div>${submit('发送','Send')}`,tool('手动填写','manual','Pencil'));
     const field=f.elements.description;

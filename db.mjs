@@ -1,8 +1,8 @@
 import {migrateStation,saveAgreement} from './station-schema.mjs';
 import { DatabaseSync } from 'node:sqlite';
-import { mkdirSync } from 'node:fs';
+import { mkdirSync,linkSync,unlinkSync } from 'node:fs';
 import { join } from 'node:path';
-import { randomBytes, scrypt, scryptSync, timingSafeEqual } from 'node:crypto';
+import { randomBytes, randomUUID, scrypt, scryptSync, timingSafeEqual } from 'node:crypto';
 import {promisify} from 'node:util';
 
 export const today = (offset=0) => new Date(Date.now()+28800000+offset*86400000).toISOString().slice(0,10);
@@ -102,6 +102,17 @@ export function openStore(dir, demo=false){
     person INTEGER NOT NULL REFERENCES people, request TEXT NOT NULL, digest TEXT NOT NULL,
     result TEXT NOT NULL, PRIMARY KEY(person,request)
   );
+  CREATE TABLE IF NOT EXISTS task_schedules(
+    id INTEGER PRIMARY KEY, creator INTEGER NOT NULL REFERENCES people,
+    definition TEXT NOT NULL CHECK(json_valid(definition)), nextAt TEXT,
+    version INTEGER NOT NULL DEFAULT 1, fault TEXT NOT NULL DEFAULT '', archived INTEGER NOT NULL DEFAULT 0,
+    editor INTEGER NOT NULL REFERENCES people, updated TEXT NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS task_schedules_due ON task_schedules(nextAt) WHERE nextAt IS NOT NULL;
+  CREATE TABLE IF NOT EXISTS scheduled_tasks(
+    schedule INTEGER NOT NULL REFERENCES task_schedules, slot TEXT NOT NULL, owner INTEGER NOT NULL REFERENCES people,
+    task INTEGER UNIQUE NOT NULL REFERENCES tasks, PRIMARY KEY(schedule,slot,owner)
+  );
   CREATE TABLE IF NOT EXISTS conversations(
     id TEXT PRIMARY KEY, author INTEGER NOT NULL REFERENCES people,
     target INTEGER REFERENCES tasks, parent INTEGER REFERENCES tasks, goal INTEGER REFERENCES goals,
@@ -134,10 +145,25 @@ export function openStore(dir, demo=false){
   const get=(s,...a)=>db.prepare(s).get(...a);
   const run=(s,...a)=>db.prepare(s).run(...a);
   const insert=(s,...a)=>Number(run(s,...a).lastInsertRowid);
+  // Upload bytes are immutable. Each publication has its own attachment key,
+  // event, visibility and version history, without copying the bytes N times.
+  let linked;
+  function linkUpload(file){
+    if(!linked)throw Error('Attachment outside transaction');
+    const key=randomUUID(),path=join(dir,'files',key);
+    linkSync(join(dir,'files',file.key),path);
+    linked.push(path);
+    return {...file,key};
+  }
   function tx(fn){
     db.exec('BEGIN IMMEDIATE');
+    linked=[];
     try {const out=fn();db.exec('COMMIT');return out}
-    catch(e){db.exec('ROLLBACK');throw e}
+    catch(e){
+      db.exec('ROLLBACK');
+      for(const path of linked)try{unlinkSync(path)}catch{console.error('附件回滚清理失败')}
+      throw e;
+    }finally{linked=null}
   }
   const mode=demo?'demo':'live';
   run("INSERT OR IGNORE INTO meta VALUES('mode',?)",mode);
@@ -164,6 +190,6 @@ export function openStore(dir, demo=false){
     const ev=event(id,actor,'input',brief,0,owner,null,at);
     return {id,ev};
   }
-  const store={db,dir,all,get,run,insert,tx,event,createTask};
+  const store={db,dir,all,get,run,insert,tx,event,createTask,linkUpload};
   return store;
 }

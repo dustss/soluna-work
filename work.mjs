@@ -4,6 +4,7 @@ import {meetingAction} from './minutes.mjs';
 import {publish,changeLink,adopt,orderWork,planWork,manageTask} from './tasks.mjs';
 import {publishDrafts} from './drafts.mjs';
 import {advanceWorkflow} from './workflows.mjs';
+import {createTasks,memberLookup,scheduleAction,scheduleState} from './recurring.mjs';
 import {taskAccess,taskDepartments,canManageTask,setAudience} from './visibility.mjs';
 import {fileLibrary} from './library.mjs';
 export {InputError,requireThat};
@@ -20,9 +21,12 @@ export function state(s,me,demo,history=false){
     UNION SELECT l.dst FROM live_links l JOIN visible v ON l.src=v.id JOIN readable r ON r.id=l.dst
     UNION SELECT e.task FROM live_adoptions a JOIN visible v ON a.task=v.id JOIN events e ON a.output=e.id JOIN readable r ON r.id=e.task
   ) SELECT id FROM visible`;
-  const tasks=s.all('SELECT t.*,a.* FROM tasks t JOIN agreements a ON t.id=a.task WHERE t.id IN ('+subset+') ORDER BY priority,due,id');
+  const tasks=s.all('SELECT t.*,a.*,r.schedule,r.slot FROM tasks t JOIN agreements a ON t.id=a.task '+
+    'LEFT JOIN scheduled_tasks r ON r.task=t.id WHERE t.id IN ('+subset+') ORDER BY t.priority,t.due,t.id');
   const byId=new Map(tasks.map(t=>{
     delete t.task;delete t.parent;delete t.goal;
+    if(!t.slot){delete t.schedule;delete t.slot}
+    else if(!me.manager&&t.creator!==id)delete t.schedule;
     t.canEdit=t.canDelete=t.canSetVisibility=canManageTask(me,t);
     if(restricted.has(t.id))t.visibility=t.canSetVisibility?restricted.get(t.id):{mode:'restricted'};
     return [t.id,Object.assign(t,{helpers:[],parents:[],goals:[]})];
@@ -89,7 +93,7 @@ export function state(s,me,demo,history=false){
     goals:s.all(`SELECT g.*,count(t.id) total,count(t.finished) done${me.manager?',count(tg.task) linked':''}
       FROM goals g LEFT JOIN task_goals tg ON tg.goal=g.id LEFT JOIN ${table} t ON t.id=tg.task
       GROUP BY g.id ORDER BY g.id`),
-    links,plans,adoptions:s.all('SELECT * FROM live_adoptions WHERE task IN ('+subset+')').filter(a=>!hiddenEvents.has(a.output)),
+    links,plans,schedules:scheduleState(s,me),adoptions:s.all('SELECT * FROM live_adoptions WHERE task IN ('+subset+')').filter(a=>!hiddenEvents.has(a.output)),
     submissions:s.all('SELECT event,snapshot FROM submissions WHERE event IN (SELECT id FROM events WHERE task IN ('+subset+'))').map(r=>{
       const receipt={event:r.event,...JSON.parse(r.snapshot)};
       if(receipt.sources)receipt.sources=receipt.sources.filter(id=>!hiddenEvents.has(id));
@@ -149,10 +153,7 @@ export function act(s,me,p,files=[],demo=false,uploads=[]){
     return setAudience(s,me,Number(p.task),p.visibility,p.version);
   }
   if(Object.hasOwn(p,'visibility'))requireThat(kind==='edit'||!p.dialogue&&['create','editBasics','meetingPublish'].includes(kind));
-  const who=v=>{
-    const w=get("SELECT id,coalesce(nullif(nickname,''),name) name,manager FROM people WHERE id=? AND active=1",Number(v));
-    check(w&&(!me.direct||get('SELECT 1 FROM wx_directory WHERE person=? AND status=1',w.id)),'请选择有效成员');return w;
-  };
+  const who=memberLookup(s,me);
   const latestOutput=id=>get("SELECT id,actor FROM events WHERE task=? AND kind='output' ORDER BY id DESC LIMIT 1",id);
   const text=(n=3000,req=true)=>str(p,'body',n,req);
   const attach=(ev,selected=files,restricted=p.restricted)=>{
@@ -162,6 +163,11 @@ export function act(s,me,p,files=[],demo=false,uploads=[]){
     throw new InputError('请刷新任务，在「更新进展」中说明困难或延期原因和预计天数。');
   if(kind==='publishDrafts')return publishDrafts(s,me,p,who,files,attach);
   if(files.length)check(['create','meetingPublish','progress','comment','material','output','question','decision'].includes(kind),'此操作不接受附件');
+  if(['schedule-pause','schedule-resume','schedule-end'].includes(kind))return scheduleAction(s,me,p);
+  if(p.owners!==undefined||p.repeat!==undefined||p.schedule!==undefined){
+    check(kind==='create'&&(!p.schedule||p.repeat),'请从新建任务设置批量或定时创建');
+    return createTasks(s,me,p,files);
+  }
   if(['meetingNew','meetingNote','meetingRevise','meetingPublish','meetingDelete'].includes(kind)){
     if(kind==='meetingPublish'&&files.length)check(p.items?.length===1,'批量发布不支持附同一文件');
     return meetingAction(s,me,p,who,attach,uploads);

@@ -9,6 +9,8 @@ import {once} from 'node:events';
 import {setTimeout as wait} from 'node:timers/promises';
 import {openStore} from '../db.mjs';
 import {workflowAction} from '../workflows.mjs';
+import {act} from '../work.mjs';
+import {randomUUID} from 'node:crypto';
 
 test('服务独立计时派发，关闭重开后同一时刻不重复派发', {timeout:115000},async t=>{
   const dir=mkdtempSync(join(tmpdir(),'station-clock-')),s=openStore(dir,true);
@@ -29,18 +31,22 @@ test('服务独立计时派发，关闭重开后同一时刻不重复派发', {t
   const slot=new Date(Date.now()+28800000+65000).toISOString().slice(0,16);
   const definition={name:'一次触发测试',schedule:{kind:'once',start:slot},nodes:[{...n,id:1},{...n,id:2,title:'复核差异'}],edges:[{src:1,dst:2}]};
   s.tx(()=>workflowAction(s,admin,{action:'save',definition,enabled:true,asUser:2}));
+  s.tx(()=>act(s,{id:1},{action:'create',asUser:1,request:randomUUID(),owners:[1,2],title:'日常清点',brief:'盘点',
+    requirements:'提交记录',priority:2,repeat:{start:slot,interval:1,unit:'day',dueDays:1}}));
   const count=()=>s.get('SELECT count(*) n FROM tasks').n;
   assert.equal(count(),0);
   const end=Date.parse(slot+'+08:00')+24000;
-  while(!count()&&Date.now()<end)await wait(750);
-  assert.equal(count(),1);
+  while(count()<3&&Date.now()<end)await wait(750);
+  assert.equal(count(),3);
+  assert.deepEqual(s.all('SELECT owner FROM scheduled_tasks WHERE slot=? ORDER BY owner',slot).map(r=>r.owner),[1,2]);
+  assert(s.get('SELECT nextAt FROM task_schedules').nextAt>slot);
   const run=s.get('SELECT * FROM workflow_runs');
   assert.equal(run.slot,slot);
   assert.equal(run.at,slot);
   assert.equal(s.get('SELECT nextAt FROM workflows').nextAt,null);
   await stop();
   await start();
-  assert.equal(count(),1);
+  assert.equal(count(),3);
   assert.equal(s.get('SELECT count(*) n FROM workflow_runs').n,1);
   assert.equal(s.get('SELECT node FROM workflow_steps').node,1);
 });

@@ -77,10 +77,10 @@ export function manageTask(s,me,p){
   return restore?{restored:t.id}:{deleted:t.id};
 }
 
-export function publish(s,me,p,who,attach,{workflowDue}={}){
+export function publish(s,me,p,who,attach,{workflowDue,preview=false,scheduled=false}={}){
   const {run,get,all,event}=s;
   const uid=me.id,admin=!!me.manager,edit=p.action==='edit';
-  const {table}=taskAccess(s,me);
+  const table=edit||p.parent||p.parents?.length?taskAccess(s,me).table:'live_tasks';
   const t=edit?get('SELECT t.*,a.* FROM '+table+' t JOIN agreements a ON a.task=t.id WHERE t.id=?',Number(p.task)):null;
   const creator=edit?t?.creator:uid;
   if(edit){
@@ -131,7 +131,8 @@ export function publish(s,me,p,who,attach,{workflowDue}={}){
   for(const g of goals)check(get('SELECT 1 FROM goals WHERE id=?',g),'未找到目标');
   // Only the scheduler can supply an exact deadline, never the user payload.
   const due=edit?t.due:workflowDue?dateValue(workflowDue):submissionDate(p.due);
-  if(!edit)check(deadlines.at(due)>stamp().slice(0,16),'截止日期已过，请重新选择');
+  // A timer catching up after downtime keeps the promised date of that slot.
+  if(!edit&&!scheduled)check(deadlines.at(due)>stamp().slice(0,16),'截止日期已过，请重新选择');
   const reviewDue=mode==='none'||mode==='self'?null:p.reviewDue?dateValue(p.reviewDue):p.reviewDue===undefined?t?.reviewDue??null:null;
   check(!reviewDue||reviewDue>=deadlines.at(due),'验收时间不能早于提交期限');
   const combined=p.requirements!==undefined;
@@ -146,6 +147,7 @@ export function publish(s,me,p,who,attach,{workflowDue}={}){
   for(const k of ['context','scope','materials','limits'])data[k]=str(p,k,2000,false);
   if(!edit){
     const audience=p.visibility===undefined?null:validateAudience(s,me,p.visibility);
+    if(preview)return {...data,visibility:audience??{mode:'all'}};
     const out=s.createTask(data,uid);
     if(audience&&audience.mode!=='all')run('INSERT INTO task_visibility VALUES(?,?)',out.id,JSON.stringify(audience));
     attach(out.ev);

@@ -16,6 +16,7 @@ function bindDeadline(root,allowBlank=false){
   let last='',typing=false;
   field.max='9999-12-31';
   function sync(e){
+    if(field.disabled)return;
     const min=deadlines.earliest(stationNow());
     const expired=field.min&&field.min<min&&field.value&&field.value<min;
     // Reassigning even an unchanged min resets Chrome's digit buffer.
@@ -125,8 +126,9 @@ function syncReview(choice,owner,keepSelf=false){
   select.required=enabled;
   select.parentElement.hidden=!enabled;
   choice.querySelector('small').hidden=enabled;
+  const owners=Array.isArray(owner)?owner:[owner];
   for(const opt of select.options){
-    opt.disabled=opt.value==='self'?!keepSelf&&owner===me.id:!!owner&&+opt.value===owner;
+    opt.disabled=opt.value==='self'?!keepSelf&&owners.includes(me.id):!!opt.value&&owners.includes(+opt.value);
   }
   if(select.selectedOptions[0]?.disabled)select.value='';
   return enabled;
@@ -171,7 +173,7 @@ function compose(t=null,parent=null,goal=null,wide=false){
   }
   else if(el.reviewDue)el.reviewDue.min=deadlines.at(t.due);
   function sync(e){
-    const own=+el.owner.value;
+    const own=f.owners?.[0]??+el.owner.value,owners=f.owners||[own];
     const note=f.querySelector('.ownerNote');
     if(note&&t){
       note.textContent=own!==t.owner&&own!==me.id?'交接后由'+preferred(personOf(own))+'负责并提交成果。'+
@@ -179,10 +181,10 @@ function compose(t=null,parent=null,goal=null,wide=false){
       note.hidden=!note.textContent;
     }
     for(const box of f.querySelectorAll('[name=helpers]')){
-      box.disabled=+box.value===own;
+      box.disabled=owners.includes(+box.value);
       if(box.disabled)box.checked=false;
     }
-    const enabled=syncReview(f.querySelector('.reviewChoice'),own,keepGrant);
+    const enabled=syncReview(f.querySelector('.reviewChoice'),owners,keepGrant);
     const self=enabled&&el.reviewer.value==='self';
     const reviewer=enabled?(self?own:+el.reviewer.value||null):null;
     const mode=!enabled?'none':self?'self':reviewer===creator&&!(t?.mode==='assigned'&&t.reviewer===reviewer)?'publisher':'assigned';
@@ -200,8 +202,12 @@ function compose(t=null,parent=null,goal=null,wide=false){
     if(!t){
       const who=id=>id===me.id?'我':preferred(personOf(id));
       const review=!enabled?'提交即完成':self?'清单自验':el.reviewer.value?who(+el.reviewer.value)+'验收':'请选择验收人';
-      note.textContent=[who(own)+'负责',dueLabel(el.due.value)+' 截止',review,
+      const repeat=f.readRepeat?.();
+      const person=f.owners?owners.length+' 人各 1 项':who(own)+'负责';
+      note.textContent=[person,repeat?repeatText(repeat):dueLabel(el.due.value)+' 截止',review,
         audienceLabels[el.audienceMode?.value||'all']].join(' · ');
+      f.querySelector('.footer .primary').textContent=repeat?(f.meta.schedule?'保存并启用计划':'启用定时创建'):
+        f.owners?'发布 '+owners.length+' 项任务':'发布任务';
     }
     if(el.grant){
       const original=t&&task(t.id);
@@ -220,9 +226,12 @@ function compose(t=null,parent=null,goal=null,wide=false){
     }
   }
   if(!t)el.due.addEventListener('input',sync);
-  f.addEventListener('change',sync);sync();
+  f.addEventListener('change',sync);
   ownerPicker(f);
   if(!t&&!parents.length&&!goal)fastCreate(f);
+  if(!t&&!parents.length)bindRepeat(f,sync);
+  if(!t)f.creationRequest={asUser:me.id,request:crypto.randomUUID()};
+  sync();
   if(!t)attachmentPaste.bind(f);
 }
 // Drafts are independent. Switching never publishes or silently copies a progress note.

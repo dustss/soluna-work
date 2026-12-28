@@ -17,6 +17,7 @@ import {provisionIssueReviewer,changeIssuePolicy} from './issue-policy.mjs';
 import {setupIssues,issueDesk,issueDetail,issueAction,findIssues} from './issues.mjs';
 import {previewIssue} from './issue-draft.mjs';
 import {workflowState,workflowAction,dispatchDue} from './workflows.mjs';
+import {dispatchSchedules} from './recurring.mjs';
 import {setupMinutes,prepareImport,readMinutes,meetingState,maxMeetingText,transcriptInput,previewTranscript,confirmTranscript} from './minutes.mjs';
 import {seed} from './demo.mjs';
 import {knowledge,saveKnowledge} from './knowledge.mjs';
@@ -114,7 +115,7 @@ const types={'/workbench.html':'text/html','/workbench.css':'text/css','/workben
   '/directory.js':'text/javascript','/staff.js':'text/javascript','/staff.css':'text/css','/':'text/html','/station.js':'text/javascript','/minutes.js':'text/javascript','/forms.js':'text/javascript',
   '/entries.js':'text/javascript','/deadlines.js':'text/javascript','/task-table.js':'text/javascript','/task-table.css':'text/css',
   '/gantt.js':'text/javascript','/gantt.css':'text/css',
-  '/quick.js':'text/javascript','/quick.css':'text/css',
+  '/quick.js':'text/javascript','/quick.css':'text/css','/schedules.js':'text/javascript',
   '/workflows.js':'text/javascript','/flow-canvas.js':'text/javascript','/workflows.css':'text/css',
   '/conversation.js':'text/javascript','/office.js':'text/javascript','/draft.js':'text/javascript','/draft.css':'text/css',
   '/station.svg':'image/svg+xml','/station.css':'text/css','/style.css':'text/css','/accounts.js':'text/javascript','/app.js':'text/javascript','/icons.svg':'image/svg+xml','/LICENSE-lucide.txt':'text/plain'};
@@ -144,6 +145,8 @@ let uploading=0,revision=Date.now();
 function runSchedules(){
   try{if(dispatchDue(s,!!wx?.identity?.direct))revision++}
   catch(e){console.error('定时派发失败，将重试',e.code||e.name)}
+  try{if(dispatchSchedules(s,direct))revision++}
+  catch(e){console.error('定时任务检查失败，将重试',e.code||e.name)}
 }
 setInterval(()=>{
   s.run('DELETE FROM sessions WHERE expires<?',Date.now());

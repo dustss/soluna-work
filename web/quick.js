@@ -140,20 +140,34 @@ function ownerPicker(f){
   const label=field.closest('label');
   label.hidden=true;
   label.after(controls);
-  controls.innerHTML=`<span>负责人</span><button type="button" class="findOwner"><span></span>${ic('ChevronRight')}</button>
+  const creation=f.dataset.action==='create';
+  controls.innerHTML=`<div class="ownerHeading"><span>负责人</span>${creation?'<button type="button" class="batchToggle" aria-pressed="false">批量指定</button>':''}</div>
+    <button type="button" class="findOwner"><span></span>${ic('ChevronRight')}</button>
+    <div class="ownerChips" hidden></div>
     <div class="ownerLookup" hidden><input type="search" aria-label="查找负责人" placeholder="姓名、部门或站内编号" autocomplete="off">
     <button class="btn ghost myself" type="button">自己负责</button>
-    <small></small><div class="ownerResults"></div></div>`;
+    <small></small><div class="ownerResults"></div>
+    <button type="button" class="btn outline ownerDone" hidden>选好了</button></div>`;
   const panel=controls.querySelector('.ownerLookup'),q=panel.querySelector('input'),results=panel.querySelector('.ownerResults');
   const toggle=controls.querySelector('.findOwner'),self=controls.querySelector('.myself');
+  const batch=controls.querySelector('.batchToggle'),chips=controls.querySelector('.ownerChips'),done=controls.querySelector('.ownerDone');
   function list(){
     const term=q.value.trim().toLowerCase();
-    const matches=members.filter(p=>p.search.includes(term)&&p.id!==me.id);
+    const matches=members.filter(p=>p.search.includes(term)&&(f.owners||p.id!==me.id));
     const shown=term?matches:matches.sort((a,b)=>(recent.indexOf(a.id)+1||50)-(recent.indexOf(b.id)+1||50));
     panel.querySelector('small').textContent=term?'找到 '+shown.length+' 位同事':recent.length?'最近安排过的同事优先':'可选同事';
-    results.innerHTML=shown.map(p=>`<button type="button" data-owner="${p.id}">${esc(p.title)}</button>`).join('');
+    results.innerHTML=shown.map(p=>`<button type="button" data-owner="${p.id}" ${f.owners?'aria-pressed="'+f.owners.includes(p.id)+'"':''}>${esc(p.title)}</button>`).join('');
   }
   function choose(id){
+    if(f.owners){
+      const i=f.owners.indexOf(+id);
+      if(i>=0)f.owners.splice(i,1);
+      else if(f.owners.length<100)f.owners.push(+id);
+      else return notify('每批最多 100 位负责人');
+      results.querySelector('[data-owner="'+id+'"]')?.setAttribute('aria-pressed',String(i<0));
+      field.dispatchEvent(new Event('change',{bubbles:true}));
+      return;
+    }
     field.value=id;field.dispatchEvent(new Event('change',{bubbles:true}));
     panel.hidden=true;toggle.setAttribute('aria-expanded','false');toggle.focus({preventScroll:true});
   }
@@ -173,7 +187,35 @@ function ownerPicker(f){
   };
   results.onclick=e=>{const row=e.target.closest('[data-owner]');if(row)choose(row.dataset.owner)};
   self.onclick=()=>choose(me.id);
+  done.onclick=()=>toggle.click();
+  chips.onclick=e=>{
+    const b=e.target.closest('[data-remove-owner]');
+    if(b)choose(b.dataset.removeOwner);
+  };
+  f.setOwners=(ids,expand=false)=>{
+    f.owners=ids;
+    batch.setAttribute('aria-pressed',String(!!ids));
+    batch.textContent=ids?'改为单人':'批量指定';
+    chips.hidden=done.hidden=!ids;
+    field.dispatchEvent(new Event('change',{bubbles:true}));
+    if(!panel.hidden)toggle.click();
+    if(expand)toggle.click();
+  };
+  if(batch)batch.onclick=()=>{
+    if(f.owners){
+      field.value=f.owners[0]||me.id;
+      f.setOwners(null);
+    }else f.setOwners(+field.value===me.id?[]:[+field.value],true);
+  };
   const selected=()=>{
+    if(f.owners){
+      self.hidden=true;
+      const text=f.owners.length?'已选 '+f.owners.length+' 人，每人一项独立任务':'请选择负责人，每人一项独立任务';
+      toggle.querySelector('span').textContent=text;
+      toggle.setAttribute('aria-label',text);
+      chips.innerHTML=f.owners.map(id=>`<button type="button" data-remove-owner="${id}" aria-label="移除${nameOf(id)}">${nameOf(id)}${ic('X')}</button>`).join('');
+      return;
+    }
     const mine=+field.value===me.id;
     self.hidden=mine;
     const name=mine?'我 · '+fullName(me):field.selectedOptions[0]?.textContent||'选择同事';
@@ -181,6 +223,12 @@ function ownerPicker(f){
     toggle.setAttribute('aria-label','更换负责人，当前为'+name);
   };
   field.addEventListener('change',selected);selected();
+  f.addEventListener('submit',e=>{
+    if(f.owners?.length!==0)return;
+    e.preventDefault();e.stopImmediatePropagation();
+    if(panel.hidden)toggle.click();
+    notify('请至少选择一位负责人');
+  },true);
 }
 
 // Keep the server's established agreement format, including for a one-line personal task.
@@ -204,7 +252,8 @@ function fastCreate(f){
   more.lastChild.insertAdjacentHTML('beforeend','<small>留空时沿用任务名称。</small>');
   const owner=el.owner.closest('label'),holder=owner.closest('.pair');
   const lookup=f.querySelector('.ownerSearch');
-  holder.before(owner,lookup);
+  if(title.closest('.taskFields'))more.after(owner,lookup);
+  else holder.before(owner,lookup);
   holder.classList.add('dueChoice');
   const settings=document.createElement('details');
   settings.className='optional taskSettings';
@@ -245,7 +294,7 @@ function fastCreate(f){
     talk.innerHTML=ic('Sparkles')+'对话整理';
     dialog.querySelector('.dialogtop .grow').after(talk);
     talk.onclick=()=>{
-      if([...el].some(e=>e.type==='file'?e.files.length:e.type==='checkbox'?e.checked:
+      if(f.owners||[...el].some(e=>e.type==='file'?e.files.length:e.type==='checkbox'?e.checked:
         e.tagName==='SELECT'?!e.disabled&&e.value!==e.dataset.initial:e!==el.title&&e.value&&e.value!==e.defaultValue)){
         return notify('已填写其他任务设置，请先保留当前表单或取消后使用工作对话。');
       }

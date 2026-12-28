@@ -95,6 +95,7 @@ function taskList(){
   const scope=taskScope(),{tabs,body,count}=taskResults(scope);
   const personal=page==='home',name=personal?'我的任务':'全部任务';
   const extraClass=personal?' personal':'';
+  const schedules=personal?'':scheduleButton();
   const statuses=`<div id="taskTabs" class="boardTabs" role="group" aria-label="任务状态">${tabs}</div>`;
   const focus=taskFocus?`<button type="button" class="btn outline taskQuery" data-a="clearTaskFocus"
     aria-label="清除筛选 · ${esc(taskFocus.label)}">${ic('X')}${esc(taskFocus.label)}</button>`:'';
@@ -104,7 +105,7 @@ function taskList(){
     const reset=scope.filtered||taskFocus||search?btn('重置','resetList','','ghost'):'';
     return `<section class="card taskList${extraClass}" aria-label="${name}">
       <div class="taskListToolbar">${statuses}
-        <div class="filterSummary"><span>${esc(selected)}</span>${reset}
+        <div class="filterSummary"><span>${esc(selected)}</span>${reset}${schedules}
           <button type="button" class="btn ghost openFilters" data-a="toggleFilters" aria-controls="moreFilters"
             aria-expanded="${filtersOpen}">${filtersOpen?'收起':'筛选'}${ic('ChevronRight')}</button>
         </div>
@@ -115,7 +116,7 @@ function taskList(){
   const sort=taskFocus?.today?btn(arranging?'完成排序':'调整顺序','arrange','','ghost',arranging?'Check':'ChevronsUpDown')
     .replace('<button ',search.trim()?'<button hidden ':'<button '):'';
   return `<section class="card taskPanel${extraClass}" aria-label="${name}">
-    <div class="taskToolbar">${personal?'<h2>我的任务</h2>':''}${statuses}${focus}${sort}${scope.controls}</div>
+    <div class="taskToolbar">${personal?'<h2>我的任务</h2>':''}${statuses}${schedules}${focus}${sort}${scope.controls}</div>
     <div class="taskScroll">${body}</div></section>`;
 }
 function taskResults(scope=taskScope()){
@@ -174,7 +175,7 @@ function taskTableRow(t,progress,index,count){
     (index?ico('上移','up','ArrowUp',id):'')+(index+1<count?ico('下移','down','ArrowDown',id):''):'';
   return `<tr data-task="${id}">
     <td><button type="button" class="taskSubject" data-a="task" data-id="${id}" title="${esc(t.title)}">
-      <b>${t.visibility?ic('Lock','taskLock'):''}${esc(t.title)}</b><small>#${id}　${next?'<span class="nextLine">'+next+(progress?' · ':'')+'</span>':''}${esc(progress)}</small>
+      <b>${t.visibility?ic('Lock','taskLock'):''}${esc(t.title)}</b><small>#${id}　${t.slot?short(t.slot)+' 定时创建 · ':''}${next?'<span class="nextLine">'+next+(progress?' · ':'')+'</span>':''}${esc(progress)}</small>
     </button></td>
     <td><div class="taskPerson" title="${esc(fullName(personOf(t.owner)))}">${avatar(t.owner)}<span>${nameOf(t.owner)}</span></div></td>
     <td class="taskReviewer" title="${t.mode==='none'?'无需验收':esc(fullName(personOf(t.reviewer)))}">${t.mode==='none'?'无需验收':t.pendingReviewer?'<span class="warning">待交接</span>':t.mode==='unconfirmed'?'待指定':t.mode==='self'?'自验':nameOf(t.reviewer)}</td>
@@ -232,6 +233,7 @@ function confirmTaskDelete(id){
   const uses=S.adoptions.filter(a=>eventOf(a.output)?.task===id);
   const paused=children(t).filter(c=>open(c)&&c.mode==='self'&&c.parents.length===1);
   const notes=[
+    t.slot&&'仅删除这一项，不影响其他负责人或之后的定时创建。',
     links.length&&'与其他任务的 '+links.length+' 条关联将暂停，关联任务不会被删除。',
     links.some(l=>l.src===id&&l.kind!=='related'&&open(task(l.dst)))&&'任务废弃期间，后续任务可跳过这项前置条件提交。',
     paused.length&&paused.length+' 项子任务将暂停自验，直至恢复上级或调整验收方式。',
