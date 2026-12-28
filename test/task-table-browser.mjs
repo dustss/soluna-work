@@ -107,6 +107,8 @@ test('全员共享桌面表格，管理员在全部任务中连续操作，窄�
     await waitClose();
     await search.fill('');
     await click('header [data-a=create]');
+    await loc('.draftFlow [name=description]:focus').waitFor();
+    await click('dialog [data-draft=manual]');
     await loc('form[data-action=create]').waitFor();
     const due=loc('dialog input[name=due]');
     const first=deadlines.earliest((await getState()).now);

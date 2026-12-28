@@ -66,6 +66,20 @@ test('公司、网页、派发、补充、变更在同一个会话内，私聊�
   assert.throws(()=>apply(2,edited,{task:result.task,action:'accept'}),/不一致/);
 });
 
+test('显式新建任务独立于上一轮进展，粘贴含任务编号的描述只生成草稿',async t=>{
+  const {ask,events,draft}=fixture(t);
+  const progress=await ask(1,'#5 今天已核对三批。',{intent:'task'},{action:'progress',body:'今天已核对三批。',certain:true});
+  const before=events();
+  const next=await ask(1,'#5 已经完成的部分要另做一份汇总。',{intent:'task'},req=>{
+    assert.deepEqual(req.history,[]);
+    assert.equal(req.previous,null);
+    return {tasks:[draft]};
+  },progress,{hint:'create'});
+  assert.equal(next.scope,'create');
+  assert(!next.applied);
+  assert.equal(events(),before);
+});
+
 test('已选任务普通进展仅原话入库，提问、否定、猜测、跨账号或高影响操作不自动提交',async t=>{
   const {ask,s,who,apply,events}=fixture(t);
   const start=events();

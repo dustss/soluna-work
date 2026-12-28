@@ -227,9 +227,6 @@ dialog .inside h1{overflow-wrap:anywhere}
  .body{padding:16px 16px calc(16px + env(safe-area-inset-bottom))}
  .cols{grid-template-columns:minmax(0,1fr)}
  .boardTabs small{display:block}
- .homeBoard>.stack{display:contents}
- .homeBoard .responses{order:1}
- .homeBoard #homeTalk{order:2}
  .homeBoard .responses.isEmpty{display:none}
  .subline .contextName{display:block}
 }

@@ -147,13 +147,12 @@ function home(){
       <div class="dateLine">${ic('CalendarDays')} ${+date().slice(5,7)} 月 ${+date().slice(8)} 日　星期${'日一二三四五六'[new Date(date()).getUTCDay()]}</div>
       ${due?`<p class="dueSummary">${ic('Clock3')}${due} 项今天到期或已逾期</p>`:''}</div>
     <div class="tripStats">${stats.map(([k,i,l,n])=>`<button data-a="stat" data-id="${k}"><span>${ic(i)}${l}</span><b>${n}</b></button>`).join('')}</div></section>
+    ${S.draftEnabled?'<section class="card" id="homeTalk" aria-label="工作对话"></section>':''}
     ${registrationNotice()}
     ${issuePage.reminder()}
     ${onboarding?`<div class="guide"><b>开始团队协作</b>${btn('添加成员','member','','outline','UserRoundPlus')}${btn('设定目标','goal','','outline','Target')}</div>`:''}
-    <div class="cols homeBoard"><div class="stack">
-    ${personalPanel(groups)}
-    ${S.draftEnabled?'<section class="card" id="homeTalk" aria-label="工作对话"></section>':''}</div><div class="stack">
-    ${panel('待我验收 <small class="num">'+review.length+'</small>',attention(review),ic('Inbox','faded'),'responses'+(review.length?'':' isEmpty'))}</div></div>`;
+    <div class="cols homeBoard">${personalPanel(groups)}
+    ${panel('待我验收 <small class="num">'+review.length+'</small>',attention(review),ic('Inbox','faded'),'responses'+(review.length?'':' isEmpty'))}</div>`;
 }
 
 function resultItem(e){

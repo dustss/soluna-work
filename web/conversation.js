@@ -143,11 +143,11 @@ function bindShortcuts(session,f,update,draft){
     pending.delete(next);update();
   };
   const picker=f.querySelector('.taskPicker select'),tag=f.querySelector('.talkTarget');
-  const manual=f.querySelector('#manualDraft');
-  let target=draft?.target||null;
-  const syncManual=()=>{manual.hidden=!target&&!field.value.startsWith('新建任务')};
+  const manual=f.querySelector('#manualDraft'),create=f.querySelector('.talkCreate');
+  let target=draft?.target||null,creating=!!draft?.creating;
+  const syncManual=()=>{manual.hidden=!target&&!creating&&!field.value.startsWith('新建任务')};
   field.addEventListener('input',syncManual);
-  session.draft=()=>({text:field.value,target});
+  session.draft=()=>({text:field.value,target,creating});
   session.syncTasks=()=>{
     const choices=S.tasks.filter(t=>open(t)&&mine(t));
     picker.innerHTML=option('',choices.length?'选择任务':'暂无可更新的任务','')+
@@ -159,18 +159,21 @@ function bindShortcuts(session,f,update,draft){
       const t=choices.find(t=>t.id===target);
       tag.querySelector('b').textContent='#'+target+' '+(t?.title||'任务已不可更新，请重新选择');
     }
+    const active=creating&&!target;
+    create.setAttribute('aria-pressed',String(active));
+    create.innerHTML=active?ic('X')+'取消新建':ic('Plus')+'新建任务';
     manual.textContent=target?'手动更新':'手动填写';
     syncManual();
-    field.placeholder=target?'这项任务有什么新进展？也可以说遇到的困难。':placeholder;
+    field.placeholder=target?'这项任务有什么新进展？也可以说遇到的困难。':
+      active?'说说要做的事，生成草稿后可以手动补充…':placeholder;
   };
   session.focus=(kind,taskId)=>{
     if(f.getAttribute('aria-busy')==='true')return notify('正在整理上一条消息');
     if(kind){
+      if(kind==='toggleCreate')creating=!!target||!creating;
+      if(kind==='create')creating=true;
+      if(kind==='sample')creating=false;
       switchTarget(taskId||null);
-      let text=field.value;
-      if(text==='新建任务：')text='';
-      if(kind==='create'&&!text.startsWith('新建任务'))text='新建任务：'+text;
-      field.value=text;
       session.syncTasks();
       update();
     }
@@ -186,7 +189,7 @@ function bindShortcuts(session,f,update,draft){
       if(!open(task(target))||!mine(task(target)))throw Error('任务已不可更新，请重新选择。');
       return {text:'#'+target+' '+text,hint:null};
     }
-    return {text,hint:text.startsWith('新建任务')?'create':null};
+    return {text,hint:creating?'create':null};
   };
   manual.onclick=()=>{
     if(target){
@@ -194,12 +197,12 @@ function bindShortcuts(session,f,update,draft){
       manualProgress(task(target),field.value);
     }else{
       compose();
-      const brief=field.value.replace(/^新建任务[：:]\s*/,'');
-      if(brief&&brief.length<=3000)dialog.querySelector('[name=brief]').value=brief;
+      fillTaskDescription(field.value.replace(/^新建任务[：:]\s*/,''));
     }
     const form=dialog.querySelector('form');
     form.returnHome=true;
     form.afterSave=()=>{
+      if(!target)creating=false;
       field.value='';switchTarget(null);update();session.syncTasks();
     };
   };
@@ -262,10 +265,10 @@ function conversationForm(host,saved=null,draft=null){
     const t=plan&&!plan.items?task(plan.taskId||id):null;
     const reason=plan&&!plan.items?(t?checkAction(t,plan.action):'请先加载任务，再核对本次操作。'):'';
     const goOn=t&&!reason&&!plan.questions?.length&&plan.body;
-    const placeholder=last?.questions?.length?'直接补充缺少的信息，可以一次回答多个问题':
-      turns.length?'继续追问、补充进展，或聊下一件事':'说说要做的事，或哪项任务有了新进展…';
+    const placeholder=last?.questions?.length?'可以一次回答多个问题，也可以手动补充':
+      turns.length?'继续追问、补充进展，或聊下一件事':'说说要安排的任务、工作进展，或直接问我…';
     const actions=last?`<div class="wrap nextActions">
-      ${plan?.items?'<button class="btn primary" id="reviewTasks" type="button">'+(plan.questions.length?'手动补全草稿':'核对并发布 '+plan.items.length+' 项任务')+'</button>':''}
+      ${plan?.items?'<button class="btn primary" id="reviewTasks" type="button">'+ic('Pencil')+'核对并补充草稿</button><small>确认后才会发布</small>':''}
       ${goOn?'<button class="btn primary" id="goConfirm" type="button">核对并'+actionNames(plan.action)+'</button>':''}
       ${last.action==='answer'&&last.body&&last.scope!=='clarify'&&(!last.artifact||last.artifact.style==='document')?'<button class="btn outline" id="toKnowledge" type="button">'+ic('BookOpen')+'整理为知识</button>':''}
       </div>${reason?'<p class="warning">'+esc(reason)+'</p>':''}`:'';
@@ -287,7 +290,7 @@ function conversationForm(host,saved=null,draft=null){
         <label class="taskPicker">${ic('Hash')}更新进展<select aria-label="选择要更新进展的任务"></select></label>
         <button class="btn primary draftGo" type="submit">${ic('Send')}发送</button></div>
       </div>
-      <div class="talkNotice"><span>明确的进展按原话公开记录，发布任务前需确认。</span>
+      <div class="talkNotice"><span>新任务先生成草稿，可手动补充。明确的进展会按原话记录到任务。</span>
         <details><summary>对话说明</summary><p>DeepSeek 按需参考你可见的公司记录和公开网页。请勿输入密钥或客户隐私。普通进展写入任务动态，沿用任务的可见范围。派发、变更、交付和验收需你确认。</p>
         <div class="sampleLine">${prompts.map((p,i)=>'<button type="button" data-say="'+i+'">'+esc(p)+'</button>').join('')}</div></details></div>
       <div class="error" role="alert"></div>
@@ -295,7 +298,7 @@ function conversationForm(host,saved=null,draft=null){
       </div></form>`;
     const f=host.querySelector('.conversationForm'),field=f.elements.words,send=f.querySelector('.draftGo'),error=f.querySelector('.error');
     let selected=null;
-    const update=()=>{selected=null;error.textContent='';send.disabled=!field.value.trim()||field.value.trim()==='新建任务：'};
+    const update=()=>{selected=null;error.textContent='';send.disabled=!field.value.trim()};
     session.id=dialogue?.id;
     if(draft)field.value=draft.text;
     field.oninput=update;update();
@@ -347,12 +350,12 @@ function conversationForm(host,saved=null,draft=null){
       send.before(stop);error.textContent='';
       try{
         const message=selected?{text:field.value}:session.message();
-        const r=await request('draft',{...message,kind:'assistant',target:id,asUser:me.id,quick:true,selected,thread:dialogue?.id,revision:dialogue?.revision},ctrl.signal);
+        const r=await request('draft',{...message,kind:'assistant',target:id,asUser:me.id,quick:message.hint!=='create',selected,thread:dialogue?.id,revision:dialogue?.revision},ctrl.signal);
         if(!r||ctrl.signal.aborted||session!==homeSession)return;
         dialogue=r.dialogue;
         if(r.applied)r.receipt={action:'progress',at:stationNow(),result:r.applied};
         if(session.draft().target&&session.pending?.has(null)){
-          draft={text:session.pending.get(null),target:null};
+          draft={text:session.pending.get(null),target:null,creating:session.draft().creating};
           session.pending.delete(null);
         }
         turns.push({input:{text:message.text,answers:[]},proposal:r,at:S.now});renderTalk();
@@ -361,7 +364,13 @@ function conversationForm(host,saved=null,draft=null){
           await refresh().catch(()=>notify('进展已记录，任务列表刷新失败，请稍后刷新。'));
         }
       }catch(ex){
-        if(ex.name!=='AbortError'){error.textContent=ex.message;error.scrollIntoView({block:'nearest'})}
+        if(ex.name!=='AbortError'){
+          if(!session.draft().target){
+            const manual=f.querySelector('#manualDraft');
+            manual.hidden=false;manual.textContent='手动建任务';
+          }
+          error.textContent=ex.message;error.scrollIntoView({block:'nearest'});
+        }
       }finally{
         if(session.abort===abort)session.abort=null;
         controls.forEach(el=>el.disabled=false);f.removeAttribute('aria-busy');send.innerHTML=html;stop.remove();

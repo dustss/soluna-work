@@ -10,7 +10,7 @@ function scheduleDeadlineCheck(){
     scheduleDeadlineCheck();
   },Date.parse(cutoff+'Z')-Date.parse(now+'Z'));
 }
-function bindDeadline(root){
+function bindDeadline(root,allowBlank=false){
   const field=root.querySelector('input[name=due]');
   const review=root.querySelector('input[name=reviewDue]');
   let last='',typing=false;
@@ -20,6 +20,7 @@ function bindDeadline(root){
     const expired=field.min&&field.min<min&&field.value&&field.value<min;
     // Reassigning even an unchanged min resets Chrome's digit buffer.
     if(field.min!==min)field.min=min;
+    if(allowBlank&&!field.value)return;
     const editing=e?.type==='input'||e?.type==='change';
     // Chrome emits both events for intermediate years such as 0002 and 0020.
     // Keep the native minimum in force while a user types a complete year.

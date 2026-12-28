@@ -251,7 +251,7 @@ function fastCreate(f){
       const text=el.title.value.trim();
       if(homeSession?.abort||homeSession?.draft().text.trim())return notify('工作对话中还有未处理的内容，请先处理。');
       close();talkHub('create');
-      if(text){const field=$('#homeTalk textarea');field.value='新建任务：'+text;field.dispatchEvent(new Event('input'))}
+      if(text){const field=$('#homeTalk textarea');field.value=text;field.dispatchEvent(new Event('input'))}
     };
     for(const select of f.querySelectorAll('select'))select.dataset.initial=select.value;
   }

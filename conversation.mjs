@@ -252,9 +252,11 @@ export async function converse(s,me,p,current,signal,ask=queryModel,search=webSe
     requireThat(live?.id===me.id&&live.manager===me.manager,'登录状态或权限已变化，请重新打开任务。',409);
     checkLive(s,c);
   };
-  const hint=!c.revision&&['create','daily'].includes(p.hint)?p.hint:null;
-  const route=unified?await routeTurn(s,me,c,{...input,hint},transcript,model,ask,signal,p.selected):
-    {scope:c.kind,taskId:c.target,query:c.kind==='web'?input.text:'',explicit:true};
+  // The explicit new-task shortcut starts a fresh draft even in a progress thread.
+  const hint=!c.revision&&p.hint==='daily'?p.hint:null;
+  const route=!unified?{scope:c.kind,taskId:c.target,query:c.kind==='web'?input.text:'',explicit:true}:
+    p.hint==='create'?{scope:'create'}:
+    await routeTurn(s,me,c,{...input,hint},transcript,model,ask,signal,p.selected);
   stillActive();
   const {scope:kind,taskId,prior,query}=route;
   const chat=['chat','web','plain'].includes(kind);
@@ -308,7 +310,7 @@ export async function converse(s,me,p,current,signal,ask=queryModel,search=webSe
     const result=await ask(model,payload,signal);
     const people=s.all('SELECT id,name,nickname,active,manager FROM people WHERE active=1'+eligible);
     // A short answer to a missing field must not silently remove the other assignments.
-    if(kind==='create'&&prior&&Array.isArray(previous)&&result?.tasks?.length===previous.length){
+    if(kind==='create'&&Array.isArray(previous)&&result?.tasks?.length===previous.length){
       for(const [i,row] of result.tasks.entries()){
         if(!row||typeof row!=='object')continue;
         const old=previous[i];

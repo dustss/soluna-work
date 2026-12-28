@@ -63,7 +63,11 @@ test('双端快捷操作、草稿隔离、真实截止时间、必交附件、�
   const note=(p,id)=>action(p,'progressTalk',id);
   const finish=(p,id)=>action(p,'finishTask',id);
   const state=p=>p.evaluate(async()=>await (await fetch('/api/state?history=all')).json());
-  const create=p=>p.locator('header [data-a=create]').click();
+  const create=async p=>{
+    await p.locator('header [data-a=create]').click();
+    await p.locator('dialog [name=description]:focus').waitFor();
+    await p.locator('dialog [data-draft=manual]').click();
+  };
   const submit=p=>p.locator('dialog .taskUpdate button[type=submit]').click();
   const done=p=>p.locator('dialog[open]').waitFor({state:'hidden'});
   const preview=async(p,name)=>{await p.locator('#toast').waitFor({state:'hidden'});await capture(p,name)};

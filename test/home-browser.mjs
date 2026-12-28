@@ -20,8 +20,9 @@ async function model(url,options){
       {intent:'task',subject:text.startsWith('样品')?'样品':''};
   }else if(!context){
     const tomorrow=new Date(Date.parse(now.slice(0,10)+'T00:00Z')+86400000).toISOString().slice(0,10);
-    answer={tasks:[{title:'整理寄样清单',owner:'我',reviewer:'陈川',due:tomorrow,
+    answer={tasks:[{title:'整理寄样清单',owner:'我',reviewer:'陈川',due:text.includes('还没定日期')?'':tomorrow,
       brief:'确认明天的寄样安排',deliverable:'寄样清单',criteria:['标明型号、数量']}],questions:[]};
+    if(text.includes('先核对地址'))answer.tasks.unshift({...answer.tasks[0],title:'核对地址',due:''});
   }else if(context.kind==='daily'){
     answer={action:'report',body:'明天跟进剩余两箱的复核。'};
   }else{
@@ -30,7 +31,7 @@ async function model(url,options){
   return Response.json({choices:[{message:{content:JSON.stringify(answer)}}]});
 }
 
-test('我的驿站从唯一入口建任务，更新进展，保留输入并隔离身份',async t=>{
+test('首页直接对话与新建任务，支持手动补充、更新进展、保留输入并隔离身份',async t=>{
   const {chromium}=createRequire(import.meta.url)(process.env.STATION_TEST_PLAYWRIGHT||'playwright');
   const dir=mkdtempSync(join(tmpdir(),'station-home-'));
   const key=join(dir,'fixture');
@@ -65,7 +66,7 @@ test('我的驿站从唯一入口建任务，更新进展，保留输入并隔�
   const size=width=>page.setViewportSize({width,height:width>600?900:844});
   const screen=async(name,fullPage=false)=>{
     await page.evaluate(()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done))));
-    const overflow=await page.evaluate(()=>[document.documentElement,...document.querySelectorAll('.stationActions,#homeTalk,.talkHeading,.wordBox .between,.workRow')]
+    const overflow=await page.evaluate(()=>[document.documentElement,...document.querySelectorAll('.stationActions,#homeTalk,.talkHeading,.wordBox .between,.workRow,dialog[open],.draftFlow,.draftChat,.refine,.cardEdit')]
       .filter(el=>el.scrollWidth>el.clientWidth+1).map(el=>el.className||el.tagName));
     assert.deepEqual(overflow,[],name);
     if(process.env.STATION_PREVIEW_DIR){
@@ -82,10 +83,11 @@ test('我的驿站从唯一入口建任务，更新进展，保留输入并隔�
     assert.equal(await loc('.reviewCard,[data-a=myReport],[data-a=evening]').count(),0);
     assert.equal(await page.getByRole('button',{name:/总结今天|整理今日汇报|留给明天/}).count(),0);
     assert(await loc('#manualDraft').isHidden());
-    assert(await loc('.personal').evaluate(el=>el.getBoundingClientRect().top<document.querySelector('#homeTalk').getBoundingClientRect().top));
+    assert(await loc('.personal').evaluate(el=>el.getBoundingClientRect().top>=document.querySelector('#homeTalk').getBoundingClientRect().bottom));
     assert.equal(await loc('.personal [data-a=progressTalk]').count(),4);
     for(const w of [390,320,360,412,540,768,880,881,1090,1440]){
       await size(w);await screen('home-'+w);
+      assert(await words.evaluate(el=>el.getBoundingClientRect().top>=0&&el.closest('.wordBox').getBoundingClientRect().bottom<=innerHeight));
       const mobile=w<=880;
       assert.equal(await loc('aside [data-a=create]').count(),0);
       assert.equal(await loc('.stationActions').isHidden(),mobile);
@@ -113,9 +115,13 @@ test('我的驿站从唯一入口建任务，更新进展，保留输入并隔�
     await click('header [data-a=menu]');
     await click('aside [data-id=home]');
     await click('#homeTalk [data-a=talkCreate]');
-    assert.equal(await words.inputValue(),'新建任务：');
+    assert.equal(await words.inputValue(),'');
+    assert.equal(await chat.locator('.talkCreate').getAttribute('aria-pressed'),'true');
     assert(await words.evaluate(el=>el===document.activeElement));
-    await words.fill('新建任务：明天我整理寄样清单，标明型号、数量，请陈川验收。');
+    await words.fill('明天我整理寄样清单，标明型号、数量，请陈川验收。');
+    await click('#homeTalk [data-a=talkCreate]');
+    assert.equal(await chat.locator('.talkCreate').getAttribute('aria-pressed'),'false');
+    await click('#homeTalk [data-a=talkCreate]');
     await click('[data-a=boardTab][data-id=later]');
     assert.deepEqual(await loc('.workItem').evaluateAll(els=>els.map(el=>Number(el.dataset.id))),[1,5]);
     await page.evaluate(()=>refresh());
@@ -167,7 +173,8 @@ test('我的驿站从唯一入口建任务，更新进展，保留输入并隔�
     assert.match(await target.innerText(),/灰色样品/);
     await words.fill('库存还差两箱，预计延期 1 天。');
     await click('#homeTalk [data-a=talkCreate]');
-    assert.equal(await words.inputValue(),'新建任务：');
+    assert.equal(await words.inputValue(),'');
+    assert.equal(await chat.locator('.talkCreate').getAttribute('aria-pressed'),'true');
     assert(await target.isHidden());
     await picker.selectOption('2');
     assert.equal(await words.inputValue(),'库存还差两箱，预计延期 1 天。');
@@ -224,6 +231,7 @@ test('我的驿站从唯一入口建任务，更新进展，保留输入并隔�
     await submit();
     await chat.locator('.error').waitFor();
     assert.equal(await words.inputValue(),'重试输入');
+    assert(await chat.locator('#manualDraft').isVisible());
     await picker.selectOption('2');
     assert.equal(await words.inputValue(),'');
     await words.fill('只属于任务二');
@@ -236,12 +244,102 @@ test('我的驿站从唯一入口建任务，更新进展，保留输入并隔�
     assert.equal(await words.inputValue(),'重试输入');
     assert.equal(await chat.locator('.error').textContent(),'');
     assert.equal(await target.isVisible(),false);
+    // Creation is a dedicated conversation. It must not consume the pending home message.
+    await click('header [data-a=create]');
+    const description=loc('dialog [name=description]'),refine=loc('dialog [name=refine]');
+    const review=loc('dialog .draftFlow[data-step=review]');
+    await description.waitFor();
+    assert.equal(await description.inputValue(),'');
+    assert(await description.evaluate(el=>el===document.activeElement));
+    await description.fill('重试输入');
+    await click('dialog .draftGo');
+    await loc('dialog .error:not(:empty)').waitFor();
+    assert.equal(await description.inputValue(),'重试输入');
+    await click('dialog [data-draft=manual]');
+    assert.equal(await loc('dialog [name=title]').inputValue(),'重试输入');
+    assert.equal(await loc('dialog [name=brief]').inputValue(),'重试输入');
+    await page.keyboard.press('Escape');await closed();
+    const before=(await state()).tasks.length;
+    await click('header [data-a=create]');
+    await description.fill('我整理寄样清单，请陈川验收，还没定日期');
+    await description.dispatchEvent('keydown',{key:'Enter',isComposing:true,ctrlKey:true});
+    assert(await description.isEnabled());
+    await description.press('Control+Enter');
+    await review.waitFor();
+    assert.equal(messages.at(-1).kind,'create');
+    assert(!messages.at(-1).thread);
+    const thread=messages.length;
+    assert.equal(await review.locator('[name=due]').inputValue(),'');
+    assert.match(await review.locator('.needReply').innerText(),/截止日期/);
+    assert.equal((await state()).tasks.length,before);
+    await size(320);await screen('task-question');
+    await click('dialog [data-draft=edit]');
+    assert(await review.locator('[name=due]').evaluate(el=>el===document.activeElement));
+    await review.locator('[name=title]').fill('核对寄样箱数');
+    await review.locator('[name=owner]').selectOption('3');
+    await review.getByText('更多设置',{exact:false}).first().click();
+    await review.locator('[name=context]').fill('只在手工表单填写的背景');
+    await review.locator('[name=scope]').fill('仅核对样品');
+    await review.locator('[name=priority]').selectOption('1');
+    await review.getByText('添加任务附件').click();
+    await review.locator('[name=files]').setInputFiles({name:'boxes.txt',mimeType:'text/plain',buffer:Buffer.from('demo')});
+    await review.locator('[name=restricted]').check();
+    await refine.fill('改成明天提交');
+    await click('dialog .draftGo');
+    assert.match(await review.locator('.error').innerText(),/未发送/);
+    assert.equal((await state()).tasks.length,before);
+    await click('dialog [data-refine]');
+    await review.locator('.human').filter({hasText:'改成明天提交'}).waitFor();
+    assert.equal(messages[thread].revision,1);
+    assert(messages[thread].thread);
+    assert(!/只在手工|boxes.txt|核对寄样箱数/.test(JSON.stringify(messages[thread])));
+    assert.equal(await review.locator('[name=title]').inputValue(),'核对寄样箱数');
+    assert.equal(await review.locator('[name=owner]').inputValue(),'3');
+    assert(await review.locator('[name=due]').inputValue());
+    assert(await review.locator('[name=restricted]').isChecked());
+    assert.equal(await review.locator('[name=files]').evaluate(el=>el.files.length),1);
+    await size(390);await screen('task-review');
+    await review.locator('[name=requirements]').fill('按型号确认箱数并交清单');
+    await click('dialog .draftGo');
+    await loc('dialog .taskDetail h1').filter({hasText:'核对寄样箱数'}).waitFor();
+    const after=await state(),posted=after.tasks.find(t=>t.title==='核对寄样箱数');
+    assert.equal(after.tasks.length,before+1);
+    assert.equal(posted.owner,3);
+    assert.equal(posted.reviewer,2);
+    assert.equal(posted.context,'只在手工表单填写的背景');
+    assert.equal(posted.scope,'仅核对样品');
+    assert.equal(posted.priority,1);
+    assert.equal(posted.criteria,'按型号确认箱数并交清单');
+    assert(after.files.some(file=>file.filename==='boxes.txt'&&file.restricted));
+    await page.keyboard.press('Escape');await closed();
+    assert.equal(await words.inputValue(),'重试输入');
+    await size(1440);
     await words.fill('不要带到另一个账号');
     await click('header [data-a=demoRoles]');
     await click('dialog [data-a=demo][data-id=chen]');
     await loc('.welcome').filter({hasText:'陈川'}).waitFor();
     assert.equal(await words.inputValue(),'');
     assert.equal(await loc('.turns').count(),0);
+    // Dropping a sibling card must not reset visibility or move a file during a later reply.
+    await click('header [data-a=create]');
+    await description.fill('我先核对地址，再整理寄样清单。');
+    await click('dialog .draftGo');
+    const drafts=review.locator('.draftCard');
+    await drafts.nth(1).waitFor();
+    if(!await drafts.nth(1).evaluate(el=>el.open))await drafts.nth(1).locator('summary').first().click();
+    await drafts.nth(1).locator('[name=audienceMode]').selectOption('related');
+    await drafts.nth(1).getByText('添加任务附件').click();
+    await drafts.nth(1).locator('[name=files]').setInputFiles({name:'list.txt',mimeType:'text/plain',buffer:Buffer.from('demo')});
+    await drafts.nth(1).locator('[name=restricted]').check();
+    await drafts.first().locator('.dropDraft').click();
+    assert.equal(await drafts.count(),1);
+    await refine.fill('我明天整理寄样清单。');
+    await click('dialog [data-refine]');
+    await review.locator('.human').filter({hasText:'我明天'}).waitFor();
+    assert.equal(await drafts.locator('[name=audienceMode]').inputValue(),'related');
+    assert(await drafts.locator('[name=restricted]').isChecked());
+    assert.equal(await drafts.locator('[name=files]').evaluate(el=>el.files[0].name),'list.txt');
+    await page.keyboard.press('Escape');await closed();
     // A first-time user can create a task without an existing progress target.
     await page.route('**/api/state?*',async route=>{
       const response=await route.fetch();
@@ -253,12 +351,12 @@ test('我的驿站从唯一入口建任务，更新进展，保留输入并隔�
     assert(await picker.isHidden());
     await screen('home-empty');
     await click('#homeTalk [data-a=talkCreate]');
-    await words.fill('新建任务：核对下周到货数量');
+    await words.fill('核对下周到货数量');
     await size(881);
     await loc('header [data-a=create]').waitFor();
     await size(320);
     await chat.locator('[data-a=talkCreate]').waitFor();
-    assert.equal(await words.inputValue(),'新建任务：核对下周到货数量');
+    assert.equal(await words.inputValue(),'核对下周到货数量');
     await click('#manualDraft');
     assert.equal(await loc('dialog [name=brief]').inputValue(),'核对下周到货数量');
     assert.deepEqual(errors,[]);

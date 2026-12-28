@@ -148,11 +148,12 @@ export function act(s,me,p,files=[],demo=false,uploads=[]){
   };
   const latestOutput=id=>get("SELECT id,actor FROM events WHERE task=? AND kind='output' ORDER BY id DESC LIMIT 1",id);
   const text=(n=3000,req=true)=>str(p,'body',n,req);
-  const attach=ev=>{
-    for(const f of files)run('INSERT INTO attachments(event,filename,bytes,key,restricted) VALUES(?,?,?,?,?)',ev,f.filename,f.bytes,f.key,p.restricted?1:0);
+  const attach=(ev,selected=files,restricted=p.restricted)=>{
+    for(const f of selected)run('INSERT INTO attachments(event,filename,bytes,key,restricted) VALUES(?,?,?,?,?)',ev,f.filename,f.bytes,f.key,restricted?1:0);
   };
   if(['help','commit','extension','resolve','reject','withdraw'].includes(kind))
     throw new InputError('请刷新任务，在「更新进展」中说明困难或延期原因和预计天数。');
+  if(kind==='publishDrafts')return publishDrafts(s,me,p,who,files,attach);
   if(files.length)check(['create','meetingPublish','progress','comment','material','output','question','decision'].includes(kind),'此操作不接受附件');
   if(['meetingNew','meetingNote','meetingRevise','meetingPublish','meetingDelete'].includes(kind)){
     if(kind==='meetingPublish'&&files.length)check(p.items?.length===1,'批量发布不支持附同一文件');
@@ -208,7 +209,6 @@ export function act(s,me,p,files=[],demo=false,uploads=[]){
     return result;
   }
   if(kind==='create'||kind==='edit')return publish(s,me,p,who,attach);
-  if(kind==='publishDrafts')return publishDrafts(s,me,p,who);
   if(kind==='order')return orderWork(s,me,p);
   const {table,hidden}=taskAccess(s,me);
   const t=get('SELECT t.*,a.* FROM '+table+' t JOIN agreements a ON a.task=t.id WHERE t.id=?',Number(p.task)||0);

@@ -59,6 +59,16 @@ test('会议事项原话和虚构追问按轮保存，可接续三轮，确认�
   write(2,{...spec,action:'edit',task:result.task,version:1,owner:5,helpers:[]});
   assert.throws(()=>raw(1,last));assert.throws(()=>raw(3,last));assert.equal(raw(5,last).id,detail.id);
 });
+test('新建任务对话只补日期时保留上一轮指定的负责人、协作人和验收人',async t=>{
+  const {ask,model}=fixture(t);
+  const first=await ask(2,{kind:'create',text:'林晓负责，周宁协作，交给我验收。'},{tasks:[{...model,due:''}]});
+  const second=await ask(2,{kind:'create',text:'明天'},{tasks:[{...model,owner:'',reviewer:'',helpers:[]}]},first);
+  const [item]=second.items;
+  assert.equal(item.owner,1);
+  assert.deepEqual(item.helpers,[3]);
+  assert.equal(item.reviewer,2);
+  assert.equal(item.due,today(1));
+});
 test('草稿确认只提交合并后的交付要求并保留确认原文',async t=>{
   const {ask,model,publish,s,person,raw}=fixture(t);
   const r=await ask(2,{text:'林晓负责盘点，明天下午三点前交表，我验收。'},{tasks:[model]});
@@ -109,6 +119,25 @@ test('批量发布整体回滚，关联上游，防止重发和越权指派',asy
   assert.equal(s.get('SELECT kind FROM links WHERE src=2 AND dst=3').kind,'before');
   assert.deepEqual(publish(r).tasks,[2,3]);
   assert.equal(s.get('SELECT count(*) n FROM tasks').n,3);
+});
+test('手动补充的附件按草稿分别保存，数量不符整批回滚，受限文件仍按任务参与人过滤',async t=>{
+  const {ask,model,write,s,person,raw}=fixture(t);
+  const r=await ask(2,{text:'林晓负责清点，周宁负责复核，我验收。'},{tasks:[model,{...model,owner:'周宁',title:'复核数量'}]});
+  const items=r.items.map((item,i)=>({...item,fileCount:1,restricted:i===0}));
+  const files=['盘点','复核'].map(name=>({filename:name+'.txt',bytes:4,key:name}));
+  const save=items=>write(2,{action:'publishDrafts',asUser:2,confirmed:true,request:r.dialogue.request,items},r,files);
+  for(const fileCount of [-1,0,2,1.5,'1']){
+    assert.throws(()=>save([items[0],{...items[1],fileCount}]),/附件/);
+  }
+  assert.throws(()=>save([items[0],{...items[1],restricted:'false'}]),/可见范围/);
+  assert.equal(s.get('SELECT count(*) n FROM tasks').n,1);
+  assert.equal(s.get('SELECT count(*) n FROM attachments').n,0);
+  const {tasks}=save(items);
+  const rows=s.all('SELECT e.task,a.filename,a.restricted FROM attachments a JOIN events e ON a.event=e.id ORDER BY e.task');
+  assert.deepEqual(rows.map(row=>Object.values(row)),[[tasks[0],'盘点.txt',1],[tasks[1],'复核.txt',0]]);
+  assert.deepEqual(state(s,person(5),true).files.map(f=>f.filename),['复核.txt']);
+  assert.equal(state(s,person(1),true).files.length,2);
+  assert(!JSON.stringify(raw(2,r)).includes('盘点.txt'));
 });
 test('草稿不推定主管验收，明确要求验收时必须选人，取消后可直接完成',async t=>{
   const {ask,model,publish,s,write}=fixture(t);

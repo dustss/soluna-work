@@ -51,6 +51,10 @@ test('员工手机派任务，电脑接单并记录进度，发起人通过待�
     }
   };
   const sender=await open('lin',true);
+  await sender.locator('dialog [name=description]:focus').waitFor();
+  assert.equal(await sender.locator('dialog [name=title]').count(),0);
+  await capture(sender,'new-chat');
+  await sender.locator('dialog [data-draft=manual]').tap();
   const form=sender.locator('dialog form[data-action=create]');
   const title='核对明天发货的样品箱数';
   assert.equal(await form.locator('[name=owner]').inputValue(),'1');

@@ -8,7 +8,14 @@ dialog.taskDraft{width:min(666px,95vw);overscroll-behavior:contain}
 .draftBody{padding:22px 25px 24px;gap:15px}
 .draftBody>*{min-width:0}.draftBody label{grid-template-columns:minmax(0,1fr)}.draftBody .check{display:flex}
 .draftBody input:not([type=checkbox]),.draftBody textarea,.draftBody select{width:100%;min-width:0}
-.draftBody .refine input{flex:1}
+.draftChat{display:grid;grid-template-columns:minmax(0,1fr);gap:10px;border-bottom:1px solid var(--line);padding-bottom:16px}
+.draftChat .human{max-height:118px;overflow:auto}
+.draftChat .response small{display:flex;align-items:center;gap:6px}
+.refine textarea{min-height:44px;flex:1;line-height:1.5;resize:vertical}
+.refine .btn{flex:none;min-height:44px}
+.draftFlow .btn:disabled{opacity:.5;cursor:default}
+.draftFlow .error:empty{display:none}
+.draftFlow .error{scroll-margin-block:90px}
 .draftHeading{color:var(--green)}.draftHeading h3,.draftPrompt{font-size:16px;margin:0;color:var(--text);font-weight:600}
 .draftIntro{margin-top:-9px}.draftTopic,.posted{padding:12px 14px;border-radius:9px;background:#eff7f1;color:#31564b}
 .draftNote,.draftBody .warning{font-size:12px}
@@ -17,11 +24,15 @@ dialog.taskDraft{width:min(666px,95vw);overscroll-behavior:contain}
 .wordBox textarea{border:0;outline:0;line-height:1.72;padding:1px 2px 6px;font-size:15px;min-height:69px}
 .wordBox .between span{color:var(--green);font-size:12px;font-weight:550;display:flex;align-items:center;gap:5px}
 .wordBox .between{padding-top:8px;gap:4px}.wordBox .between span .ic{width:15px}
-.draftFlow .wordBox textarea{min-height:154px}
+.draftFlow .wordBox textarea{min-height:106px;display:block;font-size:16px}
+.draftFlow .draftIntro{font-size:13px;line-height:1.6}
+.draftFlow .wordBox:focus-within textarea{box-shadow:none}
+.draftFlow .wordBox .between{flex-wrap:wrap}
+.draftFlow .wordCount{margin-left:auto}
 .draftGo:disabled,.sampleLine :disabled{cursor:default;opacity:.5}.sampleLine{font-size:12px;color:var(--muted);flex-wrap:wrap;gap:7px}
 .sampleLine>button{background:#f5f8f6;border:1px solid #e5ece8;border-radius:8px;padding:5px 9px;color:#41655c}
 .sampleLine>button:hover{background:#e9f3ee}
-.intent select{padding:7px 9px;font-size:13px}.question{background:var(--wash);padding:12px 14px;border-radius:10px;font-size:14px;gap:8px}
+.intent select{padding:7px 9px;font-size:13px}
 .draftCard{border:1px solid #dce6df;border-radius:11px;background:white}
 .draftCard>summary{display:flex;align-items:flex-start;list-style:none;cursor:pointer;gap:11px;padding:14px}
 .draftCard>summary::-webkit-details-marker{display:none}
@@ -51,6 +62,12 @@ dialog.taskDraft{width:min(666px,95vw);overscroll-behavior:contain}
 @media(max-width:570px){
  .draftBody{padding:16px 14px;gap:12px}.taskDraft .btn{padding:7px 10px}.taskDraft .footer,.taskDraft .dialogtop{padding:10px 12px}
  .refine .btn{padding:7px}
+ .draftFlow :is(.intent select,.btn){min-height:44px}
+ .draftFlow .refine textarea{font-size:16px;padding:9px}
+ .draftFlow .refine .ic{display:none}
+ .draftFlow .sampleLine{gap:6px}
+ .draftFlow .sampleLine>span{display:none}
+ .draftFlow .sampleLine>button{padding:7px 9px}
 
  .cardEdit{padding:12px}.cardEdit .pair{gap:6px}.draftCard>summary{padding:11px;gap:7px}
  .draftBody select{padding:9px 5px;font-size:13px}.wordBox{padding:10px}.wordBox textarea{font-size:14px}
@@ -73,17 +90,17 @@ dialog.taskDraft{width:min(666px,95vw);overscroll-behavior:contain}
 .conversationForm .turns .optional[open]{padding-bottom:8px}
 .conversationForm .threadList>button{text-align:left}
 
-/* The dashboard keeps the same conversation in view alongside the task list. */
-#homeTalk{padding:12px 20px 13px}
+/* The first screen keeps the composer above both the work queue and reviews. */
+#homeTalk{padding:14px 20px 15px;margin-bottom:20px}
 .talkHeading,.taskPicker,.talkTarget,.talkNotice{display:flex;align-items:center}
 .talkHeading{gap:8px;margin-bottom:8px}
 .talkHeading h2 .ic{color:#b77723}
 .talkHeading .btn{font-size:12px;padding:4px 6px;color:#526c61}
 #homeTalk .draftBody{padding:0;gap:10px}
-#homeTalk .wordBox{padding:10px 12px 9px;scroll-margin:12px}
+#homeTalk .wordBox{padding:10px 12px 9px;scroll-margin:80px 0 12px}
 #homeTalk .wordBox textarea{display:block;resize:vertical;min-height:50px;padding:1px 2px;font-size:16px;line-height:1.5}
 #homeTalk .wordBox textarea::placeholder{color:#74857d;font-size:14px}
-#homeTalk .wordBox .between{justify-content:flex-end;padding-top:5px}
+#homeTalk .wordBox .between{justify-content:flex-end;padding-top:6px;gap:8px}
 #homeTalk [aria-busy=true] .wordBox :is(.taskPicker,.talkCreate){display:none}
 #homeTalk .turns{max-height:min(42dvh,380px);overflow:auto;scroll-padding-block:8px;gap:14px;padding:5px 5px 5px 0;scrollbar-width:thin}
 #homeTalk .response.posted{gap:3px;padding:9px 12px;border-radius:4px 12px 12px 12px}
@@ -95,6 +112,7 @@ dialog.taskDraft{width:min(666px,95vw);overscroll-behavior:contain}
 .taskPicker{position:relative;overflow:hidden}
 #homeTalk form:not([aria-busy=true]) .wordBox .draftGo{margin-left:auto}
 .taskPicker:hover,.talkCreate:hover{background:#e3efe6}
+.talkCreate[aria-pressed=true]{background:#e2f3e9;box-shadow:inset 0 0 0 1px #79ac94}
 .taskPicker .ic,.talkCreate .ic{width:15px;height:15px}
 .taskPicker select{position:absolute;inset:0;height:100%;opacity:0}
 .taskPicker:focus-within{outline:2px solid #6eb29d}
@@ -111,16 +129,14 @@ dialog.taskDraft{width:min(666px,95vw);overscroll-behavior:contain}
  #homeTalk{padding:9px 14px 12px}
  .taskPicker,.talkCreate{font-size:12px;padding:5px 7px}
 }
-@media(min-width:881px){
- .talkCreate{display:none}
-}
 @media(max-width:880px){
+ #homeTalk{margin-bottom:14px}
  #homeTalk .wordBox .between{gap:7px;flex-wrap:wrap}
  #homeTalk .wordBox .between>*{min-height:44px;min-width:44px;flex-shrink:0}
 }
 @media(max-width:540px){
  #homeTalk{padding:7px 12px 10px}
- .talkHeading{gap:3px;margin-bottom:5px}
+ .talkHeading{gap:3px;margin-bottom:5px;flex-wrap:wrap}
  .talkHeading h2{gap:5px;font-size:16px;white-space:nowrap}
  .talkHeading .btn{padding:4px;white-space:nowrap}
  #homeTalk .draftBody{gap:8px}

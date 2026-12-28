@@ -108,13 +108,16 @@ async function refresh(quiet=false,followLink=false){
   }
   // Leave the keyboard and IME alone while a member is writing on the dashboard.
   if(quiet&&document.activeElement?.matches('#wxLookup,#goalSearch,#findEntry,.issueFilters input,.issueFilters select'))return;
-  if(quiet&&homeSession&&document.activeElement?.matches('#homeTalk textarea:focus'))return;
+  const writing=document.activeElement?.matches('#homeTalk textarea');
+  if(quiet&&writing&&document.activeElement.value)return;
   const previousId=S?.events[0]?.id||0;
   const recent=quiet&&S?.me===r.me?r.events.filter(e=>e.id>previousId&&e.actor!==r.me&&e.target===r.me&&
     (['accept','recognize','thanks','adopt'].includes(e.kind)||['output','reviewHandoff'].includes(e.kind)&&r.tasks.some(t=>t.id===e.task&&t.status==='review'&&t.reviewer===r.me))):[];
   S=r;stateReceivedAt=Date.now();me=personOf(r.me);workNotes.sync();if(S.accepting!==undefined)canApply=S.accepting;render();
   if(issueEntry&&page==='issues'&&entry!=='issues')await issuePage.click(entry==='issue-new'?'new':'open',entry.slice(6));
-  if(entry==='new')compose();
+  if((quiet&&writing||route&&(!entry||entry==='today')&&matchMedia('(pointer:fine)').matches)&&!dialog.open)
+    $('#homeTalk textarea')?.focus({preventScroll:true});
+  if(entry==='new')newTask();
   if(entry==='talk'){
     if(S.draftEnabled)talkHub();
     else notify('当前未启用工作对话，可直接打开任务记录进展。');
@@ -396,10 +399,8 @@ async function act(a,id){
     case 'restoreTask':return restoreTask(+id);
     case 'clearTaskFilters':resetTaskFilters({stage:taskStage});break;
     case 'split':return newTask(+id);
-    case 'create':
-      if(canManageTable())return tableEditor();
-      return compose();
-    case 'talkCreate':return talkHub('create');
+    case 'create':return newTask();
+    case 'talkCreate':return homeSession.focus('toggleCreate');
     case 'progressTalk':return openQuick(task(id),'progress');
     case 'finishTask':return openQuick(task(id),'output');
     case 'talks':return conversationHistory(+id);

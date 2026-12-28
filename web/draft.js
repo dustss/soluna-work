@@ -1,6 +1,23 @@
+// Keep the user's own words available even if the model is unavailable.
+function fillTaskDescription(text){
+  const words=text.trim(),f=dialog.querySelector('form');
+  if(!words)return;
+  const {title,brief}=f.elements;
+  if(words.length<=title.maxLength&&!words.includes('\n'))title.value=words;
+  const extra=f.querySelector('.extraTerms');
+  if(extra)extra.open=true;
+  if(words.length<=3000)brief.value=words.replace(/\s*\n\s*/g,' ');
+  else brief.closest('label').before(Object.assign(document.createElement('p'),{textContent:words,className:'bodytext'}));
+}
+
 // Only explicit confirmation publishes a private draft.
 function newTask(parent=null,goal=null,saved=null,prefill=''){
-  if(!S.draftEnabled)return compose(null,parent,goal);
+  function manualTask(text){
+    if(!parent&&!goal&&canManageTable())tableEditor();
+    else compose(null,parent,goal);
+    fillTaskDescription(text);
+  }
+  if(!S.draftEnabled)return manualTask(prefill);
   const parentTask=parent?task(parent):null;
   const seedGoals=goal?[goal]:parentTask?.goals||[];
   const topic=parentTask?'拆分自「'+parentTask.title+'」':goal?'关联目标「'+S.goals.find(g=>g.id===goal)?.name+'」':'';
@@ -12,7 +29,7 @@ function newTask(parent=null,goal=null,saved=null,prefill=''){
     '明天我要先整理一份样品库存表，按型号列出现货和预留量。拿到库存表后，我再给销售做一份发货排期，列明各批次的日期和数量，后天交付。'+(S.demo?'两份都请陈川验收。':''),
     '我想把样品交付前经常漏掉的事情整理一下，方便下次寄样时同事直接照着用。'
   ];
-  let text=saved?.turns[0]?.input.text||prefill,intent=saved?.turns.at(-1)?.input.intent||'auto',answers=[],drafts=[],questions=[];
+  let intent=saved?.turns.at(-1)?.input.intent||'auto',drafts=[],questions=[];
   let dialogue=saved?{id:saved.id,revision:saved.revision,request:crypto.randomUUID()}:null;
   const turns=saved?.turns.slice()||[];
   function restore(r){
@@ -28,7 +45,6 @@ function newTask(parent=null,goal=null,saved=null,prefill=''){
       t.input.answers.map(a=>'<small>'+esc(a.question)+'</small>'+esc(a.answer)).join('')+'</div>').join(''));
   }
   const tool=(label,action,icon='')=>`<button type="button" class="btn ghost" data-draft="${action}">${icon?ic(icon):''}${label}</button>`;
-  const manual=()=>tool('手动填写','manual','Pencil');
   const submit=(label,icon)=>`<button class="btn primary draftGo" type="submit">${ic(icon)}${label}</button>`;
   function frame(step,body,footer,head=''){
     show(`<form class="draftFlow" data-step="${step}" novalidate>
@@ -44,7 +60,7 @@ function newTask(parent=null,goal=null,saved=null,prefill=''){
       const error=f.querySelector('.error');error.textContent='';
       try{
         if(step==='review'&&e.submitter?.dataset.refine!=='yes'){
-          if(f.elements.refine?.value.trim())throw Error('还有补充内容未整理，请先按这句话调整或清空补充。');
+          if(f.elements.refine?.value.trim())throw Error('还有未发送的补充，请先发送或清空后再发布。');
           await publishBatch(f);
         }
         else await organize(f,step);
@@ -53,35 +69,38 @@ function newTask(parent=null,goal=null,saved=null,prefill=''){
         error.textContent=ex.message;error.scrollIntoView({block:'nearest'});
       }
     };
-    if(step==='review')f.onkeydown=e=>{
-      if(e.key==='Enter'&&!e.isComposing&&e.target.tagName==='INPUT'){
-        e.preventDefault();if(e.target.name==='refine')f.requestSubmit(f.querySelector('[data-refine]'));
-      }
+    f.onkeydown=e=>{
+      if(e.key!=='Enter'||e.isComposing||e.keyCode===229)return;
+      if(e.target===f.elements.description||e.target===f.elements.refine){
+        if(e.shiftKey||!(e.metaKey||e.ctrlKey||matchMedia('(pointer:fine)').matches))return;
+        e.preventDefault();
+        const send=f.querySelector(step==='describe'?'.draftGo':'[data-refine]');
+        if(!send.disabled)f.requestSubmit(send);
+      }else if(e.target.tagName==='INPUT')e.preventDefault();
     };
     f.onclick=e=>{
-      const button=e.target.closest('[data-draft]');if(!button)return;
-      const action=button.dataset.draft;
-      if(action==='manual'){
-        if(step==='describe')text=f.elements.description.value;
-        compose(null,parent,goal);
-        if(text.trim()){
-          const field=dialog.querySelector('[name=brief]');
-          if(text.trim().length<=3000)field.value=text.trim().replace(/\s*\n\s*/g,' ');
-          else field.closest('label').before(Object.assign(document.createElement('p'),{textContent:text, className:'bodytext'}));
-        }
-      }else if(action==='resume')return openTalk(saved.id).catch(e=>notify(e.message));
-      else if(action==='back')describe();
-      else if(action==='review')review();
+      const action=e.target.closest('[data-draft]')?.dataset.draft;
+      if(action==='manual')manualTask(f.elements.description.value);
+      if(action==='resume')close();
+      if(action==='edit'){
+        const cards=[...f.querySelectorAll('.draftCard')];
+        const card=cards.find(node=>node.querySelector('.cardDigest em'))||cards[0];
+        card.open=true;
+        const field=[...card.querySelectorAll('[name=title],[name=owner],[name=due],[name=reviewer],[name=brief],[name=requirements]')]
+          .find(el=>!el.disabled&&!el.value.trim())||card.querySelector('[name=title]');
+        field.focus();field.scrollIntoView({block:'center'});
+      }
     };
     return f;
   }
   function describe(){
-    const f=frame('describe',`<label class="draftPrompt" for="workWords">要做什么工作？</label>
-      <div class="wordBox"><textarea id="workWords" name="description" maxlength="8000" rows="6" placeholder="直接粘贴一段讨论，或写下你想完成的事。可以带上负责人、交付时间和结果要求。">${esc(text)}</textarea>
-      <div class="between"><span>${ic('Sparkles')} DeepSeek</span><small class="wordCount"></small></div></div>
+    const f=frame('describe',`<div class="draftHeading">${ic('Sparkles')}<label class="draftPrompt" for="workWords">想安排什么任务？</label></div>
+      <p class="draftIntro">说说要做的事，生成草稿后可以继续对话，也可以手动补充。</p>
+      <div class="wordBox"><textarea id="workWords" name="description" maxlength="8000" rows="4" placeholder="例如，明天我来盘点样品，整理一份按型号分类的库存表。">${esc(prefill)}</textarea>
+      <div class="between"><span>只生成草稿，确认后才发布</span><small class="wordCount"></small></div></div>
       <div class="sampleLine"><span>试试示例</span>${['一项任务','多人交接','信息待补充'].map((v,i)=>`<button type="button" data-example="${i}">${i===1&&!demoLead?'两项交接':v}</button>`).join('')}</div>
-      <p class="draftNote">描述和补充会发送给 DeepSeek 并保留在「工作对话」。发布前仅自己可见。</p>`,
-      `<label class="intent"><select aria-label="任务拆分方式" name="intent">${[['auto','自动判断'],['single','保留一项'],['split','拆成多项']].map(([v,l])=>option(v,l,intent)).join('')}</select></label><div class="grow"></div>${submit('整理成草稿','Sparkles')}`,manual());
+      <p class="draftNote">对话内容会发送给 DeepSeek，保存在「工作对话」的历史记录里。发布前仅自己可见。</p>`,
+      `<label class="intent"><select aria-label="任务拆分方式" name="intent">${[['auto','自动判断'],['single','保留一项'],['split','拆成多项']].map(([v,l])=>option(v,l,intent)).join('')}</select></label><div class="grow"></div>${submit('发送','Send')}`,tool('手动填写','manual','Pencil'));
     const field=f.elements.description;
     function count(){
       f.querySelector('.wordCount').textContent=field.value.length+' / 8000';
@@ -93,35 +112,23 @@ function newTask(parent=null,goal=null,saved=null,prefill=''){
     };
     field.oninput=count;count();field.focus();
   }
-  function clarify(){
-    const f=frame('clarify',`<div class="draftHeading">${ic('MessageCircle')}<h3>还需要确认${questions.length===1?'一点':'两点'}</h3></div>
-      <p>已整理出 ${drafts.length} 项草稿。可以直接用一句话回答，也可以稍后在草稿里修改。</p>
-      ${questions.map((q,i)=>`<label class="question"><small>${drafts.length>1?'任务 '+q.task+' · ':''}${esc(drafts[q.task-1]?.title)}</small>
-        ${esc(q.question)}<input name="answer${i}" maxlength="800" placeholder="${q.field==='due'?'例如，明天':'写下补充信息'}" autocomplete="off"></label>`).join('')}
-      ${original()}`,
-      tool('直接改草稿','review')+'<div class="grow"></div>'+submit('补充后整理','ArrowRight'),tool('修改描述','back'));
-    const enable=()=>f.querySelector('.draftGo').disabled=!questions.some((q,i)=>f.elements['answer'+i].value.trim());
-    f.oninput=enable;enable();f.elements.answer0.focus();
+  // Manual fields are local to the form. Keep them across follow-ups and removals.
+  function manualChanges(card,i){
+    const changes={...drafts[i].manual};
+    for(const [key,value] of Object.entries(readCard(card))){
+      if(JSON.stringify(card.initial[key])!==JSON.stringify(value))changes[key]=value;
+    }
+    return changes;
   }
   async function organize(f,step){
-    let message,edits=[];
-    answers=[];
-    if(step==='describe'){
-      text=f.elements.description.value;intent=f.elements.intent.value;
-      if(!text.trim())return;
-      message=text;
-    }else if(step==='review'){
-      message=f.elements.refine.value;
-      if(!message.trim())return f.elements.refine.focus();
-      edits=[...f.querySelectorAll('.draftCard')].map((card,i)=>Object.fromEntries(
-        Object.entries(readCard(card)).filter(([k,v])=>k==='due'?v!==card.querySelector('[name=due]').defaultValue:
-          JSON.stringify(drafts[i][k]??(v===null?null:typeof v==='boolean'?false:''))!==JSON.stringify(v))));
-    }else{
-      answers=questions.map((q,i)=>({...q,answer:f.elements['answer'+i].value})).filter(a=>a.answer.trim());
-      if(!answers.length)return review();
-      message='补充上一轮问题的回答';
-    }
-    const go=f.querySelector('.draftGo'),original=go.innerHTML;
+    const start=step==='describe';
+    const field=start?f.elements.description:f.elements.refine;
+    const message=field.value;
+    if(!message.trim())return field.focus();
+    if(start)intent=f.elements.intent.value;
+    const cards=[...f.querySelectorAll('.draftCard')];
+    const edits=cards.map(manualChanges);
+    const go=f.querySelector(start?'.draftGo':'[data-refine]'),original=go.innerHTML;
     const enabled=Array.from(f.elements).filter(el=>!el.disabled&&el.dataset.a!=='close');
     const ctrl=new AbortController(),abort=()=>ctrl.abort();
     dialog.addEventListener('close',abort,{once:true});
@@ -130,31 +137,36 @@ function newTask(parent=null,goal=null,saved=null,prefill=''){
     const stop=document.createElement('button');stop.type='button';stop.className='btn ghost';stop.textContent='停止';stop.onclick=abort;
     go.before(stop);
     try{
-      const r=await request('draft',{kind:'create',text:message,intent,answers,parent,goal,asUser:me.id,
+      const r=await request('draft',{kind:'create',text:message,intent,parent,goal,asUser:me.id,
         thread:dialogue?.id,revision:dialogue?.revision},ctrl.signal);
       if(!r||!f.isConnected||ctrl.signal.aborted)return;
-      dialogue=r.dialogue;turns.push({input:{text:message,answers}});
-      const prior=drafts;
-      restore(r);
-      for(const [i,changes] of edits.entries()){
-        if(!Object.keys(changes).length)continue;
-        const d=drafts.length===prior.length&&drafts[i];
-        if(d&&(drafts.length===1||prior[i].title===d.title)){
-          Object.assign(d,changes);
-          d.warnings.push('已保留本轮手动修改，请核对与新指令是否一致。');
-        }else drafts[0].warnings.push('任务结构有变化，请重新核对此前的手动修改。');
+      dialogue=r.dialogue;turns.push({input:{text:message,answers:[]}});
+      if(edits.some((manual,i)=>(Object.keys(manual).length||cards[i].querySelector('[name=files]').files.length)&&
+          (r.items.length!==drafts.length||drafts.length>1&&drafts[i].title!==r.items[i].title))){
+        // A split or reorder must never move private files or permissions to a different task.
+        throw Error('任务数量或顺序变了，已保留原表单和附件。请清空补充输入框，直接在草稿里调整。');
       }
-      if(questions.length)clarify();else review();
+      restore(r);
+      for(const [i,manual] of edits.entries()){
+        const upload=cards[i].querySelector('[name=files]');
+        if(!Object.keys(manual).length&&!upload.files.length)continue;
+        const d=drafts[i];
+        d.manual=manual;Object.assign(d,manual);
+        if(upload.files.length)d.upload=upload;
+        d.warnings.push('已保留手动修改，请核对与最新补充是否一致。');
+      }
+      review();
     }finally{
       dialog.removeEventListener('close',abort);stop.remove();go.innerHTML=original;f.removeAttribute('aria-busy');enabled.forEach(el=>el.disabled=false);
     }
   }
   const ownerOptions=id=>option('','请选择',id)+peopleOptions(id);
   function buildCard(d,i){
-    const more=sel('优先级','priority', ['紧急','常规','较低'].map((n,j)=>option(j+1,n,d.priority)).join(''))+
+    const more=sel('优先级','priority',priorityOptions(d.priority))+
       sel('影响范围','risk',[['normal','常规'],['high','高风险'],['low','低风险']].map(([v,n])=>option(v,n,d.risk)).join(''))+
       (S.goals.length?'<b>关联目标</b>'+choices('goals',S.goals.map(g=>[g.id,g.name]),d.goals):'')+
       '<b>协作人</b>'+choices('helpers',S.people.filter(p=>p.active).map(p=>[p.id,fullName(p)]),d.helpers)+
+      area('任务背景','context',d.context,false)+area('工作范围','scope',d.scope,false)+
       area('输入资料','materials',d.materials,false)+area('资源与约束','limits',d.limits,false)+
       choices('fileRequired',[[1,'提交时必须有成果附件']],d.fileRequired?[1]:[]);
     return `<details class="draftCard" data-idx="${i}" ${drafts.length===1?'open':''}>
@@ -169,14 +181,15 @@ function newTask(parent=null,goal=null,saved=null,prefill=''){
       ${requirementsField(d.requirements)}
       ${i?'<div class="inputChoice"><b>交付前需要采用哪些成果？</b>'+
         choices('inputs',drafts.slice(0,i).map((v,k)=>[k+1,(k+1)+'. '+v.title]),d.inputs)+'</div>':''}
-      ${disclosure('更多设置 · 协作人、目标、输入与资源',more)}
+      ${disclosure('更多设置 · 优先级、协作人、目标与背景',more)}
+      ${disclosure('添加任务附件',uploads()+'<small>附件仅在确认发布时上传，每批合计最多 6 个、25 MB。</small>',!!d.upload)}
       ${drafts.length>1?'<button type="button" class="btn ghost urgent dropDraft">移除这一项</button>':''}
       </div></details>`;
   }
   function readCard(card){
     const data={};
     for(const field of card.querySelectorAll('input,textarea,select')){
-      if(field.type!=='checkbox')data[field.name]=field.value.trim();
+      if(field.type!=='checkbox'&&field.type!=='file')data[field.name]=field.value.trim();
     }
     for(const key of ['owner','reviewer','priority'])data[key]=+data[key]||null;
     data.needsReview=card.querySelector('[name=needsReview]').checked;
@@ -187,17 +200,31 @@ function newTask(parent=null,goal=null,saved=null,prefill=''){
     data.helpers=data.helpers.filter(id=>id!==data.owner);
     data.parents=parent?[parent]:[];
     data.fileRequired=card.querySelector('[name=fileRequired]').checked;
+    data.restricted=card.querySelector('[name=restricted]').checked;
     if(me.manager){data.visibility=readAudience(card);delete data.audienceMode}
     return data;
   }
   function review(){
-    const f=frame('review',`<div class="draftHeading">${ic('ListChecks')}<h3>核对 ${drafts.length} 项草稿</h3></div>
-      <p class="draftIntro">${drafts.length>1?'展开可修改或移除。':''}任务默认全员可见。发起人、负责人和协作人需可见整批任务才可查看本批原话。</p>
-      ${saved?.assistant?'':`<div class="refine"><input name="refine" aria-label="补充修改" placeholder="还想调整？例如，第二项改到周五" maxlength="2000">
-        <button type="submit" class="btn outline" data-refine="yes">按这句话调整</button></div>`}
+    const latest=turns.at(-1).input.text;
+    const chat=saved?.assistant?'':`<div class="draftChat">
+      <div class="bubble human"><div class="rawTurn">${esc(latest)}</div></div>
+      <div class="bubble response" role="status">
+        <small>${ic('Sparkles')} 已整理成 ${drafts.length} 项草稿</small>
+        ${questions.map(q=>'<div class="needReply">'+(drafts.length>1?'第 '+q.task+' 项 · ':'')+esc(q.question)+'</div>').join('')}
+      </div>
+      <div class="refine"><textarea rows="1" name="refine" aria-label="补充修改" placeholder="再补充一句…" maxlength="2000"></textarea>
+        <button type="submit" class="btn outline" data-refine="yes">${ic('Send')}发送</button></div>
+    </div>`;
+    const f=frame('review',chat+`<div class="draftHeading">${ic('ListChecks')}<h3>核对并补充任务</h3></div>
+      <p class="draftIntro">${drafts.length>1?'展开可修改或移除。':''}任务默认全员可见。原始对话仅对能查看整批任务的发起人、负责人和协作人开放。</p>
       <div class="draftList">${drafts.map(buildCard).join('')}</div>
       ${original()}`,
-      (saved?.assistant?tool('回到对话','resume','ArrowLeft'):tool('修改描述','back','ArrowLeft'))+'<div class="grow"></div>'+submit('确认发布 '+drafts.length+' 项','Send'));
+      (saved?.assistant?tool('回到对话','resume','ArrowLeft'):tool('手动补充','edit','Pencil'))+'<div class="grow"></div>'+submit('确认发布 '+drafts.length+' 项','Send'));
+    if(f.elements.refine){
+      const send=f.querySelector('[data-refine]');
+      f.elements.refine.oninput=()=>{send.disabled=!f.elements.refine.value.trim()};
+      f.elements.refine.oninput();
+    }
     const cards=[...f.querySelectorAll('.draftCard')];
     function refreshCard(card){
       const i=+card.dataset.idx,owner=+card.querySelector('[name=owner]').value;
@@ -210,7 +237,9 @@ function newTask(parent=null,goal=null,saved=null,prefill=''){
       const missing=!d.owner||d.needsReview&&!d.reviewer||!d.title||!d.due||!d.brief||!d.requirements;
       const warning=missing?'待补充':d.due<deadlines.earliest(stationNow())?'请核对日期':'';
       const depend=d.inputs.map(n=>'需要第 '+n+' 项成果').join('、');
-      const details=[d.visibility&&d.visibility.mode!=='all'?audienceLabels[d.visibility.mode]:'',d.priority===1?'紧急':'',...d.helpers.map(nameOf).map(n=>n+' 协作'),depend].filter(Boolean);
+      const files=card.querySelector('[name=files]').files.length;
+      const details=[d.visibility&&d.visibility.mode!=='all'?audienceLabels[d.visibility.mode]:'',d.priority===1?'紧急':'',
+        ...d.helpers.map(nameOf).map(n=>n+' 协作'),depend,files?files+' 个'+(d.restricted?'受限':'')+'附件':''].filter(Boolean);
       card.querySelector('.cardDigest').innerHTML=`<b>${esc(d.title||'未命名任务')}${warning?'<em>'+warning+'</em>':''}</b>
         <span>${d.owner?nameOf(d.owner):'待指定'}负责 · ${d.due?dueLabel(d.due)+' 截止':'日期待定'} · ${d.reviewer?nameOf(d.reviewer)+'验收':d.needsReview?'验收人待定':'无需验收'}</span>
         <span class="digestOutput">交付　${esc(d.requirements||'待补充')}</span>
@@ -222,7 +251,10 @@ function newTask(parent=null,goal=null,saved=null,prefill=''){
       return missing||!!warning;
     }
     cards.forEach((card,index)=>{
-      bindDeadline(card);
+      const d=drafts[index];
+      if(d.upload)card.querySelector('[name=files]').replaceWith(d.upload);
+      card.querySelector('[name=restricted]').checked=!!d.restricted;
+      bindDeadline(card,true);
       const original=deadlines.day(drafts[index].due),field=card.querySelector('[name=due]');
       if(original&&original<field.min){
         field.closest('label').before(Object.assign(document.createElement('p'),{
@@ -230,15 +262,22 @@ function newTask(parent=null,goal=null,saved=null,prefill=''){
         }));
       }
       if(refreshCard(card)||drafts[index].warnings.length||original<field.min)card.open=true;
+      card.initial=readCard(card);
       card.addEventListener('input',()=>refreshCard(card));
       card.addEventListener('change',()=>refreshCard(card));
       const remove=card.querySelector('.dropDraft');
       if(remove)remove.onclick=()=>{
-        drafts=cards.map((node,k)=>({...readCard(node),warnings:drafts[k].warnings})).filter((_,k)=>k!==index);
+        if(f.elements.refine?.value.trim())return notify('请先发送或清空未发送的补充。');
+        drafts=cards.map((node,k)=>{
+          const file=node.querySelector('[name=files]');
+          return {...readCard(node),manual:manualChanges(node,k),warnings:drafts[k].warnings,upload:file.files.length?file:null};
+        }).filter((_,k)=>k!==index);
         for(const d of drafts){
           if(d.inputs.includes(index+1))d.warnings.push('已移除这项工作依赖的草稿，请重新核对输入。');
           d.inputs=d.inputs.filter(n=>n!==index+1).map(n=>n>index+1?n-1:n);
+          d.manual.inputs=d.inputs;
         }
+        questions=questions.filter(q=>q.task!==index+1).map(q=>({...q,task:q.task>index+1?q.task-1:q.task}));
         review();
       };
     });
@@ -259,13 +298,20 @@ function newTask(parent=null,goal=null,saved=null,prefill=''){
       }
     }
     const body=new FormData();
+    for(const [i,card] of cards.entries()){
+      const files=[...card.querySelector('[name=files]').files];
+      if(files.some(file=>!file.size))throw Error('第 '+(i+1)+' 项含空附件，请重新选择。');
+      items[i].fileCount=files.length;
+      for(const file of files)body.append('files',file);
+    }
     body.set('data',JSON.stringify({action:'publishDrafts',asUser:me.id,confirmed:true,items,request:dialogue.request,dialogue}));
     saving=true;f.querySelector('.draftGo').disabled=true;
     try{
       const result=await request('action',body);if(!result)return;
-      await refresh();
       close();
+      try{await refresh()}catch{return notify('任务已发布，列表刷新失败，请刷新后查看。')}
       if(saved?.assistant)await openTalk(saved.id);
+      else if(result.task&&canManageTable())return tableSaved(result,'create');
       else if(result.task)detail(result.task);
       else pop('已发布 '+result.created+' 项任务',rows(result.tasks.map(task).filter(Boolean)));
       notify('已发布 '+result.created+' 项任务');
@@ -273,6 +319,6 @@ function newTask(parent=null,goal=null,saved=null,prefill=''){
   }
   if(saved){
     restore(saved.turns.at(-1).proposal);
-    if(questions.length&&!saved.assistant)clarify();else review();
+    review();
   }else describe();
 }
