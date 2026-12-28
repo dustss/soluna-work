@@ -988,6 +988,20 @@ test('企微直登按当前员工身份校验个人删除，保留管理员恢�
   assert.equal((await write(staff,restore)).code,403);
   assert.equal((await write(admin,restore)).code,200);
   assert((await read(staff)).tasks.some(t=>t.id===task&&t.canDelete));
+  const owner=(await read(peer)).me;
+  const data={title:'交给同事核对',brief:'核对记录',requirements:'记录结果',priority:2,
+    due:today(2),owner,visibility:{mode:'related'}};
+  const sent=(await write(staff,{action:'create',...data})).data.task;
+  for(const cookie of [staff,peer]){
+    const record=(await read(cookie)).tasks.find(t=>t.id===sent);
+    assert.equal(record.creator,nina);
+    assert.equal(record.owner,owner);
+    assert(record.canEdit&&record.canDelete&&record.canSetVisibility);
+  }
+  assert.equal((await write(staff,{action:'edit',...data,task:sent,version:1,title:'重新核对记录'})).code,200);
+  assert.equal((await write(peer,{...deletion,task:sent,version:1})).code,409);
+  assert.equal((await write(staff,{...deletion,task:sent,version:2})).code,200);
+  assert(!(await read(peer)).tasks.some(t=>t.id===sent));
 });
 test('企微主部门、兼任部门和下级部门去重，转部门后重新核对授权，附件还有独立权限',async t=>{
   const {s,sync,opts,nina,xu,lin,other,person}=await taskRoster(t);

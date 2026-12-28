@@ -174,7 +174,8 @@ function compose(t=null,parent=null,goal=null,wide=false){
     const own=+el.owner.value;
     const note=f.querySelector('.ownerNote');
     if(note&&t){
-      note.textContent=own!==me.id?'交接后由'+preferred(personOf(own))+'管理任务并提交成果。你将失去编辑和删除权限。':'';
+      note.textContent=own!==t.owner&&own!==me.id?'交接后由'+preferred(personOf(own))+'负责并提交成果。'+
+        (creator===me.id?'你是创建人，仍可在「全部任务」中编辑和删除。':'你将失去编辑和删除权限。'):'';
       note.hidden=!note.textContent;
     }
     for(const box of f.querySelectorAll('[name=helpers]')){
@@ -363,7 +364,10 @@ function linkForm(id){
   function update(){
     const kind=fields.kind.value;
     fields.needed.parentElement.hidden=kind!=='before';
-    for(const op of fields.other.options)op.disabled=kind==='part'&&!open(task(op.value));
+    for(const op of fields.other.options){
+      const other=task(op.value);
+      op.disabled=kind==='part'&&(!open(other)||!other.canEdit);
+    }
     if(fields.other.selectedOptions[0]?.disabled)fields.other.value=[...fields.other.options].find(o=>!o.disabled)?.value||'';
     const dest=kind==='part'?task(fields.other.value):task(id);
     $('#impact').textContent=kind==='related'?'仅建立参考关系。':!dest?'没有可挂接的上级。':

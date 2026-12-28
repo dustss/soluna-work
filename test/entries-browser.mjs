@@ -72,7 +72,8 @@ test('员工手机派任务，电脑接单并记录进度，发起人通过待�
   await capture(sender,'assign');
   await form.locator('.footer .primary').click();
   await sender.locator('.taskDetail h1').filter({hasText:title}).waitFor();
-  assert.equal(await sender.locator('dialog [data-a=edit],dialog [data-a=deleteTask],dialog [data-a=visibility],dialog .taskUpdate').count(),0);
+  assert.equal(await sender.locator('dialog [data-a=edit],dialog [data-a=deleteTask],dialog [data-a=visibility]').count(),3);
+  assert.equal(await sender.locator('dialog .taskUpdate').count(),0);
   const link=sender.locator('[data-a=copyTaskLink]');
   await link.tap();
   await sender.waitForFunction(()=>!!window.sampleLink);

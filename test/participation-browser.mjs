@@ -12,7 +12,7 @@ import {openStore,today} from '../db.mjs';
 import {seed} from '../demo.mjs';
 import {act} from '../work.mjs';
 
-test('首页与全部任务共用列表，只默认展示本人负责的任务，交接后编辑、范围和删除权限跟随负责人',async t=>{
+test('首页默认只看本人负责的任务，创建人在全部任务中可以编辑和删除，交接后仍可管理',async t=>{
   const {chromium}=createRequire(import.meta.url)(process.env.STATION_TEST_PLAYWRIGHT||'playwright');
   const dir=mkdtempSync(join(tmpdir(),'station-participation-'));
   t.after(()=>rmSync(dir,{recursive:true,force:true}));
@@ -125,7 +125,7 @@ test('首页与全部任务共用列表，只默认展示本人负责的任务�
   assert.equal(await row(ids.helper).locator('[data-a=progressTalk]').count(),1);
   await scope.selectOption('sent');
   assert.equal(await row(ids.creator).count(),1);
-  assert.equal(await manage(ids.creator).count(),0);
+  assert.equal(await manage(ids.creator).count(),2);
   await scope.selectOption('assigned');
   await page.setViewportSize({width:390,height:844});
   await personal.locator('.rowbody').first().waitFor();
@@ -182,6 +182,18 @@ test('首页与全部任务共用列表，只默认展示本人负责的任务�
   assert.equal(await scope.inputValue(),'mine');
   await checkMobileOrder(page.locator('.taskList .rowbody'));
   for(const id of [ids.own,ids.helper,ids.creator])assert.equal(await listed(id).count(),1);
+  const sent=page.locator('.taskList .row[data-task="'+ids.creator+'"]');
+  assert.equal(await sent.locator('[data-a=edit],[data-a=deleteTask]').count(),2);
+  await sent.locator('[data-a=edit]').click();
+  assert.equal(await page.locator('dialog [name=owner]').inputValue(),'3');
+  assert(await page.locator('dialog .ownerNote').isHidden());
+  await page.locator('dialog [name=title]').fill('更新派发的核对任务');
+  await page.locator('dialog [name=audienceMode]').selectOption('related');
+  await page.locator('dialog .footer .primary').click();
+  await sent.getByText('更新派发的核对任务',{exact:true}).waitFor();
+  await sent.locator('[data-a=deleteTask]').click();
+  await page.locator('dialog [data-action=delete] .footer .primary').click();
+  await sent.waitFor({state:'detached'});
   assert.equal(await listed(ids.unrelated).count(),0);
   assert.equal(await listed(ids.review).count(),0);
   await page.locator('#taskTabs [data-id=done]').click();
@@ -230,12 +242,20 @@ test('首页与全部任务共用列表，只默认展示本人负责的任务�
   };
   await switchTo('zhou','周宁');
   assert.equal(await row(ids.own).count(),0);
-  await scope.selectOption('sent');
-  assert.equal(await row(ids.own).count(),1);
-  assert.equal(await manage(ids.own).count(),0);
-  await subject(ids.own).click();
-  assert.equal(await page.locator('dialog [data-a=edit],dialog [data-a=deleteTask],dialog [data-a=visibility]').count(),0);
+  await navigateDesktop('tasks','mine');
+  const delegated=page.locator('tr[data-task="'+ids.own+'"]');
+  assert.equal(await delegated.locator('[data-a=edit],[data-a=deleteTask]').count(),2);
+  await delegated.locator('.taskSubject').click();
+  assert.equal(await page.locator('dialog [data-a=edit],dialog [data-a=deleteTask],dialog [data-a=visibility]').count(),3);
   await page.keyboard.press('Escape');
+  await delegated.locator('[data-a=edit]').click();
+  assert.equal(await page.locator('dialog [name=audienceMode]').inputValue(),'related');
+  await page.locator('dialog .findOwner').click();
+  await page.locator('dialog [data-owner="1"]').click();
+  assert.match(await page.locator('dialog .ownerNote').innerText(),/创建人.*仍可.*全部任务/);
+  await page.keyboard.press('Escape');
+  await navigateDesktop('home','owned');
+  assert.equal(await row(ids.own).count(),0);
   await switchTo('xu','许言');
   assert.equal(await manage(ids.own).count(),2);
   await row(ids.own).locator('[data-a=deleteTask]').click();

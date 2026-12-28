@@ -37,7 +37,7 @@ export function manageTask(s,me,p){
   const t=s.get(`SELECT t.*,d.previousStatus FROM tasks t LEFT JOIN task_trash d ON d.task=t.id WHERE t.id=?`,Number(p.task));
   const restore=p.action==='restore';
   if(restore)requireThat(me.manager,'此操作仅限管理员');
-  else requireThat(canManageTask(me,t),'仅当前负责人和管理员可以编辑或删除任务');
+  else requireThat(canManageTask(me,t),'仅创建人、当前负责人和管理员可以编辑或删除任务');
   requireThat(t&&(t.status==='discarded')===restore&&!!t.previousStatus===restore&&t.version===p.version,'任务已更新，请刷新后重试',409);
   const at=stamp();
   if(p.action==='editBasics'){
@@ -84,7 +84,7 @@ export function publish(s,me,p,who,attach,{workflowDue}={}){
   const t=edit?get('SELECT t.*,a.* FROM '+table+' t JOIN agreements a ON a.task=t.id WHERE t.id=?',Number(p.task)):null;
   const creator=edit?t?.creator:uid;
   if(edit){
-    requireThat(active(t)&&canManageTask(me,t),'仅当前负责人和管理员可以调整进行中的任务');
+    requireThat(active(t)&&canManageTask(me,t),'仅创建人、当前负责人和管理员可以调整进行中的任务');
     requireThat(t.version===p.version,'任务已更新，请重新打开后再编辑',409);
     if(me.direct&&!(t.mode==='none'&&t.reviewer===null))requireThat(get('SELECT 1 FROM people p JOIN wx_directory d ON d.person=p.id WHERE p.id=? AND p.active=1 AND d.status=1',t.reviewer),
       '原验收人待交接，不能通过普通编辑更换。',409);
@@ -95,7 +95,7 @@ export function publish(s,me,p,who,attach,{workflowDue}={}){
   const parents=edit?parentsOf(s,t.id):ids(p.parents??(p.parent?[p.parent]:[])).map(id=>get('SELECT * FROM '+table+' WHERE id=?',id));
   if(!edit)for(const parent of parents){
     check(active(parent),'上级任务不可拆分');
-    requireThat(canManageTask(me,parent),'只能拆分你负责的任务');
+    requireThat(canManageTask(me,parent),'只能拆分你有权管理的任务');
   }
   const owner=who(p.owner).id;
   const helpers=ids(p.helpers??[]).map(i=>who(i).id).filter(i=>i!==owner);
@@ -184,7 +184,7 @@ export function changeLink(s,me,p,t){
   const [src,dst]=kind==='part'?[t,other]:[other,t];
   requireThat(active(dst)||kind==='related'&&me.manager,'不能更改送审或已完成任务的前置条件');
   if(kind==='part'){
-    requireThat(active(src)&&(me.manager||src.owner===me.id&&dst.owner===me.id),'请由主管或双方共同负责人调整上级');
+    requireThat(active(src)&&canManageTask(me,src)&&canManageTask(me,dst),'调整上下级关系需要同时有权管理两项任务');
     const auth=get('SELECT mode,grantedBy FROM agreements WHERE task=?',src.id);
     if(auth.mode==='self'){
       requireThat(me.id===auth.grantedBy&&me.manager&&dst.creator===me.id,'请由授权人处理，跨发布人需先取消自验');

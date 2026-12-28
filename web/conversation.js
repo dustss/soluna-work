@@ -212,7 +212,7 @@ function checkAction(t,a){
   if(!t)return '';
   if(['progress','edit','output','plan'].includes(a)&&!open(t))return '任务目前'+stages[t.status]+'，不能执行这项操作。';
   if(['progress','plan'].includes(a)&&!mine(t))return '仅负责人和协作人可执行。';
-  if(a==='edit'&&!t.canEdit)return '仅当前负责人和管理员可以编辑任务。';
+  if(a==='edit'&&!t.canEdit)return '仅创建人、当前负责人和管理员可以编辑任务。';
   if(['accept','return'].includes(a)&&!canReview(t))return '请由指定验收人在收到成果后确认。';
   if(a==='output'&&t.owner!==me.id)return '仅当前负责人可执行。';
   if(a==='output'&&(t.pendingReviewer||t.mode==='unconfirmed'))return '请在任务中先确认验收人。';

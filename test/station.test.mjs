@@ -29,7 +29,7 @@ function fixture(t){
   return {s,user,view,go,task,spec,create,submit,out,accept};
 }
 
-test('员工可以分派任务，只有负责人和管理员能交接，受限任务沿用原可见范围',t=>{
+test('创建人、负责人和管理员能交接任务，受限任务沿用原可见范围',t=>{
   const {s,go,task,spec,view,out,create}=fixture(t);
   const data={...spec,owner:3,helpers:[3],reviewer:1};
   const id=go(1,'create',data).task;
@@ -39,8 +39,12 @@ test('员工可以分派任务，只有负责人和管理员能交接，受限�
   assert.equal(task(id).mode,'publisher');
   assert.ok(view(3).events.some(e=>e.task===id&&e.kind==='input'&&e.target===3&&e.actor===1));
   assert.throws(()=>go(1,'output',{task:id,body:'代交',version:1}),/负责人/);
-  assert.throws(()=>go(1,'edit',{...data,task:id,version:1,owner:4}),{status:403});
-  go(3,'output',{task:id,body:'已交付',version:1});
+  go(1,'edit',{...data,task:id,version:1,owner:4});
+  assert.equal(task(id).owner,4);
+  assert.throws(()=>go(3,'edit',{...data,task:id,version:2,creator:3}),{status:403});
+  go(1,'edit',{...data,task:id,version:2,creator:4});
+  assert.equal(task(id).creator,1);
+  go(3,'output',{task:id,body:'已交付',version:3});
   assert.equal(task(id).status,'review');
   go(1,'accept',{task:id,source:out(id).id});
   assert.equal(task(id).status,'done');
@@ -53,12 +57,13 @@ test('员工可以分派任务，只有负责人和管理员能交接，受限�
   const own=go(1,'create',plain).task;
   go(1,'edit',{...plain,owner:3,task:own,version:1});
   assert.equal(task(own).owner,3);
-  assert.throws(()=>go(1,'edit',{...plain,task:own,version:2}),{status:403});
+  go(1,'edit',{...plain,task:own,version:2});
+  assert.equal(task(own).owner,1);
   const closed=go(1,'create',plain).task;
   go(2,'visibility',{task:closed,visibility:{mode:'related'},version:1});
   go(1,'edit',{...plain,owner:3,task:closed,version:task(closed).version});
   assert.equal(task(closed).owner,3);
-  assert.equal(task(closed).visibility.mode,'restricted');
+  assert.equal(task(closed).visibility.mode,'related');
   assert.equal(view(3).tasks.find(t=>t.id===closed).visibility.mode,'related');
   s.run('UPDATE people SET active=0 WHERE id=3');
   assert.throws(()=>go(1,'create',data),/有效成员/);
@@ -565,7 +570,7 @@ test('负责人和管理员对送审和完成任务只改基本信息，不能�
   assert.equal(s.all('PRAGMA foreign_key_check').length,0);
 });
 
-test('交接后编辑和删除权即时跟随负责人，原创建人、协作人及验收人不能越权',t=>{
+test('交接后创建人和新负责人都可管理任务，仅协作或验收不能越权',t=>{
   const {go,view,task,spec,create}=fixture(t);
   const own={...spec,mode:'none',reviewer:null};
   const id=go(1,'create',own).task;
@@ -576,10 +581,10 @@ test('交接后编辑和删除权即时跟随负责人，原创建人、协作�
   assert.throws(()=>go(1,'delete',{...remove,version:0}),{status:409});
   assert.throws(()=>go(1,'editBasics',remove),{status:400});
   go(1,'edit',{...own,...remove,owner:3});
-  assert.equal(task(id).canDelete,false);
-  assert.throws(()=>go(1,'delete',remove),{status:403});
+  assert(task(id).canEdit&&task(id).canSetVisibility&&task(id).canDelete);
+  assert.throws(()=>go(1,'delete',remove),{status:409});
   const assigned=create(),helper=create({owner:3,helpers:[1]}),review=create({owner:3,mode:'assigned',reviewer:1});
-  for(const [user,target] of [[1,id],[1,helper],[1,review]]){
+  for(const [user,target] of [[1,helper],[1,review]]){
     const row=view(user).tasks.find(t=>t.id===target);
     assert(!row.canEdit&&!row.canSetVisibility&&!row.canDelete);
     assert.throws(()=>go(user,'editBasics',{task:target,version:row.version,title:'改标题',priority:2,brief:'新目标'}),{status:403});
@@ -598,6 +603,47 @@ test('交接后编辑和删除权即时跟随负责人，原创建人、协作�
     assert(!task(target));
   }
   assert.equal(view(2).trash.length,2);
+});
+
+test('创建人可持续维护派给同事的任务，不能代交或代验，归档后保留交付记录',t=>{
+  const {go,spec,view,out,task}=fixture(t);
+  for(const status of ['doing','review','done']){
+    const data={...spec,owner:3,mode:'assigned',visibility:{mode:'related'}};
+    const id=go(1,'create',data).task,first=task(id);
+    assert.equal(first.creator,1);
+    assert.equal(first.owner,3);
+    assert.throws(()=>go(1,'output',{task:id,body:'代交',version:1}),{status:403});
+    go(1,'edit',{...data,task:id,title:'已核对',version:1,criteria:'核对颜色'});
+    assert.equal(task(id).criteria,'核对颜色');
+    if(status!=='doing'){
+      go(3,'output',{task:id,version:2,body:'核对完成'});
+      const source=out(id).id;
+      assert.throws(()=>go(1,'accept',{task:id,source}),{status:403});
+      if(status==='done')go(2,'accept',{task:id,source});
+      go(1,'editBasics',{task:id,version:task(id).version,title:'补充标题',priority:2,brief:'核对目标'});
+      assert.equal(task(id).title,'补充标题');
+      assert.equal(out(id).body,'核对完成');
+    }
+    const row=task(id);
+    assert.equal(row.status,status);
+    assert(row.canEdit&&row.canDelete&&row.canSetVisibility);
+    const owner=view(3).tasks.find(t=>t.id===id);
+    assert(owner.canDelete&&owner.canEdit&&owner.canSetVisibility);
+    go(1,'delete',{task:id,confirmed:true,version:row.version});
+    assert(!task(id)&&!view(3).tasks.some(t=>t.id===id));
+    assert.equal(view(2).trash.find(t=>t.id===id).actor,1);
+    assert.throws(()=>go(1,'restore',{task:id,version:row.version+1}),{status:403});
+  }
+});
+
+test('拆分和关联时按创建人、当前负责人或管理员核对涉及的上下级任务',t=>{
+  const {go,spec,task,create}=fixture(t);
+  const data={...spec,owner:3,mode:'none',reviewer:null};
+  const parent=go(1,'create',data).task,child=go(1,'create',{...data,parent}).task;
+  assert.deepEqual(task(child).parents,[parent]);
+  assert.throws(()=>go(1,'link',{task:child,kind:'part',other:create({owner:3})}),{status:403});
+  go(1,'unlink',{task:child,kind:'part',other:parent});
+  assert.deepEqual(task(child).parents,[]);
 });
 
 test('个人删除保留原状态和操作人，只有管理员可查看已废弃列表并恢复',t=>{

@@ -106,9 +106,9 @@ function relationList(t){
     const role=l.kind==='part'?(source?'上级':'子任务'):l.kind==='related'?'参考':source?'提供给':'必需输入';
     const flow=l.kind==='before'?(adopted(l)?' · 已采用':task(l.src).status==='done'?' · 待采用':' · 待交付'):'';
     const canRemove=open(t)&&(l.kind==='part'?
-      source&&open(other)&&(me.manager||t.owner===me.id&&other.owner===me.id)&&
+      source&&open(other)&&t.canEdit&&other.canEdit&&
         (t.mode!=='self'||me.manager&&me.id===t.grantedBy&&t.parents.length>1):
-      !source&&(me.manager||t.owner===me.id));
+      !source&&t.canEdit);
     const out=!source&&l.kind==='before'&&S.events.find(e=>e.task===l.src&&finalized(e));
     return `<div class="relation"><button class="grow" data-a="task" data-id="${other.id}"><small>${role}${flow}${l.needed?' · '+when(l.needed)+' 前需要':''}</small><br>
       <b>${esc(other.title)}</b><p>${nameOf(other.owner)} · ${stages[other.status]} ${esc(l.purpose)}</p></button>
@@ -155,9 +155,9 @@ function deliveryTerms(t,review=false){
 function detail(id){
   const t=task(id);if(!t)return notify(S.more?'请先加载更早的记录':'任务不存在或已废弃');
   cur=t.id;
-  const events=S.events.filter(e=>e.task===cur),owner=t.owner===me.id;
+  const events=S.events.filter(e=>e.task===cur);
   const canHandoff=canHandoffReviewer(t);
-  const canUpdate=open(t)&&mine(t),canLink=open(t)&&(me.manager||owner);
+  const canUpdate=open(t)&&mine(t),canLink=open(t)&&t.canEdit;
   const out=events.find(e=>e.kind==='output'),inputEvent=events.find(e=>e.kind==='input');
   const acceptedAt=events.find(e=>e.kind==='accept'),reviewLate=t.reviewDue&&(acceptedAt?.at||S.now).slice(0,16)>t.reviewDue;
   const review=out&&canReview(t)?btn('验收通过','accept',out.id,'primary','Check')+btn('退回补充','return',out.id,'outline'):'';
@@ -176,7 +176,7 @@ function detail(id){
     ${t.due!==t.originalDue?'<p>原定截止 '+deadlines.day(t.originalDue)+'</p>':''}
     ${t.reviewDue?'<p class="'+(reviewLate?'urgent':'')+'">验收期限 '+when(t.reviewDue)+(reviewLate?' · 验收超时':'')+'</p>':''}
     ${t.pendingReviewer?'<div class="warnbox">验收人待交接，请管理员指定新验收人。</div>':''}
-    ${t.mode==='unconfirmed'?'<div class="warnbox">请负责人或管理员编辑任务，指定验收人。</div>':''}
+    ${t.mode==='unconfirmed'?'<div class="warnbox">请创建人、负责人或管理员编辑任务，指定验收人。</div>':''}
     ${canHandoff?'<div class="wrap reviewActions">'+btn('更换验收人','handoffReviewer',t.id,'outline','Pencil')+'</div>':''}
     ${out?`<h3>${t.status==='doing'?'上次提交 · 已退回':t.mode==='none'?'已归档成果':acceptedAt?'已验收成果':'待验收成果'}</h3>${journalRow(out,true)}${review?deliveryTerms(t,true)+'<div class="wrap reviewActions">'+review+'</div>':resultActions(t,out)}`:''}
     ${blocked.length?'<div class="warnbox blockedNote"><b>提交前请先处理</b>'+blocked.map(x=>'<p>'+esc(x)+'</p>').join('')+blockerLinks(t)+'</div>':''}

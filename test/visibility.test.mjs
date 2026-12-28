@@ -62,17 +62,17 @@ test('默认全员可见，管理员可在创建时或完成后限制单项任�
   assert(has(6)&&!has(6,hidden));
   assert.equal(s.get('PRAGMA foreign_key_check'),undefined);
 });
-test('负责人和管理员能调整可见范围，单纯创建、协作、验收或获准查看不能读取名单',t=>{
+test('创建人、负责人和管理员能调整可见范围，仅协作、验收或获准查看不能读取名单',t=>{
   const {read,write,spec}=fixture(t);
   const visibility={mode:'custom',people:[6],departments:[]};
   const {task}=write(5,{...spec,visibility,restricted:true},[{filename:'核对附件',bytes:5,key:'demo'}]);
   const row=id=>read(id).tasks.find(r=>r.id===task);
   const change={action:'visibility',task,version:1,visibility:{mode:'related'}};
-  for(const id of [1,2,7]){
+  for(const id of [1,2,5,7]){
     assert(row(id).canSetVisibility);
     assert.deepEqual(row(id).visibility,visibility);
   }
-  for(const id of [5,3,4,6]){
+  for(const id of [3,4,6]){
     assert.equal(row(id).canSetVisibility,false);
     assert.deepEqual(row(id).visibility,{mode:'restricted'});
     assert.throws(()=>write(id,{...change,creator:id,manager:true}),{status:403});
@@ -80,7 +80,7 @@ test('负责人和管理员能调整可见范围，单纯创建、协作、验�
   }
   assert.equal(read(6).files.length,0);
   assert.throws(()=>write(5,{...change,action:'progress',body:'核对'}),{status:403});
-  write(2,change);
+  write(5,change);
   assert(!row(6));
   assert.equal(row(5).version,2);
   assert.throws(()=>write(1,{...change,visibility:{mode:'all'}}),{status:409});
@@ -94,7 +94,7 @@ test('负责人和管理员能调整可见范围，单纯创建、协作、验�
   write(2,{...change,version:row(5).version});
   assert.equal(row(5).status,'done');
   assert(!row(6));
-  assert.equal(read(5).events.filter(e=>e.kind==='visibility'&&e.actor===2).length,3);
+  assert.deepEqual(read(5).events.filter(e=>e.kind==='visibility').map(e=>e.actor),[2,2,5]);
 });
 test('可见范围与任务编辑一起保存，版本只递增一次，遗漏字段保留原范围，错误整笔回滚',t=>{
   const {read,write,spec}=fixture(t);
@@ -140,7 +140,9 @@ test('受限任务交接时可同步设置协作、验收人与可见范围，�
   assert.equal(row(6).criteria,'新标准');
   assert.deepEqual(row(6).visibility.people,[3]);
   assert(row(6).canEdit&&row(6).canDelete&&row(6).canSetVisibility);
-  for(const id of [2,3,4,5]){
+  assert(row(5).canEdit&&row(5).canDelete&&row(5).canSetVisibility);
+  assert.deepEqual(row(5).visibility.people,[3]);
+  for(const id of [2,3,4]){
     assert.throws(()=>write(id,{...edit,owner:id,version:2}),{status:403});
     assert.throws(()=>write(id,{action:'visibility',task,visibility:{mode:'all'},version:2}),{status:403});
     assert.throws(()=>write(id,{action:'delete',task,confirmed:true,version:2}),{status:403});

@@ -312,8 +312,8 @@ test('首页直接对话与新建任务，支持手动补充、更新进展、�
     const after=await state(),posted=after.tasks.find(t=>t.title==='核对寄样箱数');
     assert.equal(after.tasks.length,before+1);
     assert.equal(posted.owner,3);
-    assert.deepEqual(posted.visibility,{mode:'restricted'});
-    assert.equal(posted.canSetVisibility,false);
+    assert.deepEqual(posted.visibility,{mode:'custom',people:[5],departments:[]});
+    assert(posted.canEdit&&posted.canDelete&&posted.canSetVisibility);
     const owner=await browser.newPage();
     await owner.goto(origin);
     await owner.locator('.others summary').click();

@@ -302,7 +302,7 @@ test('对话里的影响程度与优先级共用一项，发布只记录确认�
   const edit=await ask(2,{...prompt,text:'影响程度改为小'},{action:'edit',body:'调整优先级',changes:{priority:2}});
   assert.deepEqual(edit.changes,{priority:3});
 });
-test('对话确认编辑以当前负责人为准，改派后原负责人和创建人不能再次改动',async t=>{
+test('对话确认编辑时创建人和新负责人均有权限，单纯原负责人失去权限',async t=>{
   const {s,ask,write,spec}=fixture(t);
   const {task}=write(3,{...spec,action:'create'});
   const propose=id=>ask(id,{kind:'task',target:task,text:'把优先级改成紧急'},{action:'edit',body:'提高优先级',changes:{priority:1}});
@@ -312,13 +312,12 @@ test('对话确认编辑以当前负责人为准，改派后原负责人和创�
   write(1,{...edit,...plan.changes,owner:5},plan);
   const row=()=>s.get('SELECT creator,owner,priority,version FROM tasks WHERE id=?',task);
   assert.deepEqual({...row()},{creator:3,owner:5,priority:1,version:2});
-  for(const id of [1,3]){
-    const next=await propose(id);
-    assert.throws(()=>write(id,{...edit,version:2},next),{status:403});
-  }
-  assert.equal(row().version,2);
-  write(5,{...edit,owner:5,version:2},await propose(5));
+  const stale=await propose(1);
+  assert.throws(()=>write(1,{...edit,version:2},stale),{status:403});
+  write(3,{...edit,owner:5,version:2},await propose(3));
   assert.equal(row().version,3);
+  write(5,{...edit,owner:5,version:3},await propose(5));
+  assert.equal(row().version,4);
 });
 
 test('模型错解紧急时修正实际优先级，新增协作者不会自动清除原同事',async t=>{
