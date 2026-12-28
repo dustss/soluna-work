@@ -93,7 +93,7 @@ async function refresh(quiet=false,followLink=false){
       // logout and account switches must not reopen a form or task.
       history.replaceState(null,'',location.pathname);
     }
-    page=['tasks','goals','team','outputs','issues'].includes(hash)?hash:'home';
+    page=['tasks','goals','team','hrm','outputs','issues'].includes(hash)?hash:'home';
     if(page==='issues')issuePage.reset();
     if(hash==='employees')page='team';
     if(hash==='knowledge'&&r.draftEnabled)page='knowledge';
@@ -157,7 +157,7 @@ function render(){
   const log=$('#homeTalk .turns');
   if(log&&homeSession)homeSession.scrollTop=log.scrollTop;
   const restoreTable=rememberTaskTable(),ganttTop=$('.ganttScroll')?.scrollTop;
-  stationShell({home,minutes:minutesPage,tasks:taskList,team,goals,outputs,knowledge:knowledgeLibrary,workflows:workflowPage.view,issues:issuePage.view,
+  stationShell({home,hrm:hrmPage,minutes:minutesPage,tasks:taskList,team,goals,outputs,knowledge:knowledgeLibrary,workflows:workflowPage.view,issues:issuePage.view,
     gantt:typeof ganttPage!=='undefined'&&ganttPage.view});
   if(location.hash.slice(1)!==page&&(location.hash||page!=='home'))history.replaceState(null,'','#'+page);
   if(page==='gantt')ganttPage.mount(ganttTop);

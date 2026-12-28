@@ -24,6 +24,7 @@ function stationShell(views){
   const links=[
     ['home','House','我的驿站'],['tasks','ListChecks','全部任务'],['issues','Headphones','售后问题单',pending],['goals','Target','经营目标'],
     ['outputs','FolderOpen',S.draftEnabled?'成果与知识':'成果库'],['team','Users','团队成员',S.applications?.length],
+    ['hrm','UserRound','HRM'],
     ...(me.manager?[['minutes','NotebookPen','会议事项']]:[])
   ];
   const taskViews=me.manager?{tasks:'任务列表',gantt:'甘特图',workflows:'任务编排'}:{};
@@ -307,4 +308,14 @@ function detail(id){
     <p class="taskBy">${nameOf(t.creator)} 发起${inputEvent?' · '+when(inputEvent.at):''}${t.helpers.length?'　协作人 '+t.helpers.map(nameOf).join('、'):''}</p>
     </div>`,true);
   if(canUpdate)bindUpdate(t);
+}
+
+function hrmPage(){
+  const admin=me.manager&&S.accounts;
+  return title('HRM','人力资源 · '+(admin?'个人资料与成员管理':'个人资料与团队通讯录'))+
+    '<div class="people"><section class="card bio">'+avatar(me.id)+'<h2>'+esc(me.name)+'</h2><p>'+esc(me.team||'未设置部门')+'</p>'+
+    btn('我的资料','profile',me.id,'outline','UserRound')+'</section>'+
+    '<section class="card bio"><h2>'+(admin?'成员管理':'团队通讯录')+'</h2><p>查看任务驿站团队成员</p>'+
+    btn(admin?'管理成员':'查看同事','nav','team','outline','Users')+'</section>'+
+    '<section class="card bio"><h2>请假与调休</h2><p>请在企业微信「工作台 → 审批」提交或查看申请。</p><small>尚未同步审批记录</small></section></div>';
 }
