@@ -72,7 +72,7 @@ test('双端快捷操作、草稿隔离、真实截止时间、必交附件、�
   const done=p=>p.locator('dialog[open]').waitFor({state:'hidden'});
   const preview=async(p,name)=>{await p.locator('#toast').waitFor({state:'hidden'});await capture(p,name)};
   try{
-    assert.equal(await phone.locator('.taskList .row').count(),11);
+    assert.equal(await phone.locator('.taskList .row').count(),12);
     await capture(phone,'home');
     await phone.evaluate(()=>scrollTo(0,720));
     assert((await phone.locator('header [data-a=create]').boundingBox()).y<80);
@@ -171,24 +171,16 @@ test('双端快捷操作、草稿隔离、真实截止时间、必交附件、�
     await close(phone);
     await phone.locator('header [data-a=menu]').click();
     await action(phone,'nav','home');
-    await phone.locator('[data-a=toggleFilters]').click();
-    await phone.locator('#taskScope').selectOption('assigned');
-    await phone.locator('[data-a=toggleFilters]').click();
-    assert.equal(await phone.locator('#taskScope').inputValue(),'assigned');
+    assert.equal(await phone.locator('#taskScope,[data-a=toggleFilters]').count(),0);
     assert.equal(await phone.locator('[data-a=tab][aria-pressed=true]').getAttribute('data-id'),'doing');
-    assert(await phone.locator('#taskScope').isHidden());
-    await phone.locator('[data-a=toggleFilters]').click();
-    await capture(phone,'filters');
+    await capture(phone,'groups');
     await phone.locator('[data-a=tab][data-id=review]').click();
-    assert(await phone.locator('#taskScope').isHidden());
+    assert.equal(await phone.locator('.taskGroup').count(),2);
     assert.equal(await phone.locator('#taskTabs [aria-pressed=true]').getAttribute('data-id'),'review');
     assert.equal(await phone.locator('[data-a=tab][data-id=due],[data-a=myScope]').count(),0);
-    await phone.locator('[data-a=resetList]').click();
-    assert.equal(await phone.locator('#taskScope').inputValue(),'owned');
+    await phone.locator('[data-a=tab][data-id=doing]').click();
     assert.equal(await phone.locator('#taskTabs [aria-pressed=true]').getAttribute('data-id'),'doing');
-    await phone.locator('[data-a=toggleFilters]').click();
-    await phone.locator('#taskScope').selectOption('assigned');
-    await phone.locator('[data-a=toggleFilters]').click();
+    assert.equal(await phone.locator('.taskGroup').last().locator('.rowbody[data-id="1"]').count(),1);
     await capture(phone,'list');
     await action(phone,'useResult',3);
     assert.equal(await phone.locator('dialog select[name=destination]').inputValue(),'3');

@@ -19,7 +19,7 @@ function rememberTaskTable(){
   const list=$('.taskScroll'),field=$('#taskSearch');
   if(!list||!field)return;
   const top=list.scrollTop,focused=document.activeElement===field,home=!!list.closest('.personal');
-  const currentScope=$('#taskScope')?.value,stage=$('#taskTabs .current')?.dataset.id;
+  const currentScope=$('#taskScope')?.value??'',stage=$('#taskTabs .current')?.dataset.id;
   const start=field.selectionStart,end=field.selectionEnd;
   return ()=>{
     const next=$('#taskSearch');
@@ -36,7 +36,12 @@ function taskSearchBox(){
     placeholder="任务、编号、成员、讨论" aria-label="搜索任务、编号、成员或讨论"><kbd>/</kbd></label>`;
 }
 function taskScope(){
-  const groups=S.taskDepartments||[],initial=page==='home'?'owned':me.manager?'company':'mine';
+  if(page==='home'){
+    // The review shortcut can include tasks we neither own nor help with.
+    const includes=t=>taskFocus&&t.status===taskStage?taskFocus.matches(t):mine(t);
+    return {includes,controls:'',byRole:!taskFocus};
+  }
+  const groups=S.taskDepartments||[],initial=me.manager?'company':'mine';
   const group=groups.find(d=>d.key===taskRange);
   const ranges={owned:'我负责的',reviewer:'我验收的',assigned:'我负责或协作',sent:'我派出的',mine:'与我相关',company:'全公司'};
   if(!group&&!Object.hasOwn(ranges,taskRange))taskRange=initial;
@@ -47,6 +52,7 @@ function taskScope(){
   if(!members.some(p=>p.id===person))person=0;
   const involved=(t,id)=>t.owner===id||t.helpers.includes(id)||t.creator===id||reviewerOf(t)===id;
   const includes=t=>{
+    if(t.status===taskStage&&taskFocus&&!taskFocus.matches(t))return false;
     if(taskRange==='owned')return t.owner===me.id;
     if(taskRange==='reviewer')return reviewerOf(t)===me.id&&t.owner!==me.id;
     if(taskRange==='assigned')return mine(t);
@@ -59,7 +65,7 @@ function taskScope(){
     items.map(d=>option(d.key,d.name,taskRange)).join('')+'</optgroup>':'';
   const controls=`<div class="taskFilters">
     <select id="taskScope" aria-label="任务范围">${Object.entries(ranges).map(([key,label])=>option(key,label,taskRange)).join('')}
-      ${page==='home'?'<optgroup label="个人安排"><option value="today">今日推进</option><option value="later">后续安排</option></optgroup>':''}
+      <optgroup label="个人安排"><option value="today">今日推进</option><option value="later">后续安排</option></optgroup>
       ${departmentOptions(groups.filter(d=>d.mine),'所属部门')}${departmentOptions(groups.filter(d=>!d.mine),'其他部门')}</select>
     ${byPerson?`<select id="person" aria-label="选择员工">${option(0,'全部员工',person)}${members.map(p=>
       option(p.id,fullName(p)+(p.id===me.id?'（我）':'')+(S.direct?' · #'+p.id:' · '+p.team),person)).join('')}</select>`:''}
@@ -103,13 +109,14 @@ function taskList(){
     const selected=[filtersOpen?'':scope.label,!filtersOpen&&person?fullName(personOf(person)):'',
       count+' 项任务'].filter(Boolean).join(' · ');
     const reset=scope.filtered||taskFocus||search?btn('重置','resetList','','ghost'):'';
-    return `<section class="card taskList${extraClass}" aria-label="${name}">
-      <div class="taskListToolbar">${statuses}
+    const filters=personal?'':`
         <div class="filterSummary"><span>${esc(selected)}</span>${reset}${schedules}
           <button type="button" class="btn ghost openFilters" data-a="toggleFilters" aria-controls="moreFilters"
             aria-expanded="${filtersOpen}">${filtersOpen?'收起':'筛选'}${ic('ChevronRight')}</button>
         </div>
-        <div id="moreFilters" ${filtersOpen?'':'hidden'}>${scope.controls}</div>
+        <div id="moreFilters" ${filtersOpen?'':'hidden'}>${scope.controls}</div>`;
+    return `<section class="card taskList${extraClass}" aria-label="${name}">
+      <div class="taskListToolbar">${statuses}${filters}
         ${focus}${search?btn('清除搜索 · '+search,'clearTaskSearch','','outline taskQuery','X'):''}
       </div>${body}</section>`;
   }
@@ -137,7 +144,6 @@ function taskResults(scope=taskScope()){
   const groups={doing:[],review:[],done:[]};
   for(const t of found){
     if(!Object.hasOwn(groups,t.status))continue;
-    if(t.status===taskStage&&taskFocus&&!taskFocus.matches(t))continue;
     groups[t.status].push(t);
   }
   if(me.manager)groups.discarded=discardedTasks(scope);
@@ -145,20 +151,40 @@ function taskResults(scope=taskScope()){
     `<button type="button" data-a="tab" data-id="${key}" class="${key===taskStage?'current':''}" aria-pressed="${key===taskStage}">${stages[key]}<small>${items.length}</small></button>`
   ).join('');
   const list=groups[taskStage];
-  if(taskStage==='discarded')return {tabs,count:list.length,body:discardedRows(list,scope.filtered)};
+  const discarded=taskStage==='discarded',table=taskTableActive()&&!discarded;
+  if(!scope.byRole&&discarded)return {tabs,count:list.length,body:discardedRows(list,scope.filtered)};
   const filtered=q||scope.filtered||taskFocus;
-  if(!list.length)return {tabs,count:0,body:empty(filtered?'没有匹配的任务':'暂无'+stages[taskStage]+'的任务','ListChecks',
+  if(!list.length&&!scope.byRole)return {tabs,count:0,body:empty(filtered?'没有匹配的任务':'暂无'+stages[taskStage]+'的任务','ListChecks',
     filtered?btn('清除筛选','clearTaskFilters','','outline'):'')+more()};
-  if(!taskTableActive())return {tabs,count:list.length,body:rows(list,{actions:true})+more()};
-  if(taskFocus?.today)list.sort(todayOrder);
-  const body=`<table class="taskTable" aria-label="${page==='home'?'我的任务':'全部任务'}">
+  if(table&&taskFocus?.today)list.sort(todayOrder);
+  const renderRows=items=>{
+    if(!items.length)return '';
+    if(discarded)return discardedRows(items);
+    if(!table)return rows(items,{actions:true});
+    return items.map((t,i)=>taskTableRow(t,latest.get(t.id)||t.brief,i,items.length)).join('');
+  };
+  let body;
+  if(scope.byRole){
+    const owned=[],helping=[];
+    for(const t of list)(t.owner===me.id?owned:helping).push(t);
+    const section=(label,icon,items)=>{
+      const hint=items.length?'':'<span>'+(q?'无匹配任务':'暂无任务')+'</span>';
+      const heading=`<h3>${ic(icon)}${label}<small>${items.length} 项</small>${hint}</h3>`;
+      return table?
+        `<tbody class="taskGroup" aria-label="${label}"><tr><th scope="rowgroup">${heading}</th></tr>${renderRows(items)}</tbody>`:
+        `<section class="taskGroup" aria-label="${label}">${heading}${renderRows(items)}</section>`;
+    };
+    body=section('我负责的任务','UserRound',owned)+section('需要我协作的任务','Users',helping);
+  }else{
+    body=table?'<tbody>'+renderRows(list)+'</tbody>':renderRows(list);
+  }
+  if(table)body=`<table class="taskTable" aria-label="${page==='home'?'我的任务':'全部任务'}">
     <thead><tr><th scope="col">任务名称与进展</th><th class="taskOwner" scope="col">负责人</th>
       <th class="taskReviewer" scope="col">验收人</th><th class="taskPriority" scope="col">优先级</th>
       <th class="taskDeadline" scope="col">提交截止</th><th class="taskStatus" scope="col">状态</th>
       <th class="taskActions" scope="col">操作</th></tr></thead>
-    <tbody>${list.map((t,i)=>taskTableRow(t,latest.get(t.id)||t.brief,i,list.length)).join('')}</tbody>
-  </table>`;
-  return {tabs,body:body+more()};
+    ${body}</table>`;
+  return {tabs,count:list.length,body:body+(discarded?'':more())};
 }
 function taskManageButtons(t){
   return (t.canEdit?btn('编辑','edit',t.id,'ghost'):'')+(t.canDelete?btn('删除','deleteTask',t.id,'removeTask'):'');

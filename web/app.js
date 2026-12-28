@@ -391,7 +391,7 @@ async function act(a,id){
       if(taskTableActive())return updateTaskTable();
       break;
     case 'stat':
-      resetTaskFilters(id==='reviewMe'?{range:'reviewer',stage:'review'}:
+      resetTaskFilters(id==='reviewMe'?{stage:'review',focus:entryViews.review.focus}:
         id==='dayDone'?{stage:'done',focus:entryViews.dayDone.focus}:{});
       render();
       if(taskTableActive())$('.taskScroll').scrollTop=0;
