@@ -5,12 +5,14 @@ import {publish,changeLink,adopt,orderWork,planWork,manageTask} from './tasks.mj
 import {publishDrafts} from './drafts.mjs';
 import {advanceWorkflow} from './workflows.mjs';
 import {taskAccess,taskDepartments,canManageTask,setAudience} from './visibility.mjs';
+import {fileLibrary} from './library.mjs';
 export {InputError,requireThat};
 export const memberFields='id,name,nickname,team,manager,intro,skills,interests,habits,active';
 export function state(s,me,demo,history=false){
   const id=me.id;
   const groups=taskDepartments(s,{...me,manager:true});
-  const {table,hidden,restricted}=taskAccess(s,me,groups);
+  const access=taskAccess(s,me,groups);
+  const {table,hidden,restricted}=access;
   const subset=history?'SELECT id FROM '+table:`WITH RECURSIVE readable AS (SELECT id,status,finished,updated FROM ${table}), visible(id) AS (
     SELECT id FROM readable WHERE status!='done' OR finished>=date('now','+8 hours','-7 days')
       OR id IN (SELECT id FROM readable WHERE status='done' ORDER BY updated DESC LIMIT 60)
@@ -53,9 +55,9 @@ export function state(s,me,demo,history=false){
     if(hiddenEvents.has(e.source)){e.source=null;e.body='涉及受限任务的记录'}
   }
   const plans=s.all('SELECT task,day,position FROM plans WHERE person=?',id).filter(p=>byId.get(p.task)?.helpers.includes(id)||byId.get(p.task)?.owner===id);
-  const files=s.all(`SELECT a.id,a.event,a.filename,a.bytes,a.restricted FROM attachments a JOIN events e ON e.id=a.event
-    JOIN tasks t ON t.id=e.task WHERE t.id IN (${subset}) AND (? OR NOT a.restricted OR ? IN(t.owner,t.reviewer,t.creator,e.actor) OR
-    EXISTS(SELECT 1 FROM helpers h WHERE h.task=t.id AND h.person=?))`,me.manager,id,id);
+  const library=fileLibrary(s,me,byId,access,groups);
+  const privateOutputs=new Set(s.all('SELECT DISTINCT event FROM current_files WHERE privateEvent').map(f=>f.event));
+  for(const e of events)if(e.kind==='output'&&privateOutputs.has(e.id))e.noPublish=true;
   let people=s.all('SELECT '+memberFields+' FROM people ORDER BY id');
   if(me.direct){
     // Keep stable historic references without exposing the old personnel list.
@@ -63,6 +65,10 @@ export function state(s,me,demo,history=false){
     people=people.map(p=>({id:p.id,name:p.name,team:p.team,manager:p.manager,nickname:'',
       active:roster.get(p.id)===1?p.active:0}));
     const referenced=new Set();
+    for(const f of [...library.files,...(library.deletedFiles||[])]){
+      referenced.add(f.uploader);
+      if(f.editor)referenced.add(f.editor);
+    }
     for(const t of [...tasks,...trash]){
       for(const person of [t.creator,t.owner,t.reviewer,t.grantedBy,...t.helpers])referenced.add(person);
     }
@@ -90,7 +96,7 @@ export function state(s,me,demo,history=false){
       return receipt;
     }),
     people:people.map(p=>p.id===me.id?{...p,manager:me.manager}:p),
-    events,files,
+    events,...library,
     // Older clients read this array. Retired requests remain in storage and the journal only.
     requests:[],
     focus:plans.filter(p=>p.day===today()).map(p=>p.task),

@@ -6,10 +6,10 @@ import {spawn} from 'node:child_process';
 import {once} from 'node:events';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
-import {mkdtempSync,readFileSync,rmSync} from 'node:fs';
+import {mkdtempSync,readFileSync,readdirSync,rmSync} from 'node:fs';
 import {today} from '../db.mjs';
 
-test('经营目标、任务附件的筛选与下载、成果转知识与版本回看',async t=>{
+async function startStation(t){
   const {chromium}=createRequire(import.meta.url)(process.env.STATION_TEST_PLAYWRIGHT||'playwright');
   const dir=mkdtempSync(join(tmpdir(),'station-nav-'));
   const probe=createServer().listen(0,'127.0.0.1');
@@ -37,14 +37,18 @@ test('经营目标、任务附件的筛选与下载、成果转知识与版本�
     await p.locator('.shell').waitFor();
     return p;
   }
-  const page=await start('chen','goals');
-  const loc=s=>page.locator(s),click=s=>loc(s).click();
-  const nav=id=>click('nav [data-id='+id+']');
   const check=async(p,name)=>{
     await p.evaluate(()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done))));
     assert.deepEqual(await p.evaluate(()=>[document.documentElement,...document.querySelectorAll('header,.card,.viewSwitch,.stationActions,.fileTools,.fileRow,.fileInfo,dialog[open]')].filter(e=>e.scrollWidth>e.clientWidth+1).map(e=>e.className||e.tagName)),[],name);
     if(process.env.STATION_PREVIEW_DIR)await p.screenshot({path:join(process.env.STATION_PREVIEW_DIR,name+'.png'),animations:'disabled'});
   };
+  return {origin,dir,start,check,errors};
+}
+test('经营目标、任务附件的筛选与下载、成果转知识与版本回看',async t=>{
+  const {origin,start,check,errors}=await startStation(t);
+  const page=await start('chen','goals');
+  const loc=s=>page.locator(s),click=s=>loc(s).click();
+  const nav=id=>click('nav [data-id='+id+']');
   const submit=async message=>{
     await click('dialog .footer .primary');
     await loc('dialog[open]').waitFor({state:'detached'});
@@ -225,5 +229,110 @@ test('经营目标、任务附件的筛选与下载、成果转知识与版本�
   await employee.goto(origin+'/#employees');
   await employee.getByRole('heading',{name:'团队成员'}).waitFor();
   assert.equal(await employee.locator('.people .bio').count(),6);
+  assert.deepEqual(errors,[]);
+});
+
+test('成果与知识管理文件，跨任务分享、撤权、预览、替换和回收站在手机与桌面可用',async t=>{
+  const {start,check,errors,dir}=await startStation(t);
+  const admin=await start('chen','outputs'),staff=await start('lin','outputs',390);
+  const click=s=>admin.locator(s).click();
+  const scope=mode=>admin.locator('dialog [name=audienceMode]').selectOption(mode);
+  const upload=(name,text)=>admin.locator('dialog [name=files]').setInputFiles({name,mimeType:'text/plain',buffer:Buffer.from(text)});
+  const submit=async text=>{
+    await click('dialog .footer .primary');
+    await admin.locator('#toast').filter({hasText:text}).waitFor();
+  };
+  const read=(p,url)=>p.evaluate(async url=>{
+    const r=await fetch(url);
+    return [r.status,await r.text()];
+  },url);
+  assert.equal(await staff.locator('[data-a=file-upload],.libraryTabs [data-id=deleted]').count(),0);
+  await click('[data-a=file-upload]');
+  assert.equal(await admin.locator('dialog [name=audienceMode]').inputValue(),'admins');
+  await upload('使用说明.txt','<b>纯文本</b>');
+  await scope('custom');
+  await click('dialog .footer .primary');
+  await admin.locator('dialog .error').filter({hasText:'至少选择'}).waitFor();
+  assert.deepEqual(readdirSync(join(dir,'files')),[]);
+  await admin.locator('dialog [name=viewPeople][value="1"]').check();
+  await admin.locator('dialog [name=viewDepartments]').first().check();
+  await check(admin,'library-upload');
+  await submit('文件已上传');
+  await staff.reload();
+  await staff.locator('.fileName').click();
+  const link=await staff.locator('.fileRow a').getAttribute('href');
+  assert.equal(await staff.locator('.filePreview pre').textContent(),'<b>纯文本</b>');
+  assert.equal(await staff.locator('.filePreview b,[data-a=file-edit],[data-a=file-delete]').count(),0);
+  await check(staff,'library-preview-390');
+  await staff.keyboard.press('Escape');
+  const raw=(p,data,files=[])=>p.evaluate(async({data,files})=>{
+    const body=new FormData();
+    body.set('data',JSON.stringify(data));
+    for(const name of files)body.append('files',new File(['待保存内容'],name));
+    const res=await fetch('/api/'+(data.action==='create'?'action':'files'),{method:'POST',headers:{'X-Soluna':'1'},body});
+    return res.status;
+  },{data,files});
+  const claim={id:Number(link.split('/').at(-1)),version:1,action:'file-edit',asUser:2,visibility:{mode:'all'}};
+  assert.equal(await raw(staff,claim,['未授权.txt']),403);
+  assert.equal(await raw(admin,{...claim,asUser:1}),409);
+  await click('[data-a=file-edit]');
+  assert.equal(await admin.locator('dialog [name=viewPeople]:checked').count(),1);
+  await scope('admins');
+  await upload('新版.txt','第二版');
+  await admin.locator('dialog [name=filename]').fill('定稿.txt');
+  await submit('文件已更新');
+  assert.equal((await read(staff,link))[0],404);
+  assert.deepEqual(await read(admin,link),[200,'第二版']);
+  assert.equal(await raw(admin,claim,['过期修改.txt']),409);
+  assert.equal(readdirSync(join(dir,'files')).length,2);
+  await click('[data-a=file-edit]');
+  await click('[data-a=file-delete]');
+  await submit('已移到回收站');
+  assert.equal((await read(admin,link))[0],404);
+  await click('.libraryTabs [data-id=deleted]');
+  assert.equal(await admin.locator('.fileRow a[download]').count(),0);
+  await click('[data-a=file-restore]');
+  await submit('文件已恢复');
+  assert.equal((await read(staff,link))[0],404);
+  assert.deepEqual(await read(admin,link),[200,'第二版']);
+  assert.equal(await raw(admin,{action:'create',title:'保密的任务名',brief:'受限原文',requirements:'完成清单',
+    owner:2,priority:2,due:today(2),restricted:true,visibility:{mode:'related'}},['分享.txt','其他附件.txt']),200);
+  await admin.reload();
+  const row=admin.locator('.fileRow').filter({hasText:'分享.txt'});
+  await row.locator('[data-a=file-edit]').click();
+  assert.equal(await admin.locator('dialog [name=audienceMode]').inputValue(),'inherit');
+  await scope('all');
+  await check(admin,'library-broaden');
+  await submit('文件已更新');
+  await staff.reload();
+  const shared=staff.locator('.fileRow');
+  await shared.waitFor();
+  assert.equal(await shared.locator('b').innerText(),'分享.txt');
+  assert.equal(await shared.locator('.fileOrigin').count(),0);
+  assert.doesNotMatch(await staff.locator('main').innerText(),/保密的任务名|受限原文|其他附件|定稿.txt/);
+  const url=await shared.locator('a').getAttribute('href');
+  assert.deepEqual(await read(staff,url),[200,'待保存内容']);
+  await shared.locator('.fileName').click();
+  assert.doesNotMatch(await staff.locator('dialog').innerText(),/保密的任务名|受限原文/);
+  await staff.keyboard.press('Escape');
+  for(const width of [1440,881,768,390,320]){
+    await admin.setViewportSize({width,height:844});
+    await check(admin,'library-admin-'+width);
+    await row.locator('[data-a=file-edit]').click();
+    await scope('custom');
+    await admin.locator('dialog [name=viewPeople][value="1"]').check();
+    await check(admin,'library-manage-'+width);
+    await admin.keyboard.press('Escape');
+  }
+  await row.locator('[data-a=file-edit]').click();
+  await scope('inherit');
+  await upload('更新.txt','已替换');
+  await submit('文件已更新');
+  assert.equal((await read(staff,url))[0],404);
+  assert.equal((await read(staff,url+'/original'))[0],404);
+  assert.deepEqual(await read(admin,url+'/original'),[200,'待保存内容']);
+  assert.deepEqual(await read(admin,url),[200,'已替换']);
+  await staff.reload();
+  await staff.locator('#fileCount').filter({hasText:'0 个文件'}).waitFor();
   assert.deepEqual(errors,[]);
 });

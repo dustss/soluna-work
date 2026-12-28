@@ -1018,15 +1018,26 @@ test('企微主部门、兼任部门和下级部门去重，转部门后重新�
   assert.equal((await http('/api/action',scope,owner)).code,200);
   assert.equal(await download(file,peer),200);assert.equal(await download(privateFile,peer),404);
   assert.equal(await download(privateFile,owner),200);
+  const grant={action:'file-edit',id:privateFile,asUser:1,version:0,visibility:{mode:'custom',departments:['wx:3']}};
+  assert.equal((await http('/api/files',grant,staff)).code,403);
+  assert.equal((await http('/api/files',grant,owner)).code,200);
+  assert.equal(await download(privateFile,peer),200);
   const moved=opts.byId.same;
   opts.lists[8]=opts.lists[8].filter(r=>r!==moved);
   moved.department=[9];moved.main_department=9;opts.lists[9].push(moved);
   await sync();
   assert.equal(await download(file,peer),404);
+  assert.equal(await download(privateFile,peer),404);
+  assert.equal(await download(privateFile),200);
   assert(!(await read(peer)).tasks.some(t=>t.id===other));
   write({...scope,version:2,visibility:{mode:'custom',people:[xu]}});
   assert.equal(await download(file,peer),200);assert.equal(await download(file),404);
   assert.equal(await download(privateFile,peer),404);
+  assert.equal(await download(privateFile),200);
+  const standalone=(await read(staff)).files.find(f=>f.id===privateFile);
+  assert.equal(standalone.event,null);
+  assert(!standalone.visibility&&!standalone.task);
+  assert.equal((await http('/api/files',grant,owner)).code,409);
 });
 if(process.env.STATION_TEST_PLAYWRIGHT)test('统一面板按登录人默认选范围，部门和员工联动，手机与桌面可调整单项可见范围',async t=>{
   const {s,opts,nina,xu,mine,peer,shared,other}=await taskRoster(t);

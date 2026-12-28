@@ -91,54 +91,9 @@ function home(){
     ${taskList()}`;
 }
 
-function outputs(){
-  const query=$('#fileSearch')?.value||'';
-  const tabs=[['all','全部附件'],['mine','我上传的']];
-  return `<section class="card fileLibrary" aria-label="任务附件">
-    <div class="fileTools"><div class="viewSwitch libraryTabs" role="group" aria-label="附件范围">${tabs.map(([id,label])=>
-      `<button type="button" data-a="tab" data-id="${id}" aria-pressed="${tab===id}">${label}</button>`).join('')}</div>
-      <small id="fileCount" role="status"></small>
-      <label class="pageSearch">${ic('Search')}<input id="fileSearch" type="search" value="${esc(query)}"
-        placeholder="文件名、上传人或来源任务" aria-label="搜索任务附件"></label>
-    </div>
-    <div id="fileResults"></div>${more()}</section>`;
-}
-function mountTaskFiles(){
-  // Index only the attachments returned for this viewer. Reusing an output does not create another file.
-  const events=new Map(S.events.map(e=>[e.id,e])),tasks=new Map(S.tasks.map(t=>[t.id,t]));
-  const rows=[];
-  for(const f of S.files){
-    const e=events.get(f.event),t=tasks.get(e?.task);
-    if(!t||tab==='mine'&&e.actor!==me.id)continue;
-    rows.push({f,e,t,terms:[f.filename,fullName(personOf(e.actor)),t.title,'#'+t.id].join('\n').toLowerCase()});
-  }
-  rows.sort((a,b)=>b.e.at.localeCompare(a.e.at)||b.e.id-a.e.id||a.f.id-b.f.id);
-  const box=$('#fileSearch'),results=$('#fileResults'),count=$('#fileCount');
-  box.oninput=()=>{
-    const term=box.value.trim().toLowerCase(),list=rows.filter(row=>row.terms.includes(term));
-    count.textContent=list.length+' 个文件';
-    results.innerHTML=list.length?`<div class="fileGrid fileColumns" aria-hidden="true">
-      <span>文件名</span><span>上传人</span><span>上传时间 ${ic('ArrowDown')}</span><span>大小</span></div>`+list.map(taskFileRow).join(''):
-      empty(term?'没有匹配的附件':tab==='mine'?'你还没有上传任务附件':'暂无附件。在任务中上传文件后，可以在这里找到。','FolderOpen');
-  };
-  box.oninput();
-}
-function taskFileRow({f,e,t}){
-  const ext=f.filename.match(/\.([a-z0-9]{1,4})$/i)?.[1].toUpperCase();
-  const lock=f.restricted||t.visibility?'<span class="fileLock" title="仅授权成员可见">'+ic('Lock')+'受限</span>':'';
-  const at=e.at.slice(0,16).replace('T',' ');
-  return `<article class="fileGrid fileRow">
-    <div class="fileInfo"><span class="fileType" aria-hidden="true">${ext||ic('FileText')}</span>
-      <div><b>${esc(f.filename)}</b>${lock}
-        <button class="fileOrigin" data-a="task" data-id="${t.id}" title="查看来源任务 #${t.id} · ${esc(t.title)}"><span>${esc(t.title)}</span>${ic('ArrowUpRight')}</button>
-      </div></div>
-    <div class="fileMeta"><span>${nameOf(e.actor)}</span><time datetime="${e.at}+08:00">${at}</time><span>${fileSize(f.bytes)}</span></div>
-    <a class="btn ghost" href="/files/${f.id}" download aria-label="下载 ${esc(f.filename)}">${ic('Download')}<span>下载</span></a>
-  </article>`;
-}
 function resultActions(t,out){
   if(t.status!=='done'||!finalized(out))return '';
-  const publish=S.draftEnabled&&!t.visibility&&!S.files.some(f=>f.event===out.id&&f.restricted);
+  const publish=S.draftEnabled&&!t.visibility&&!out.noPublish;
   const uses=S.adoptions.filter(a=>a.output===out.id);
   return `<div class="wrap reviewActions">${btn('用作输入','adoptTo',out.id,'outline','Link')}
     ${publish?btn('整理为知识','fromOutput',out.id,'ghost','BookOpen'):''}</div>

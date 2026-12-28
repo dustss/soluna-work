@@ -161,7 +161,7 @@ function render(){
     gantt:typeof ganttPage!=='undefined'&&ganttPage.view});
   if(location.hash.slice(1)!==page&&(location.hash||page!=='home'))history.replaceState(null,'','#'+page);
   if(page==='gantt')ganttPage.mount(ganttTop);
-  if(page==='outputs')mountTaskFiles();
+  if(page==='outputs')mountLibrary();
   if(page==='knowledge')mountKnowledge();
   mountHomeTalk();
   if(page==='workflows')workflowPage.mount();
@@ -236,7 +236,7 @@ function fileSize(bytes){
   return bytes<1024?bytes+' B':bytes<1024**2?Math.ceil(bytes/1024)+' KB':(bytes/1024**2).toFixed(1)+' MB';
 }
 function files(e){
-  return S.files.filter(f=>f.event===e.id).map(f=>`<a class="file" href="/files/${f.id}" download>${ic(f.restricted?'Lock':'Paperclip')} ${esc(f.filename)} · ${fileSize(f.bytes)} ${ic('Download')}</a>`).join('')
+  return S.files.filter(f=>f.event===e.id).map(f=>`<a class="file" href="/files/${f.id}" download>${ic(f.restricted?'Lock':'Paperclip')} ${esc(f.filename)} · ${fileSize(f.bytes)}${f.replaced?' · 管理员已替换':''} ${ic('Download')}</a>`).join('')
 }
 function pretty(v){
   return esc(v).replace(/https?:\/\/[^\s<>"']+/g,x=>`<a target="_blank" rel="noopener noreferrer" href="${x}">${x}</a>`);
@@ -254,7 +254,7 @@ function form(a,title,fields,meta={},submit='确认'){
   const f=dialog.querySelector('form');
   f.meta={task:previous,...meta};
   // Unrelated edits must preserve any grants no longer listed in the roster.
-  if((a==='edit'||a==='editBasics')&&f.elements.audienceMode)f.initialAudience=JSON.stringify(readAudience(f));
+  if((a==='edit'||a==='editBasics'||a==='file-edit')&&f.elements.audienceMode)f.initialAudience=JSON.stringify(readAudience(f));
 }
 
 function eventForm(a,id){
@@ -416,6 +416,8 @@ async function act(a,id){
     case 'openTalk':return openTalk(id);
     case 'talkHub':return talkHub();
     case 'newTalk':return talkHub('new');
+    case 'viewFile':return viewFile(+id);
+    case 'file-upload':case 'file-edit':case 'file-delete':case 'file-restore':return fileForm(a,+id);
     case 'knowledge':close();page='knowledge';window.scrollTo(0,0);break;
     case 'addKnowledge':return knowledgeEditor();
     case 'fromOutput':{
@@ -513,12 +515,14 @@ document.addEventListener('submit',async e=>{
     body.set('data',JSON.stringify(p));
     for(const file of f.attachments||fd.getAll('files'))if(file.size)body.append('files',file);
     const isIssue=a.startsWith('issue-');
-    const r=await request(isIssue?'issues':'action',body);if(!r)return;
+    const isFile=a.startsWith('file-');
+    const r=await request(isFile?'files':isIssue?'issues':'action',body);if(!r)return;
     if(a==='meetingPublish'||a==='meetingNew'||a==='meetingRevise')resetMinutes();
     const reopen=cur,origin=taskOrigin;
     f.afterSave?.();
     close();
     try{await refresh()}catch{return notify('已保存，列表刷新失败，请刷新后查看。')}
+    if(isFile)return notify(fileFeedback[a]);
     if(isIssue)return await issuePage.saved(r.issue,a.slice(6),p.asUser);
     const completed=a==='output'&&task(p.task)?.status==='done';
     if(f.returnHome){
@@ -533,6 +537,11 @@ document.addEventListener('submit',async e=>{
     if(a==='plan'&&reopen)detail(reopen);
     if(completed)celebrate();else notify(r.created?'已发布 '+r.created+' 项任务':success[a]||'已保存');
   }catch(ex){
+    if(a.startsWith('file-')&&[403,409].includes(ex.status)){
+      close();
+      try{await refresh()}catch{}
+      return notify(ex.message);
+    }
     if(a.startsWith('issue-')&&ex.status===409){
       try{await refresh()}catch{}
       if(a==='issue-create'&&issuePage.syncPolicy(f))ex.message='管理员刚更新了分配设置，已保留你的内容和附件。请核对新设置后再次确认。';

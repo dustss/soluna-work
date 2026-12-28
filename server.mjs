@@ -12,7 +12,7 @@ import stationEntry from './web/entries.js';
 import {directInUse,directPhase} from './wecom/direct.mjs';
 import {clearLink} from './wecom/link.mjs';
 import {act,state,InputError,requireThat} from './work.mjs';
-import {taskAccess} from './visibility.mjs';
+import {downloadFile,manageFiles} from './library.mjs';
 import {provisionIssueReviewer,changeIssuePolicy} from './issue-policy.mjs';
 import {setupIssues,issueDesk,issueDetail,issueAction,findIssues} from './issues.mjs';
 import {previewIssue} from './issue-draft.mjs';
@@ -109,7 +109,7 @@ if(production&&direct)startDelivery(s,wx);
 setInterval(staff.purge,60000).unref();
 const hasWecomSessions=!!s.get("SELECT 1 FROM sqlite_master WHERE type='table' AND name='wx_session'");
 const types={'/workbench.html':'text/html','/workbench.css':'text/css','/workbench.js':'text/javascript',
-  '/issues.js':'text/javascript','/issues.css':'text/css',
+  '/library.js':'text/javascript','/issues.js':'text/javascript','/issues.css':'text/css',
   '/directory.js':'text/javascript','/staff.js':'text/javascript','/staff.css':'text/css','/':'text/html','/station.js':'text/javascript','/minutes.js':'text/javascript','/forms.js':'text/javascript',
   '/entries.js':'text/javascript','/deadlines.js':'text/javascript','/task-table.js':'text/javascript','/task-table.css':'text/css',
   '/gantt.js':'text/javascript','/gantt.css':'text/css',
@@ -160,7 +160,9 @@ async function decode(req,jsonCap=req.url==='/api/workflows'?524288:65536){
     if(type.startsWith('application/json')&&size<jsonCap)return [JSON.parse(data.toString()),[]];
     if(type.startsWith('multipart/form-data')){
       const form=await new Response(data,{headers:{'content-type':type}}).formData();
-      const files=form.getAll('files').filter(f=>f.size);
+      const selected=form.getAll('files');
+      if(req.url.split('?')[0]==='/api/files')requireThat(selected.every(f=>f.size>0),'不能上传空文件',400);
+      const files=selected.filter(f=>f.size);
       requireThat(files.length<=6&&files.reduce((n,f)=>n+f.size,0)<=25*1024*1024,'每次最多 6 个附件，共 25 MB',413);
       return [JSON.parse(form.get('data')),files];
     }
@@ -470,11 +472,10 @@ const server=createServer(async(req,res)=>{
       res.writeHead(200,{'Content-Type':'application/octet-stream','Content-Disposition':"attachment; filename*=UTF-8''"+encodeURIComponent(row.name)});
       return res.end(row.content);
     }
-    if(!post&&/^\/(?:issue-files|files)\/\d+$/.test(path)){
+    if(!post&&/^\/(?:issue-files\/\d+|files\/\d+(?:\/original)?)$/.test(path)){
       const row=path.startsWith('/issue-files/')?
         s.get('SELECT * FROM issue_files WHERE id=?',Number(path.split('/').at(-1))):
-        s.get(`SELECT a.* FROM attachments a JOIN events e ON a.event=e.id JOIN ${taskAccess(s,me).table} t ON t.id=e.task WHERE a.id=?
-        AND (? OR NOT a.restricted OR ? IN(t.owner,t.reviewer,t.creator,e.actor) OR EXISTS(SELECT 1 FROM helpers h WHERE h.task=t.id AND h.person=?))`,Number(path.slice(7)),me.manager,me.id,me.id);
+        downloadFile(s,me,Number(path.split('/')[2]),path.endsWith('/original'));
       requireThat(row,'附件不存在或没有权限',404);
       const filename=join(dir,'files',row.key);statSync(filename);
       res.writeHead(200,{'Content-Type':'application/octet-stream','Content-Disposition':"attachment; filename*=UTF-8''"+encodeURIComponent(row.filename),'Content-Length':row.bytes});
@@ -547,11 +548,14 @@ const server=createServer(async(req,res)=>{
       const result=s.tx(()=>administer(s,person,p,adminId));
       revision++;return send(result);
     }
-    if(post&&(path==='/api/action'||path==='/api/issues')){
+    if(post&&['/api/action','/api/issues','/api/files'].includes(path)){
+      const library=path==='/api/files';
+      if(library)requireThat(me.manager,'仅管理员可以管理文件');
       requireThat(uploading<8,'请稍后重试',429);busy=true;uploading++;
       const [p,attachments]=await decode(req);
       requireThat(p&&typeof p==='object'&&typeof p.action==='string','请填写操作内容',400);
       const issue=path==='/api/issues';
+      if(library)requireThat(p.action.startsWith('file-')&&!p.dialogue&&p.asUser===me.id,'请重新打开文件库',409);
       if(issue)requireThat(p.action.startsWith('issue-')&&!p.dialogue&&p.asUser===me.id,'请重新打开问题单',409);
       if(p.action==='publishDrafts'||p.dialogue)requireThat(draftEnabled,'当前环境未开启草稿发布',404);
       if(p.action==='publishDrafts')requireThat(p.dialogue?.id,'请先整理并核对任务');
@@ -569,6 +573,7 @@ const server=createServer(async(req,res)=>{
         requireThat(disk.bavail*disk.bsize>2*1024**3,'磁盘可用容量不足，请联系管理员',507);
       }
       for(const file of attachments){
+        if(library)requireThat(file.name.length<=160,'文件名最多 160 字，请缩短后上传',400);
         const key=randomUUID(),filename=file.name.replace(/[\\/\x00-\x1f\x7f]/g,'_').slice(0,160);
         writeFileSync(join(dir,'files',key),new Uint8Array(await file.arrayBuffer()),{flag:'wx'});
         created.push({filename,key,bytes:file.size});
@@ -576,7 +581,8 @@ const server=createServer(async(req,res)=>{
       const person=current();requireThat(person,'请重新登录',401);
       if(p.dialogue&&created.length)requireThat(!s.get(`SELECT 1 FROM conversations c JOIN conversation_turns m ON m.thread=c.id AND m.revision=c.revision
           WHERE c.id=? AND c.author=? AND (c.confirmed IS NOT NULL OR json_extract(m.proposal,'$.receipt') IS NOT NULL)`,String(p.dialogue.id),person.id),'本次提交已完成，请勿重复上传',409);
-      const result=s.tx(()=>issue?issueAction(s,person,p,created):applyProposal(s,person,p,created,demo));
+      const result=s.tx(()=>library?manageFiles(s,person,p,created):
+        issue?issueAction(s,person,p,created):applyProposal(s,person,p,created,demo));
       created.length=0;revision++;return send(result);
     }
     return send({error:'没有这个页面'},404);

@@ -66,10 +66,10 @@ function contextOf(s,me,kind,target,now){
       const final=['review','done'].includes(t.status);
       const events=final?s.all(`SELECT e.kind,substr(e.body,1,360) AS note,e.actor=? AS mine FROM events e
         WHERE e.task=? AND e.id=(SELECT max(id) FROM events WHERE task=? AND kind='output')
-        AND NOT EXISTS(SELECT 1 FROM attachments WHERE event=e.id AND restricted=1)`,me.id,id,id):
+        AND NOT EXISTS(SELECT 1 FROM current_files WHERE event=e.id AND privateEvent=1)`,me.id,id,id):
         s.all(`SELECT kind,substr(body,1,320) AS note,minutes FROM events WHERE task=? AND actor=? AND at>=?
           AND kind NOT IN ('relation','impact','available','adopt')
-          AND NOT EXISTS(SELECT 1 FROM attachments WHERE event=events.id AND restricted=1) ORDER BY id DESC LIMIT 3`,id,me.id,today());
+          AND NOT EXISTS(SELECT 1 FROM current_files WHERE event=events.id AND privateEvent=1) ORDER BY id DESC LIMIT 3`,id,me.id,today());
       return {id,...t,due:deadlines.day(t.due),overdue:!final&&deadlines.passed(t.due,now),events};
     });
     return {kind,minutes,tasks:tasks.filter(t=>t.activeToday||t.status!=='done'&&t.due.slice(0,10)<=today(1)),tomorrow:today(1)};
@@ -78,7 +78,7 @@ function contextOf(s,me,kind,target,now){
     t.owner=? AS responsible,t.reviewer=? AS reviewer FROM ${table} t JOIN agreements a ON t.id=a.task WHERE t.id=?`,me.id,me.id,target);
   check(t,'没有找到任务');
   const events=s.all(`SELECT e.kind,substr(e.body,1,500) AS text,e.at,e.minutes,e.actor=? AS mine FROM events e
-    WHERE e.task=? AND NOT EXISTS(SELECT 1 FROM attachments WHERE event=e.id AND restricted=1)
+    WHERE e.task=? AND NOT EXISTS(SELECT 1 FROM current_files WHERE event=e.id AND privateEvent=1)
     AND e.kind NOT IN ('relation','impact','available','adopt')
     AND (e.source IS NULL OR e.source IN (SELECT ev.id FROM events ev JOIN ${table} origin ON ev.task=origin.id))
     ORDER BY e.id DESC LIMIT 20`,me.id,target).reverse();

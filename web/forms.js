@@ -60,25 +60,30 @@ const priorityField=priority=>sel('优先级','priority',['紧急 · 影响大',
   .map((n,i)=>option(i+1,n,priority||2)).join(''));
 const requirementsLabel='交付物与验收标准';
 const audienceLabels={all:'全员可见',related:'仅任务相关人',custom:'指定部门或员工',restricted:'部分成员可见'};
-function audienceFields(value){
-  const mode=value?.mode||'all',custom=mode==='custom';
+function audienceChoices(value,hint){
+  const custom=value?.mode==='custom';
   const departments=S.audienceDepartments||S.taskDepartments||[],people=S.people.filter(p=>p.active);
   const gone=value?.departments?.some(key=>!departments.some(d=>d.key===key))||
     value?.people?.some(id=>!people.some(p=>p.id===id));
-  return `<div class="audience">
-    <label>可见范围<select name="audienceMode">${['all','related','custom'].map(k=>option(k,audienceLabels[k],mode)).join('')}</select></label>
-    <p class="audienceNote" ${mode==='all'?'hidden':''}>管理员、发起人、负责人、协作人和验收人始终可见。受限附件保留原权限。</p>
-    <div class="audienceMore" ${custom?'':'hidden'}>
-      <small>额外开放给所选部门或员工，可多选。部门成员跟随通讯录更新。</small>
+  return `<div class="audienceMore" ${custom?'':'hidden'}>
+      <small>${hint}部门成员跟随通讯录更新。</small>
       ${gone?'<p class="warning">部分部门或成员已失效，保存前请重新核对。</p>':''}
       ${departments.length?'<b>部门</b>'+choices('viewDepartments',departments.map(d=>[d.key,d.name]),value?.departments):''}
       <b>员工</b>${choices('viewPeople',people.map(p=>[p.id,fullName(p)+(S.direct?' · #'+p.id:' · '+p.team)]),value?.people)}
-    </div></div>`;
+    </div>`;
+}
+function audienceFields(value){
+  const mode=value?.mode||'all';
+  return `<div class="audience">
+    <label>可见范围<select name="audienceMode">${['all','related','custom'].map(k=>option(k,audienceLabels[k],mode)).join('')}</select></label>
+    <p class="audienceNote" ${mode==='all'?'hidden':''}>管理员、发起人、负责人、协作人和验收人始终能看任务。单独设置过权限的文件不随任务范围变化。</p>
+    ${audienceChoices(value,'额外开放给所选部门或员工，可多选。')}</div>`;
 }
 document.addEventListener('change',e=>{
   if(e.target.name!=='audienceMode')return;
   const box=e.target.closest('.audience');
   box.querySelector('.audienceMore').hidden=e.target.value!=='custom';
+  if(box.classList.contains('fileAudience'))return explainFileScope(box);
   box.querySelector('.audienceNote').hidden=e.target.value==='all';
 });
 function readAudience(root){

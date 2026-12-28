@@ -2,7 +2,7 @@
 // are independent of the legacy tree projection. Never infer consent from depth.
 export function migrateStation({db,tx,get}){
   const version=get('PRAGMA user_version').user_version;
-  if(version>9)throw Error('请使用匹配此数据库版本的任务驿站服务');
+  if(version>10)throw Error('请使用匹配此数据库版本的任务驿站服务');
   if(version<4)tx(()=>db.exec(`
     CREATE TABLE task_goals(
       task INTEGER NOT NULL REFERENCES tasks, goal INTEGER NOT NULL REFERENCES goals,
@@ -128,6 +128,33 @@ export function migrateStation({db,tx,get}){
       audience TEXT NOT NULL CHECK(json_valid(audience))
     );
     PRAGMA user_version=9;
+  `));
+  // Original task uploads remain immutable. Independent files have no event.
+  // Older servers must refuse this store because they ignore file-level grants.
+  if(version<10)tx(()=>db.exec(`
+    CREATE TABLE IF NOT EXISTS file_versions(
+      file INTEGER NOT NULL REFERENCES attachments, version INTEGER NOT NULL CHECK(version>0),
+      action TEXT NOT NULL CHECK(action IN ('upload','edit','replace','delete','restore')),
+      editor INTEGER NOT NULL REFERENCES people, at TEXT NOT NULL,
+      filename TEXT NOT NULL, bytes INTEGER NOT NULL, key TEXT NOT NULL,
+      uploader INTEGER NOT NULL REFERENCES people, uploaded TEXT NOT NULL,
+      audience TEXT NOT NULL CHECK(json_valid(audience)),
+      PRIMARY KEY(file,version)
+    );
+    CREATE VIEW IF NOT EXISTS current_files AS
+      SELECT a.id,a.event,a.restricted AS originalRestricted,
+        coalesce(v.version,0) AS version,v.editor,v.at AS updated,v.audience,
+        coalesce(v.action='delete',0) AS deleted,
+        coalesce(v.filename,a.filename) AS filename,coalesce(v.key,a.key) AS key,
+        coalesce(v.bytes,a.bytes) AS bytes,coalesce(v.key<>a.key,0) AS replaced,
+        coalesce(v.uploader,e.actor) AS uploader,coalesce(v.uploaded,e.at) AS uploaded,
+        (a.restricted OR v.action='delete' OR json_extract(v.audience,'$.mode') IN ('admins','custom')) IS TRUE AS privateEvent
+      FROM attachments a LEFT JOIN events e ON e.id=a.event
+      LEFT JOIN file_versions v ON v.file=a.id AND v.version=(
+        SELECT max(h.version) FROM file_versions h WHERE h.file=a.id
+      )
+      WHERE a.event IS NOT NULL OR v.file IS NOT NULL;
+    PRAGMA user_version=10;
   `));
 }
 

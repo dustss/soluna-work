@@ -35,7 +35,7 @@ export function saveKnowledge(s,me,p){
   if(p.output){
     const out=s.get(`SELECT t.id,t.title,e.id AS output FROM live_tasks t JOIN events e ON e.task=t.id
       WHERE e.kind='output' AND e.id=? AND t.status='done' AND EXISTS(SELECT 1 FROM events a WHERE a.source=e.id AND a.task=t.id AND a.kind IN ('accept','complete'))
-      AND NOT EXISTS(SELECT 1 FROM attachments f WHERE f.event=e.id AND f.restricted=1)`,Number(p.output));
+      AND NOT EXISTS(SELECT 1 FROM current_files f WHERE f.event=e.id AND f.privateEvent=1)`,Number(p.output));
     requireThat(out,'请使用已归档且无受限附件的成果');
     allowPublic(out.id);
     sources.push({kind:'task',...out});
@@ -104,7 +104,7 @@ export function companyContext(s,query,me){
     FROM ${table} t JOIN people p ON t.owner=p.id JOIN agreements a ON a.task=t.id ORDER BY t.updated DESC,t.id DESC`);
   const logs=s.all(`SELECT e.task,e.kind,substr(e.body,1,460) AS text,e.at FROM events e JOIN ${table} t ON t.id=e.task
     WHERE e.kind IN ('progress','report','decision','help','extension','resolve','output','accept','complete','return','material','comment','question')
-    AND NOT EXISTS(SELECT 1 FROM attachments a WHERE a.event=e.id AND a.restricted=1)
+    AND NOT EXISTS(SELECT 1 FROM current_files a WHERE a.event=e.id AND a.privateEvent=1)
     AND (e.source IS NULL OR e.source IN (SELECT ev.id FROM events ev JOIN ${table} origin ON ev.task=origin.id))
     ORDER BY e.id DESC`);
   const events=new Map();
