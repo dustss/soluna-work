@@ -42,6 +42,15 @@ test('全员共享桌面表格，管理员在全部任务中连续操作，窄�
   };
   const nav='nav [data-id=tasks]',search=loc('#taskSearch'),dialog=loc('dialog[open]');
   const row=id=>loc('tr[data-task="'+id+'"]');
+  const selectStage=key=>click('#taskTabs [data-id="'+key+'"]');
+  const checkStages=async(current,manager=true)=>{
+    const buttons=loc('[aria-label="任务状态"] [data-a=tab]');
+    const labels=await buttons.evaluateAll(els=>els.map(b=>[b.dataset.id,b.firstChild.textContent]));
+    assert.deepEqual(labels,[['doing','进行中'],['review','待验收'],['done','已完成'],['discarded','已废弃']].slice(0,manager?4:3));
+    assert.equal(await loc('#taskTabs [aria-pressed=true]').getAttribute('data-id'),current);
+    assert.equal(await loc('[data-a=myScope],[data-a=trash]').count(),0);
+    assert(await buttons.evaluateAll(els=>els.every(b=>b.offsetWidth&&b.offsetTop===els[0].offsetTop)));
+  };
   const action=(id,name)=>row(id).getByRole('button',{name,exact:true}).click();
   const waitClose=()=>dialog.waitFor({state:'hidden'});
   const submit=async()=>{await click('dialog .footer .primary');await waitClose()};
@@ -57,12 +66,26 @@ test('全员共享桌面表格，管理员在全部任务中连续操作，窄�
     assert.deepEqual(await loc('.tripStats button').evaluateAll(list=>list.map(b=>b.dataset.id)),['doing','reviewMe','dayDone']);
     await click(nav);
     await row(1).waitFor();
-    assert.equal(await loc('tbody tr').count(),10);
-    assert.equal(await loc('#taskTabs [data-id=todo],[data-a=trash]').count(),0);
-    assert.equal(await loc('#taskTabs [data-id=doing] small').innerText(),'7');
+    await checkStages('doing');
+    assert.equal(await loc('tbody tr').count(),7);
+    assert.deepEqual(await loc('#taskTabs small').allTextContents(),['7','2','1','0']);
+    for(const [stage,count] of [['review',2],['done',1],['doing',7]]){
+      await selectStage(stage);
+      await checkStages(stage);
+      assert.equal(await loc('tbody tr').count(),count);
+      assert.equal(await loc('tbody .tag.'+stage).count(),count);
+    }
     await screen('tasks-desktop');
+    for(const width of [320,375,390]){
+      await page.setViewportSize({width,height:844});
+      await loc('.taskList').waitFor();
+      await checkStages('doing');
+      assert(await loc('#taskTabs').evaluate(el=>el.scrollWidth<=el.clientWidth));
+      if(width===390)await screen('tasks-phone');
+    }
     for(const width of [881,1024,1100,1280,1440]){
       await page.setViewportSize({width,height:width===1440?900:768});
+      await loc('.taskScroll').waitFor();
       const overflow=await page.evaluate(()=>{
         const panel=document.querySelector('.taskScroll');
         return [document.documentElement.scrollWidth>innerWidth,panel.scrollWidth>panel.clientWidth,
@@ -180,9 +203,9 @@ test('全员共享桌面表格，管理员在全部任务中连续操作，窄�
     assert.equal(await download(),200);
     await search.fill('');
     await loc('#person').selectOption('0');
-    await click('#taskTabs [data-id=all]');
     for(const id of [6,8]){
       const before=(await getState()).tasks.find(t=>t.id===id);
+      await selectStage(before.status);
       await action(id,'编辑');
       await loc('form[data-action=editBasics]').waitFor();
       assert.equal(await loc('dialog [name=criteria], dialog [name=reviewer], dialog [name=owner]').count(),0);
@@ -199,6 +222,7 @@ test('全员共享桌面表格，管理员在全部任务中连续操作，窄�
     await screen('tasks-delete-related');
     await submit();
     await row(8).waitFor({state:'hidden'});
+    await selectStage('doing');
     await row(3).locator('.taskSubject').click();
     await loc('dialog.drawer').waitFor();
     await page.keyboard.press('Escape');
@@ -208,6 +232,7 @@ test('全员共享桌面表格，管理员在全部任务中连续操作，窄�
     await loc('aside .profile').filter({hasText:'林晓'}).waitFor();
     await click(nav);
     await loc('.taskTable').waitFor();
+    await checkStages('doing',false);
     assert.equal(await loc('[data-id=discarded],[data-a=restoreTask],[data-a=deleteTask],.taskActions [data-a=edit],#person').count(),0);
     assert(!('trash' in await getState()));
     assert.equal(await api({action:'restore',task:8,version:3}),403);
@@ -219,11 +244,17 @@ test('全员共享桌面表格，管理员在全部任务中连续操作，窄�
     await row(11).waitFor();
     await page.setViewportSize({width:390,height:844});
     await loc('.rowbody').first().waitFor();
+    await checkStages('doing');
     assert.equal(await loc('.taskTable,[data-a=trash]').count(),0);
     assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
-    await screen('tasks-phone');
-    await click('[data-a=toggleFilters]');
-    await click('[data-a=tab][data-id=discarded]');
+    await selectStage('review');
+    await checkStages('review');
+    assert.equal(await loc('.taskList .row .tag.review').count(),2);
+    await selectStage('done');
+    await checkStages('done');
+    assert.equal(await loc('.taskList .rowbody').count(),0);
+    await selectStage('discarded');
+    await checkStages('discarded');
     assert.match(await loc('.discardedRow').innerText(),/废弃前为已完成/);
     assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
     await screen('tasks-discarded-phone');
@@ -242,12 +273,13 @@ test('全员共享桌面表格，管理员在全部任务中连续操作，窄�
     await page.setViewportSize({width:1366,height:768});
     await page.reload();
     await click(nav);
+    await checkStages('doing');
+    await selectStage('done');
     await row(12).waitFor();
-    assert.equal(await loc('tbody tr').count(),82);
+    assert.equal(await loc('tbody tr').count(),72);
     await search.fill('#12');
     assert.equal(await loc('tbody tr').count(),1);
     await search.fill('历史核对记录');
-    await click('#taskTabs [data-id=done]');
     assert.equal(await loc('tbody tr').count(),72);
     await action(75,'编辑');
     const pos=()=>loc('.taskScroll').evaluate(el=>el.scrollTop);

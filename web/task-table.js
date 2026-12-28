@@ -1,8 +1,8 @@
 // One filter and search pipeline for both layouts. Privileged actions check the account.
 const desktopTasks=window.matchMedia('(min-width: 881px)');
-let taskRange='',person=0,search='',filtersOpen=false;
-function resetTaskFilters(range='',member=0){
-  taskRange=range;person=member;search='';tab='all';filtersOpen=false;
+let taskStage='doing',taskRange='',taskFocus=null,person=0,search='',filtersOpen=false;
+function resetTaskFilters({range='',member=0,stage='doing',focus=null}={}){
+  taskRange=range;person=member;search='';taskStage=stage;taskFocus=focus;filtersOpen=false;
 }
 function taskTableActive(){
   return page==='tasks'&&S&&desktopTasks.matches;
@@ -68,8 +68,7 @@ function taskScope(){
 document.addEventListener('change',e=>{
   if(!S||page!=='tasks')return;
   if(e.target.id==='taskScope'){
-    taskRange=e.target.value;person=0;
-    if(tab==='dayDone'||tab==='reviewMe'||tab==='active')tab='all';
+    taskRange=e.target.value;person=0;taskFocus=null;
     if(taskTableActive())$('.taskScroll').scrollTop=0;
     render();
   }else if(e.target.id==='person'&&me.manager){
@@ -79,25 +78,25 @@ document.addEventListener('change',e=>{
 });
 function taskList(){
   const scope=taskScope(),{tabs,body,count}=taskResults(scope);
+  const statuses=`<div id="taskTabs" class="boardTabs" role="group" aria-label="任务状态">${tabs}</div>`;
+  const focus=taskFocus?`<button type="button" class="btn outline taskQuery" data-a="clearTaskFocus"
+    aria-label="清除筛选 · ${esc(taskFocus.label)}">${ic('X')}${esc(taskFocus.label)}</button>`:'';
   if(!taskTableActive()){
-    const shortcut=taskRange==='sent'&&tab==='all'||tab==='reviewMe';
-    const selected=[shortcut||filtersOpen?'':scope.label,!filtersOpen&&person?fullName(personOf(person)):'',
-      shortcut||filtersOpen||tab==='all'?'':taskFilters()[tab],count+' 项任务'].filter(Boolean).join(' · ');
-    const reset=scope.filtered||tab!=='all'||search?btn('重置','resetList','','ghost'):'';
+    const selected=[filtersOpen?'':scope.label,!filtersOpen&&person?fullName(personOf(person)):'',
+      count+' 项任务'].filter(Boolean).join(' · ');
+    const reset=scope.filtered||taskFocus||search?btn('重置','resetList','','ghost'):'';
     return `<section class="card taskList" aria-label="全部任务">
-      <div class="taskListToolbar">${taskShortcuts()}
-        <div id="moreFilters" ${filtersOpen?'':'hidden'}>${scope.controls}
-          <div class="taskListFilters" role="group" aria-label="任务状态">${tabs}</div>
+      <div class="taskListToolbar">${statuses}
+        <div class="filterSummary"><span>${esc(selected)}</span>${reset}
+          <button type="button" class="btn ghost openFilters" data-a="toggleFilters" aria-controls="moreFilters"
+            aria-expanded="${filtersOpen}">${filtersOpen?'收起':'筛选'}${ic('ChevronRight')}</button>
         </div>
-        ${search?btn('清除搜索 · '+search,'clearTaskSearch','','outline taskQuery','X'):''}
-        <div class="filterSummary"><span>${esc(selected)}</span>${reset}</div>
+        <div id="moreFilters" ${filtersOpen?'':'hidden'}>${scope.controls}</div>
+        ${focus}${search?btn('清除搜索 · '+search,'clearTaskSearch','','outline taskQuery','X'):''}
       </div>${body}</section>`;
   }
   return `<section class="card taskPanel" aria-label="全部任务">
-    <div class="scopeBar">${taskShortcuts()}${scope.controls}</div>
-    <div class="taskToolbar">
-      <div class="boardTabs" id="taskTabs">${tabs}</div>
-    </div>
+    <div class="taskToolbar">${statuses}${focus}${scope.controls}</div>
     <div class="taskScroll">${body}</div></section>`;
 }
 function taskResults(scope=taskScope()){
@@ -115,16 +114,20 @@ function taskResults(scope=taskScope()){
       names.get(t.owner),names.get(t.reviewer),names.get(t.creator),...t.helpers.map(id=>names.get(id)),...t.goals.map(id=>goals.get(id))]
       .join(' ').toLowerCase().includes(q);
   });
-  const discarded=discardedTasks(scope);
-  const tabs=Object.entries(taskFilters()).map(([key,label])=>{
-    if(!taskTableActive())return `<button type="button" class="btn ${key===tab?'chosen':''}" data-a="tab" data-id="${key}" aria-pressed="${key===tab}">${label}</button>`;
-    const count=key==='discarded'?discarded.length:found.filter(t=>taskInTab(t,key)).length;
-    return `<button type="button" data-a="tab" data-id="${key}" class="${key===tab?'current':''}" aria-pressed="${key===tab}">${label}<small>${count}</small></button>`;
-  }).join('');
-  if(tab==='discarded')return {tabs,count:discarded.length,body:discardedRows(discarded,scope.filtered)};
-  const list=found.filter(t=>taskInTab(t,tab));
-  const filtered=q||scope.filtered||tab!=='all';
-  if(!list.length)return {tabs,count:0,body:empty(filtered?'没有匹配的任务':'暂无任务','ListChecks',
+  const groups={doing:[],review:[],done:[]};
+  for(const t of found){
+    if(!Object.hasOwn(groups,t.status))continue;
+    if(t.status===taskStage&&taskFocus&&!taskFocus.matches(t))continue;
+    groups[t.status].push(t);
+  }
+  if(me.manager)groups.discarded=discardedTasks(scope);
+  const tabs=Object.entries(groups).map(([key,items])=>
+    `<button type="button" data-a="tab" data-id="${key}" class="${key===taskStage?'current':''}" aria-pressed="${key===taskStage}">${stages[key]}<small>${items.length}</small></button>`
+  ).join('');
+  const list=groups[taskStage];
+  if(taskStage==='discarded')return {tabs,count:list.length,body:discardedRows(list,scope.filtered)};
+  const filtered=q||scope.filtered||taskFocus;
+  if(!list.length)return {tabs,count:0,body:empty(filtered?'没有匹配的任务':'暂无'+stages[taskStage]+'的任务','ListChecks',
     filtered?btn('清除筛选','clearTaskFilters','','outline'):'')+more()};
   if(!taskTableActive())return {tabs,count:list.length,body:rows(list,{actions:true})+more()};
   const body=`<table class="taskTable ${me.manager?'':'memberTable'}" aria-label="全部任务">
@@ -165,7 +168,6 @@ function taskTableRow(t,progress){
 function updateTaskTable(){
   const {tabs,body}=taskResults();
   $('#taskTabs').innerHTML=tabs;
-  $('.scopeBar .personalScopes').outerHTML=taskShortcuts();
   const container=$('.taskScroll');
   container.innerHTML=body;
   container.scrollTop=0;

@@ -146,6 +146,7 @@ test('可选验收 · 直接完成、验收退回和待验收成果交接',async
   await loc('dialog[open]').waitFor({state:'hidden'});
   await employeeRow.getByText('周宁',{exact:true}).waitFor();
 
+  await click('#taskTabs [data-id=review]');
   const row=loc('tr[data-task="'+review+'"]');
   await row.locator('[data-a=edit]').click();
   await click('dialog [data-a=handoffReviewer]');

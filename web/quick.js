@@ -64,14 +64,6 @@ function quickButtons(t){
   return progress+(out?btn('采用成果','useResult',t.id,'finishTask'):
     btn('查看前置任务','task',before||t.id,'finishTask'));
 }
-function taskShortcuts(){
-  const selected=tab==='reviewMe'?'reviewMe':tab==='doing'&&taskRange==='assigned'?'assigned':
-    tab==='all'&&taskRange==='sent'?'sent':'';
-  const items=[['assigned','手头任务'],['sent','我派出的'],['reviewMe','待我验收']];
-  const filters=taskTableActive()?'':'<button type="button" class="openFilters" data-a="toggleFilters" aria-controls="moreFilters" aria-expanded="'+filtersOpen+'">'+(filtersOpen?'收起':'筛选')+ic('ChevronRight')+'</button>';
-  return '<div class="personalScopes" role="group" aria-label="个人清单">'+items.map(([k,label])=>
-    '<button type="button" data-a="myScope" data-id="'+k+'" aria-pressed="'+(k===selected)+'">'+label+'</button>').join('')+filters+'</div>';
-}
 function taskNext(t){
   const reviewTime=t.reviewDue?' · '+when(t.reviewDue)+' 前验收':'';
   if(canReview(t))return '待我验收'+reviewTime;

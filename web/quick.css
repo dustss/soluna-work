@@ -2,7 +2,7 @@
 .main>header{position:sticky;top:0;z-index:6}
 header [data-a=create]{display:flex;gap:0}
 header [data-a=create] .ic{margin-right:5px}
-.boardLinks,.workActions,.mobileRowActions,.dateChoices,.personalScopes,.draftTools,.scopeBar,.manageActions{display:flex;align-items:center;gap:6px}
+.boardLinks,.workActions,.mobileRowActions,.dateChoices,.draftTools,.manageActions{display:flex;align-items:center;gap:6px}
 .boardLinks .btn{min-height:34px;padding:5px 9px;font-size:13px;gap:5px}
 .boardLinks .btn:hover,.dateChoices button:hover{background:#eaf4ee}
 .workActions{flex:none}
@@ -13,12 +13,6 @@ header [data-a=create] .ic{margin-right:5px}
 .subline{flex-wrap:wrap;gap:3px 8px}
 .personal .workTitle b{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;white-space:normal;overflow-wrap:anywhere}
 .nextLine{color:#97510f}
-.scopeBar{justify-content:space-between;flex-wrap:wrap;gap:4px 12px;padding:8px 18px;border-bottom:1px solid var(--line)}
-.scopeBar .taskFilters{padding:0}
-.personalScopes{padding:3px;background:#f0f4f1;border-radius:11px;gap:2px;max-width:100%}
-.personalScopes button{color:#455f54;padding:6px 13px;min-height:34px;border-radius:8px;font-size:13px;font-weight:500;white-space:nowrap;text-align:center}
-.personalScopes button[aria-pressed=true]{font-weight:650;background:white;box-shadow:0 1px 4px #1a432819;color:var(--green)}
-.personalScopes button:hover{background:#fafffc}
 .taskTable th.taskActions{width:164px}
 @media(min-width:1100px){
   .memberTable:has(.removeTask) th.taskActions{width:204px}
@@ -31,9 +25,6 @@ header [data-a=create] .ic{margin-right:5px}
 .taskTable .taskSubject small{line-height:1.6}
 .taskDeadline{overflow-wrap:anywhere}
 .taskTable .taskDeadline{width:126px}
-#taskTabs button{min-height:46px}
-.taskList .personalScopes{flex:1 0 100%;justify-content:space-between}
-.taskList .personalScopes button{flex:1;min-height:42px;padding:6px}
 .taskList .row{display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:8px 11px}
 .taskList .row>.icon{display:none}
 .taskList .row .due{max-width:100px;text-align:right}
@@ -44,7 +35,6 @@ header [data-a=create] .ic{margin-right:5px}
 .mobileRowActions .btn{min-height:44px;padding-inline:14px}
 .mobileRowActions .removeTask{margin-left:auto;color:#b24a36;padding-inline:10px}
 .mobileRowActions:has(.removeTask:only-child){grid-area:1/4}
-.taskListFilters{flex-wrap:wrap}
 .taskDetail .facts b{overflow-wrap:anywhere}
 .draftTools{justify-content:space-between;min-width:0;flex-wrap:wrap}
 .draftTools:has(small:empty):has(button[hidden]){display:none}
@@ -85,13 +75,10 @@ header [data-a=create] .ic{margin-right:5px}
 .ownerLookup .myself{justify-self:start}
 .compose .footer{gap:8px;flex-wrap:wrap}
 .publishSummary{flex:1;min-width:0;color:#3b6154;font-size:13px;line-height:1.6;overflow-wrap:anywhere}
-.taskList .personalScopes .openFilters{display:flex;gap:2px;align-items:center;justify-content:center;flex:0 0 auto}
-.taskList .personalScopes .openFilters[aria-expanded=true]{color:var(--green);background:white}
 .taskListToolbar #moreFilters{width:100%;min-width:0}
-#moreFilters .taskListFilters{padding:6px 0 0}
-.filterSummary{display:flex;width:100%;align-items:center;justify-content:space-between;gap:5px;font-size:12px;color:var(--muted);min-height:32px;margin:-5px 0 3px;padding-left:5px}
-.filterSummary span{overflow-wrap:anywhere}
-.filterSummary .btn{font-size:12px;min-height:36px;flex:none;padding:4px 9px}
+.filterSummary{display:flex;width:100%;align-items:center;gap:5px;font-size:12px;color:var(--muted);padding-left:5px}
+.filterSummary span{flex:1;overflow-wrap:anywhere}
+.filterSummary .btn{font-size:13px;min-height:40px;flex:none;padding:4px 9px;gap:3px}
 .deliveryTerms{margin:14px 0}
 .quickSummary .deliveryTerms{margin:0}
 .taskDetail .deliveryTerms+.reviewActions{margin-top:10px}
@@ -145,7 +132,6 @@ header [data-a=create] .ic{margin-right:5px}
   body:has(.docked[open]) header .viewSwitch{order:1;flex-basis:100%}
   body:has(.docked[open]) .taskPanel{max-height:calc(100dvh - 146px)}
   body:has(.docked[open]) .workRow{flex-wrap:wrap}
-  body:has(.docked[open]) .scopeBar{padding:8px 12px}
   body:has(.docked[open]) .boardTabs{flex-wrap:wrap}
 }
 @media(max-width:880px){
@@ -175,8 +161,6 @@ header [data-a=create] .ic{margin-right:5px}
 }
 @media(max-width:630px){
   .compose .publishSummary{flex:1 0 100%;font-size:12px}
-  .taskList .personalScopes .openFilters{padding-inline:5px}
-  .taskList .personalScopes .openFilters .ic{width:12px}
   .fastCreate .fields .pair.dueChoice{gap:6px}
   .workRow{display:grid;grid-template-columns:minmax(0,1fr) auto;column-gap:4px;row-gap:0;padding:1px 11px 0 14px}
   .workRow .workItem{padding:12px 0;min-height:66px}
@@ -186,7 +170,6 @@ header [data-a=create] .ic{margin-right:5px}
   .workRow .workActions{grid-column:1/-1;grid-row:2;margin:0 0 10px}
   .workRow>.icon[data-a=plan]{grid-column:2;grid-row:1;align-self:start;margin-top:5px}
   .workRow .workActions .btn{min-height:44px;padding-inline:15px;font-size:13px}
-  .taskList .personalScopes button{font-size:12px;min-height:44px;padding:4px 6px}
   .taskList .row{gap:8px;padding:12px}
   .taskList .row .due{max-width:78px}
   .taskList .row .due small{font-size:11px}
@@ -201,7 +184,6 @@ header [data-a=create] .ic{margin-right:5px}
   .personal .cardtop h2{font-size:16px}
   .personal .boardLinks{gap:0}
   .tripStats button{min-height:44px}
-  .taskListFilters{gap:1px}
 }
 @media(max-width:374px){
   .main header,.main header:has(.viewSwitch){padding-inline:4px;gap:1px}

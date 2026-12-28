@@ -117,7 +117,7 @@ const ganttPage=(()=>{
   function mount(top){
     const panel=$('.gantt');
     if(!panel)return;
-    const items=S.tasks.filter(t=>taskInTab(t,'doing')).map(interval)
+    const items=S.tasks.filter(open).map(interval)
       .sort((a,b)=>a.end-b.end||a.start-b.start||a.t.id-b.t.id);
     panel.innerHTML=chart(items);
     if(!items.length)return;

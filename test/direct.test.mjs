@@ -552,7 +552,7 @@ if(process.env.STATION_TEST_PLAYWRIGHT)test('Offline Chrome: PC owner sync and m
         const discarded=page.locator('.discardedRow').filter({hasText:'核对记录'});
         await discarded.locator('[data-a=restoreTask]').click();
         await discarded.waitFor({state:'detached'});
-        await page.locator('#taskTabs [data-id=all]').click();
+        await page.locator('#taskTabs [data-id=doing]').click();
         await page.locator('tr[data-task="1"] .taskReviewer').getByText('待交接').waitFor();
         assert.equal(s.get('SELECT reviewer FROM tasks').reviewer,2);
         await page.locator('[data-a=task][data-id="1"]').first().click();

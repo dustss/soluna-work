@@ -175,8 +175,12 @@ test('首页在桌面和手机统一显示指派任务和协作任务，保留�
   await navigate('tasks');
   assert.equal(await scope.inputValue(),'mine');
   await checkMobileOrder(page.locator('.taskList .rowbody'));
-  for(const id of [ids.own,ids.helper,ids.creator,ids.review])assert.equal(await listed(id).count(),1);
+  for(const id of [ids.own,ids.helper,ids.creator])assert.equal(await listed(id).count(),1);
   assert.equal(await listed(ids.unrelated).count(),0);
+  assert.equal(await listed(ids.review).count(),0);
+  await page.locator('#taskTabs [data-id=done]').click();
+  assert.equal(await listed(ids.review).count(),1);
+  await page.locator('#taskTabs [data-id=doing]').click();
   await page.locator('header [data-a=search]').click();
   await page.locator('dialog input[name=search]').fill('角色测试其他成员任务');
   await page.getByRole('button',{name:'搜索',exact:true}).click();

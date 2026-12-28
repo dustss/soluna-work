@@ -52,7 +52,7 @@ test('双端快捷操作、草稿隔离、真实截止时间、必交附件、�
   const capture=async(p,name)=>{
     await p.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));
     const overflow=await p.evaluate(()=>[document.documentElement,...document.querySelectorAll(
-      'header,.taskScroll,dialog[open],.ownerLookup,.workRow,.quickInside,.taskListToolbar,.taskUpdate,.scopeBar,.personalScopes,.qheader,.taskActions,.mobileRowActions,.workActions,.dateChoices')]
+      'header,.taskScroll,dialog[open],.ownerLookup,.workRow,.quickInside,.taskListToolbar,.taskUpdate,.taskToolbar,#taskTabs,.qheader,.taskActions,.mobileRowActions,.workActions,.dateChoices')]
       .filter(el=>el.clientWidth&&el.scrollWidth>el.clientWidth+1).map(el=>[el.className,el.scrollWidth,el.clientWidth]));
     if(process.env.STATION_PREVIEW_DIR)await p.screenshot({path:join(process.env.STATION_PREVIEW_DIR,'quick-'+name+'.png'),animations:'disabled'});
     assert.deepEqual(overflow,[],name);
@@ -140,7 +140,15 @@ test('双端快捷操作、草稿隔离、真实截止时间、必交附件、�
     await capture(phone,'finish');
     await submit(phone);await done(phone);
     assert.equal((await state(phone)).tasks.find(t=>t.id===12).status,'done');
+    await action(phone,'stat','dayDone');
+    assert.equal(await phone.locator('#taskTabs [aria-pressed=true]').getAttribute('data-id'),'done');
+    assert.equal(await phone.locator('#taskTabs button').count(),3);
+    await phone.locator('.rowbody[data-id="12"]').waitFor();
+    await phone.locator('header [data-a=menu]').click();
+    await action(phone,'nav','home');
     await action(phone,'stat','reviewMe');
+    assert.equal(await phone.locator('#taskTabs [aria-pressed=true]').getAttribute('data-id'),'review');
+    assert.equal(await phone.locator('#taskTabs button').count(),3);
     assert.equal(await phone.locator('.taskList .rowbody').count(),1);
     await preview(phone,'review');
     await phone.locator('.rowbody[data-id="6"]').click();
@@ -148,18 +156,24 @@ test('双端快捷操作、草稿隔离、真实截止时间、必交附件、�
     await phone.locator('dialog .footer .primary').click();
     await phone.locator('dialog .tag.done').waitFor();
     await close(phone);
+    await phone.locator('header [data-a=menu]').click();
+    await action(phone,'nav','home');
     await action(phone,'myScope','assigned');
     assert.equal(await phone.locator('#taskScope').inputValue(),'assigned');
     assert.equal(await phone.locator('[data-a=tab][aria-pressed=true]').getAttribute('data-id'),'doing');
     assert(await phone.locator('#taskScope').isHidden());
     await phone.locator('[data-a=toggleFilters]').click();
     await capture(phone,'filters');
-    await phone.locator('[data-a=tab][data-id=due]').click();
+    await phone.locator('[data-a=tab][data-id=review]').click();
     assert(await phone.locator('#taskScope').isHidden());
-    assert.match(await phone.locator('.filterSummary').innerText(),/今天及逾期/);
+    assert.equal(await phone.locator('#taskTabs [aria-pressed=true]').getAttribute('data-id'),'review');
+    assert.equal(await phone.locator('[data-a=tab][data-id=due],[data-a=myScope]').count(),0);
     await phone.locator('[data-a=resetList]').click();
     assert.equal(await phone.locator('#taskScope').inputValue(),'mine');
-    await action(phone,'myScope','assigned');
+    assert.equal(await phone.locator('#taskTabs [aria-pressed=true]').getAttribute('data-id'),'doing');
+    await phone.locator('[data-a=toggleFilters]').click();
+    await phone.locator('#taskScope').selectOption('assigned');
+    await phone.locator('[data-a=toggleFilters]').click();
     await capture(phone,'list');
     await action(phone,'useResult',3);
     assert.equal(await phone.locator('dialog select[name=destination]').inputValue(),'3');

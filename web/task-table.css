@@ -10,16 +10,23 @@
 .taskPanel{display:flex;flex-direction:column;max-height:calc(100dvh - 116px);border-radius:14px}
 .taskToolbar,.taskFilters,.taskPerson,.taskTable div.taskActions,.taskNote,.discardedRow{display:flex;align-items:center}
 .taskToolbar{justify-content:space-between;gap:8px 20px;padding:0 18px 0 22px;flex-wrap:wrap;border-bottom:1px solid var(--line)}
-.taskFilters{gap:12px;padding:10px 0}
+.taskFilters{gap:12px;padding:6px 0}
 .taskFilters select{padding:7px 10px;width:clamp(120px,12vw,180px);font-size:13px}
 .taskListToolbar .taskFilters{flex:1 1 100%;min-width:0;gap:8px;padding:0}
 .taskListToolbar .taskFilters select{min-width:0;max-width:100%;flex:1 1 0;width:auto;min-height:42px}
 @media(min-width:540px){.taskListToolbar .taskFilters select:only-child{max-width:300px}}
 .taskLock.ic{width:14px;height:14px;margin-right:5px;color:var(--green);vertical-align:-2px}
 #taskTabs{gap:clamp(14px,1.55vw,27px);padding:0;border:0;flex-wrap:wrap;overflow:visible}
-#taskTabs button{min-height:57px}
+#taskTabs button{min-height:46px}
 #taskTabs .current{border-color:var(--green)}
 #taskTabs small{display:inline-block}
+.taskList #taskTabs{width:100%;justify-content:space-around;gap:4px;border-bottom:1px solid var(--line)}
+.taskList #taskTabs button{justify-content:center;gap:4px;flex:1;font-size:13px}
+@media(max-width:374px){
+  .taskList #taskTabs{gap:2px}
+  .taskList #taskTabs button{font-size:12px;gap:2px}
+  .taskList #taskTabs small{min-width:16px;padding-inline:2px;font-size:10px}
+}
 .taskScroll{overflow:auto;scroll-padding-top:42px}
 .taskTable{width:100%;border-spacing:0;table-layout:fixed;text-align:left;font-size:13px}
 .taskTable th,.taskTable td{padding:10px 8px;vertical-align:middle}
@@ -97,8 +104,6 @@ form[data-action=delete] .warnbox{margin-top:0;padding:8px 14px}
   .taskSubject b{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;white-space:normal;overflow-wrap:anywhere}
 }
 @media(max-width:1080px){
-  #taskTabs small{display:none}
-  #taskTabs .current small{display:inline-block}
   .taskReviewer,.taskPerson .avatar{display:none}
   .taskTable .taskOwner{width:76px}
   .taskTable .taskDeadline{width:110px}

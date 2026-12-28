@@ -160,6 +160,8 @@ test('手机进展与附件、交付、拆分、关联和桌面验收，阻塞�
   await click('nav [data-id=tasks]');
   await loc('tr[data-task="2"] .taskSubject').filter({hasText:note}).waitFor();
   await loc('#taskSearch').fill('内衬尺寸不符');
+  assert.equal(await loc('#taskTabs [data-id=review] small').innerText(),'1');
+  await click('#taskTabs [data-id=review]');
   await click('tr[data-task="4"] .taskSubject');
   await dialog.locator('.event').filter({hasText:delay}).waitFor();
   assert.equal(await dialog.locator('[data-a=accept],[data-a=resolve]').count(),0);

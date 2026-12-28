@@ -221,9 +221,11 @@ test('管理员任务编排、模板派发、周期设置与员工权限',async 
       headers:{'X-Soluna':'1','Content-Type':'application/json'},body:JSON.stringify({action:'archive',asUser:2,id:1,version:1})})).status),403);
     await click('nav [data-id=tasks]');
     assert.equal(await loc('#taskScope').inputValue(),'mine');
+    await click('#taskTabs [data-id=done]');
     assert.equal(await loc('[data-a=task][data-id="'+root.task+'"]').count(),0);
     await loc('#taskScope').selectOption('company');
     await loc('[data-a=task][data-id="'+root.task+'"]').first().waitFor();
+    await click('#taskTabs [data-id=doing]');
     assert.equal(await loc('tbody tr').filter({hasText:'执行处理方案 · SH-1201'}).count(),0);
     assert.equal(await loc(nav).count(),0);
     assert.equal((await getState()).workflows,undefined);
