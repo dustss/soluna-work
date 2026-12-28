@@ -51,7 +51,7 @@ function show(html,drawer=false){
   if(!dialog.open){if(dock)dialog.show();else dialog.showModal()}
   dialog.scrollTop=0;
   document.querySelector('.activeTask')?.classList.remove('activeTask');
-  if(dock)app.querySelector(`tr[data-task="${cur}"],.workItem[data-id="${cur}"]`)?.closest('tr,.workRow')?.classList.add('activeTask');
+  if(dock)app.querySelector(`tr[data-task="${cur}"]`)?.classList.add('activeTask');
 }
 async function request(path,body,signal){
   const res=await fetch('/api/'+path,{signal,method:body?'POST':'GET',headers:{'X-Soluna':'1',...(body instanceof FormData?{}:{'Content-Type':'application/json'})},body:body instanceof FormData?body:body?JSON.stringify(body):undefined});
@@ -80,7 +80,7 @@ async function refresh(quiet=false,followLink=false){
   const hash=entry?(issueEntry?'issues':entryViews[entry]||quickEntry?'tasks':'home'):location.hash.slice(1);
   const target=route?hash:page;
   const flows=target==='workflows';
-  const all=historyAll||['tasks','goals','outputs','knowledge'].includes(target)||flows||entry.startsWith('task-');
+  const all=historyAll||!target||['home','tasks','goals','outputs','knowledge'].includes(target)||flows||entry.startsWith('task-');
   const r=await request('state?history='+(all?'all':'recent')+(flows?'&workflows=1':'')+
     (target==='issues'?'&issues=1':'')+'&v='+(quiet&&S?encodeURIComponent(S.ver):''));
   if(!r||r.same||seq!==n||quiet&&(dialog.open||saving||workflowPage.busy()))return;
@@ -171,16 +171,13 @@ function rows(ts,{plan=false,actions=false}={}){
   if(!ts.length)return empty('这里暂时没有任务','ListChecks');
   return ts.map(t=>{
     const marked=S.focus.includes(t.id),last=S.events.find(e=>e.task===t.id&&['progress','material','return','output'].includes(e.kind));
-    const buttons=actions?quickButtons(t)+taskDeleteButton(t):'';
-    return `<article class="row">${plan&&open(t)?ico(marked?'移出今日':'加入今日','focus','Star',t.id).replace('class="icon"','class="icon '+(marked?'gold':'')+'"'):avatar(t.owner)}
+    const buttons=actions?quickButtons(t)+taskManageButtons(t):'';
+    return `<article class="row" data-task="${t.id}">${plan&&open(t)?ico(marked?'移出今日':'加入今日','focus','Star',t.id).replace('class="icon"','class="icon '+(marked?'gold':'')+'"'):avatar(t.owner)}
     <button class="rowbody" data-a="task" data-id="${t.id}"><div class="rowtitle">${t.visibility?ic('Lock','taskLock'):''}${t.priority===1&&open(t)?ic('Flag','urgent'):''}${esc(t.title)}</div>
-    <p>${[!plan?nameOf(t.owner):'',(last?.body||t.brief)!==t.title?esc(last?.body||t.brief):''].filter(Boolean).join(' · ')}</p>${page==='tasks'&&taskNext(t)?'<small class="nextLine">'+taskNext(t)+'</small>':''}</button>
+    <p>${[!plan?nameOf(t.owner):'',(last?.body||t.brief)!==t.title?esc(last?.body||t.brief):''].filter(Boolean).join(' · ')}</p>${actions&&taskNext(t)?'<small class="nextLine">'+taskNext(t)+'</small>':''}</button>
     <button class="due ${late(t)?'urgent':''}" data-a="task" data-id="${t.id}">${status(t)}<small>${t.status==='done'?when(t.finished):dueLabel(t.due)}${late(t)?' 已超期':''}</small></button>
     ${ico('查看任务','task','ChevronRight',t.id)}${buttons?'<div class="mobileRowActions">'+buttons+'</div>':''}</article>`;
   }).join('');
-}
-function attention(review){
-  return review.map(t=>`<button class="attention" data-a="task" data-id="${t.id}">${status(t)}<b>${esc(t.title)}</b><p>${nameOf(t.owner)} · ${when(t.submitted)} 提交${t.reviewDue?' · '+when(t.reviewDue)+' 前验收':''}</p></button>`).join('')||empty('当前没有待办事项','CircleCheck')
 }
 function more(){return S.more?`<div class="foot">${btn('加载更早的记录','history','','outline','Archive')}</div>`:''}
 function goals(){
@@ -361,7 +358,6 @@ async function act(a,id){
     case 'pickDay':{
       const el=dialog.querySelector('[name=day]');el.value=id;el.oninput();return;
     }
-    case 'boardTab':boardTab=id;arranging=false;break;
     case 'arrange':arranging=!arranging;break;
     case 'up':case 'down':return reorder(+id,a==='up'?-1:1);
     case 'progress':case 'output':return dialog.querySelector('.taskUpdate')?.setMode(a);
@@ -379,16 +375,20 @@ async function act(a,id){
     case 'unlink':return removeLink(+id);
     case 'toggleFilters':filtersOpen=!filtersOpen;break;
     case 'resetList':resetTaskFilters();break;
-    case 'clearTaskFocus':taskFocus=null;break;
+    case 'clearTaskFocus':taskFocus=null;arranging=false;break;
     case 'tab':
-      if(page!=='tasks'){tab=id;break}
-      taskStage=id;filtersOpen=false;
+      if(!hasTaskList()){tab=id;break}
+      taskStage=id;filtersOpen=false;arranging=false;
       if(taskFocus){taskFocus=null;break}
       if(taskTableActive())return updateTaskTable();
       break;
-    case 'stat':case 'myScope':
-      page='tasks';resetTaskFilters(entryViews[id==='reviewMe'?'review':id==='assigned'?'doing':id]);
-      window.scrollTo(0,0);break;
+    case 'stat':
+      resetTaskFilters(id==='reviewMe'?{range:'reviewer',stage:'review'}:
+        id==='dayDone'?{stage:'done',focus:entryViews.dayDone.focus}:{});
+      render();
+      if(taskTableActive())$('.taskScroll').scrollTop=0;
+      $('.personal').scrollIntoView({block:'start'});
+      return;
     case 'filter':
       if(+id!==me.id&&!me.manager)return;
       close();page='tasks';resetTaskFilters(+id===me.id?entryViews.mine:{range:'company',member:+id});break;
@@ -399,8 +399,8 @@ async function act(a,id){
     case 'clearTaskSearch':search='';break;
     case 'history':historyAll=true;return refresh();
     case 'edit':{
-      const t=task(id);if(!t)return;
-      return me.manager&&(taskTableActive()||editBasicsOnly(t))?tableEditor(t):compose(t);
+      const t=task(id);if(!t?.canEdit)return;
+      return tableEditor(t);
     }
     case 'visibility':return editAudience(task(id));
     case 'deleteTask':return confirmTaskDelete(+id);
@@ -433,7 +433,7 @@ async function act(a,id){
   }
   render();
   if(a==='nav'&&id==='home')await refresh(true);
-  if(['tasks','goals','outputs','knowledge'].includes(page)&&S.more)await refresh();
+  if(['home','tasks','goals','outputs','knowledge'].includes(page)&&S.more)await refresh();
 }
 document.addEventListener('click',e=>{
   if($('aside.shown')&&!dialog.open&&!e.target.closest('aside')&&!e.target.closest('[data-a=menu]')){$('aside').classList.remove('shown');return}
@@ -441,7 +441,7 @@ document.addEventListener('click',e=>{
   if(b.closest('aside'))b.closest('aside').classList.remove('shown');
   if(!dialog.contains(b)){
     if(dialog.classList.contains('docked'))close(false);
-    if(['task','progressTalk','finishTask','useResult'].includes(b.dataset.a))rememberRow(b);
+    if(['task','progressTalk','finishTask','useResult','edit','deleteTask'].includes(b.dataset.a))rememberRow(b);
   }
   act(b.dataset.a,b.dataset.id).catch(e=>notify(e.message))
 });
@@ -489,9 +489,11 @@ document.addEventListener('submit',async e=>{
   if(a==='adopt')p.task=+p.destination;
   if(a==='output')p.checked=fd.getAll('checked');
   if(a==='search'){
-    if(page!=='tasks')resetTaskFilters();
+    if(!hasTaskList()){resetTaskFilters();page='tasks'}
     search=p.search.trim();
-    page='tasks';historyAll=true;close();return refresh();
+    historyAll=true;close();await refresh();
+    if(page==='home')$('.personal')?.scrollIntoView({block:'start'});
+    return;
   }
   if(a==='edit'||a==='create'||a==='meetingPublish'){
     p.helpers=f.meta?.helpers??fd.getAll('helpers').map(Number);
@@ -524,7 +526,7 @@ document.addEventListener('submit',async e=>{
       if(a==='output'&&task(p.task)?.status==='review')return notify('已提交，等'+preferred(personOf(task(p.task).reviewer))+'验收');
       return completed?celebrate():notify(success[a]||'已保存');
     }
-    if(f.returnToList&&(a==='delete'||canManageTable()))return tableSaved(r,a);
+    if(f.returnToList&&(a==='delete'||hasTaskList()))return tableSaved(r,a);
     if(f.resumeTalk){await openTalk(f.resumeTalk);if(completed)celebrate();else notify(success[a]||'已保存');return}
     if(r.task&&task(r.task)){taskOrigin=origin;detail(r.task)}
     if(r.meeting)openMinute(r.meeting);
@@ -535,7 +537,7 @@ document.addEventListener('submit',async e=>{
       try{await refresh()}catch{}
       if(a==='issue-create'&&issuePage.syncPolicy(f))ex.message='管理员刚更新了分配设置，已保留你的内容和附件。请核对新设置后再次确认。';
     }
-    if(a==='delete'&&ex.status===403){
+    if(['edit','editBasics','delete','visibility','handoffReviewer'].includes(a)&&ex.status===403){
       close();
       try{await refresh()}catch{}
       return notify(ex.message);

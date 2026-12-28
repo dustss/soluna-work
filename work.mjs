@@ -1,10 +1,10 @@
 import {today,stamp} from './db.mjs';
 import {InputError,requireThat,check,str,criteriaList} from './checks.mjs';
 import {meetingAction} from './minutes.mjs';
-import {publish,changeLink,adopt,orderWork,planWork,manageTask,canDeleteTask} from './tasks.mjs';
+import {publish,changeLink,adopt,orderWork,planWork,manageTask} from './tasks.mjs';
 import {publishDrafts} from './drafts.mjs';
 import {advanceWorkflow} from './workflows.mjs';
-import {taskAccess,taskDepartments,canSetAudience,setAudience} from './visibility.mjs';
+import {taskAccess,taskDepartments,canManageTask,setAudience} from './visibility.mjs';
 export {InputError,requireThat};
 export const memberFields='id,name,nickname,team,manager,intro,skills,interests,habits,active';
 export function state(s,me,demo,history=false){
@@ -21,8 +21,7 @@ export function state(s,me,demo,history=false){
   const tasks=s.all('SELECT t.*,a.* FROM tasks t JOIN agreements a ON t.id=a.task WHERE t.id IN ('+subset+') ORDER BY priority,due,id');
   const byId=new Map(tasks.map(t=>{
     delete t.task;delete t.parent;delete t.goal;
-    t.canDelete=canDeleteTask(me,t);
-    t.canSetVisibility=canSetAudience(me,t);
+    t.canEdit=t.canDelete=t.canSetVisibility=canManageTask(me,t);
     if(restricted.has(t.id))t.visibility=t.canSetVisibility?restricted.get(t.id):{mode:'restricted'};
     return [t.id,Object.assign(t,{helpers:[],parents:[],goals:[]})];
   }));
@@ -175,12 +174,11 @@ export function act(s,me,p,files=[],demo=false,uploads=[]){
     run('INSERT OR REPLACE INTO reviews VALUES(?,?,?,?)',today(),uid,text(1000,false),stamp());return {};
   }
   if(kind==='handoffReviewer'){
-    const {table,restricted}=taskAccess(s,me);
+    const {table}=taskAccess(s,me);
     const old=get('SELECT t.*,a.mode FROM '+table+' t JOIN agreements a ON a.task=t.id WHERE t.id=?',Number(p.task));
     requireThat(old&&!p.dialogue&&p.confirmed===true);
     const inReview=old.status==='review';
-    const canTransfer=admin||inReview&&old.creator===uid&&old.owner===uid&&!restricted.has(old.id);
-    requireThat(canTransfer&&(inReview||me.direct&&old.status==='doing'));
+    requireThat(canManageTask(me,old)&&(inReview||me.direct&&old.status==='doing'));
     requireThat(old.version===p.version&&old.reviewer===p.previous,'验收安排已变化，请重新打开任务。',409);
     if(!inReview){
       const hasReview=old.mode!=='none'||old.reviewer!==null;
@@ -261,10 +259,10 @@ export function act(s,me,p,files=[],demo=false,uploads=[]){
       requireThat(uid===t.owner&&open,'只有当前负责人可以提交最终成果');
       requireThat(p.version===t.version,'交付约定或任务状态已变化，请重新打开任务再提交',409);
       if(me.direct&&!(t.mode==='none'&&t.reviewer===null))requireThat(get('SELECT 1 FROM people p JOIN wx_directory d ON d.person=p.id WHERE p.id=? AND p.active=1 AND d.status=1',t.reviewer),
-        '原验收人待交接。请发布人明确选择已登录的同事后再提交。',409);
+        '原验收人待交接。请负责人或管理员选择已登录的同事后再提交。',409);
       ready();
       const self=t.mode==='self',direct=t.mode==='none',items=criteriaList(t.criteria);
-      requireThat(t.mode!=='unconfirmed','旧任务没有明确自验授权，请发布人或主管先指定验收方式');
+      requireThat(t.mode!=='unconfirmed','旧任务没有明确自验授权，请负责人或管理员先指定验收方式');
       if(direct){
         requireThat(t.reviewer===null,'请先核对验收方式');
       }else if(self){

@@ -29,7 +29,7 @@ function fixture(t){
   return {s,user,view,go,task,spec,create,submit,out,accept};
 }
 
-test('员工可指派同事、拆分自己的任务并交接自建任务，仍不能代交或改派别人的任务',t=>{
+test('员工可以分派任务，只有负责人和管理员能交接，受限任务沿用原可见范围',t=>{
   const {s,go,task,spec,view,out,create}=fixture(t);
   const data={...spec,owner:3,helpers:[3],reviewer:1};
   const id=go(1,'create',data).task;
@@ -39,7 +39,7 @@ test('员工可指派同事、拆分自己的任务并交接自建任务，仍�
   assert.equal(task(id).mode,'publisher');
   assert.ok(view(3).events.some(e=>e.task===id&&e.kind==='input'&&e.target===3&&e.actor===1));
   assert.throws(()=>go(1,'output',{task:id,body:'代交',version:1}),/负责人/);
-  for(const member of [1,3])assert.throws(()=>go(member,'edit',{...data,task:id,version:1,owner:4}),{status:403});
+  assert.throws(()=>go(1,'edit',{...data,task:id,version:1,owner:4}),{status:403});
   go(3,'output',{task:id,body:'已交付',version:1});
   assert.equal(task(id).status,'review');
   go(1,'accept',{task:id,source:out(id).id});
@@ -56,8 +56,10 @@ test('员工可指派同事、拆分自己的任务并交接自建任务，仍�
   assert.throws(()=>go(1,'edit',{...plain,task:own,version:2}),{status:403});
   const closed=go(1,'create',plain).task;
   go(2,'visibility',{task:closed,visibility:{mode:'related'},version:1});
-  assert.throws(()=>go(1,'edit',{...plain,owner:3,task:closed,version:task(closed).version}),/受限任务/);
-  assert.equal(task(closed).owner,1);
+  go(1,'edit',{...plain,owner:3,task:closed,version:task(closed).version});
+  assert.equal(task(closed).owner,3);
+  assert.equal(task(closed).visibility.mode,'restricted');
+  assert.equal(view(3).tasks.find(t=>t.id===closed).visibility.mode,'related');
   s.run('UPDATE people SET active=0 WHERE id=3');
   assert.throws(()=>go(1,'create',data),/有效成员/);
 });
@@ -76,12 +78,8 @@ test('新建任务只需合并的交付要求、指定验收人和提交截止�
   assert.equal(first.due,due);
   assert.equal(first.reviewDue,null);
   const edited={...form,task:id,version:first.version,reviewer:3,requirements:'出库清单，按型号列明数量'};
-  assert.throws(()=>go(4,'edit',edited),/只有发布人/);
-  go(4,'edit',{...form,task:id,version:first.version,reviewer:3});
-  assert.equal(task(id).reviewer,3);
-  assert.equal(task(id).criteria,first.criteria);
-  assert.throws(()=>go(4,'edit',{...form,task:id,version:task(id).version,reviewer:null}),/取消验收/);
-  go(2,'edit',{...edited,version:task(id).version});
+  go(4,'edit',edited);
+  assert.equal(task(id).criteria,edited.requirements);
   assert.equal(task(id).reviewer,3);
   assert.equal(task(id).mode,'assigned');
   assert.equal(task(id).reviewDue,null);
@@ -228,7 +226,7 @@ test('无验收人时提交即完成，保留交付约束、文件和可采用�
   assert.ok(saveKnowledge(s,user(1),{asUser:1,confirmed:true,title:'核对方式',body:'逐一复核',output:event.id}).id);
 });
 
-test('勾选须指定验收人，取消验收由发布人处理',t=>{
+test('勾选须指定验收人，当前负责人和其他管理员均可调整验收方式',t=>{
   const {go,task,create,spec,view,submit,out}=fixture(t);
   assert.throws(()=>create({needsReview:true,reviewer:null,mode:'assigned'}),/验收人/);
   assert.throws(()=>create({needsReview:true,reviewer:null,mode:'publisher'}),/验收人/);
@@ -240,8 +238,10 @@ test('勾选须指定验收人，取消验收由发布人处理',t=>{
   assert.equal(task(id).reviewer,3);
   assert.throws(()=>submit(id,{version:1}),e=>e.status===409);
   const clear={...spec,mode:'none',reviewer:null,needsReview:false,task:id,version:2};
-  assert.throws(()=>go(4,'edit',clear),/发布人/);
-  assert.throws(()=>go(1,'edit',clear));
+  assert.throws(()=>go(3,'edit',clear),{status:403});
+  const second=create();
+  go(4,'edit',{...clear,task:second,version:1});
+  assert.equal(task(second).mode,'none');
   const {reviewer,mode,...unchanged}=spec;
   go(2,'edit',{...unchanged,task:id,version:2,title:'标题调整'});
   assert.equal(task(id).reviewer,3);
@@ -252,7 +252,7 @@ test('勾选须指定验收人，取消验收由发布人处理',t=>{
   assert.throws(()=>go(2,'accept',{task:id,source:out(id).id}));
   go(3,'return',{task:id,source:out(id).id,body:'请重新核对'});
   assert.equal(task(id).status,'doing');
-  go(2,'edit',{...clear,version:task(id).version});
+  go(1,'edit',{...clear,version:task(id).version});
   assert.equal(task(id).reviewDue,null);
   assert.match(view(1).events[0].body,/无需验收/);
   submit(id);
@@ -270,10 +270,10 @@ test('待验收成果可交接给另一位同事，保留交付快照并按当�
   for(const change of [{version:1},{previous:4},{reviewer:1},{reviewer:3},{reviewer:8},{confirmed:false}]){
     assert.throws(()=>go(4,'handoffReviewer',{...transfer,...change}));
   }
-  assert.throws(()=>go(1,'handoffReviewer',transfer),e=>e.status===403);
+  assert.throws(()=>go(1,'handoffReviewer',{...transfer,reviewer:1}),e=>e.status===403);
   assert.throws(()=>go(3,'handoffReviewer',transfer),e=>e.status===403);
   assert.equal(view(5).tasks.length,0);
-  go(4,'handoffReviewer',transfer);
+  go(1,'handoffReviewer',transfer);
   assert.throws(()=>go(4,'handoffReviewer',transfer),e=>e.status===409);
   assert.equal(task(id).reviewer,5);
   assert.equal(task(id).status,'review');
@@ -360,10 +360,27 @@ test('本人验收必须有发布人明确授权、低风险、上级和完整�
   assert.throws(()=>go(3,'output',{task:id,checked,version:2}));
 });
 
+test('负责人可改他人派发的自验任务，不能借编辑把原授权用于新清单或其他负责人',t=>{
+  const {go,task,spec,create}=fixture(t);
+  const id=create({parent:create(),mode:'self',priority:3,grant:true});
+  const edit={...spec,task:id,version:1,reviewer:1,mode:'self',priority:3,title:'修改标题'};
+  for(const actor of [1,4]){
+    for(const extra of [{criteria:'换清单'},{fileRequired:true},{priority:2},{owner:3,reviewer:3}]){
+      assert.throws(()=>go(actor,'edit',{...edit,...extra,grant:true}),{status:403});
+    }
+  }
+  go(1,'edit',edit);
+  assert.equal(task(id).title,edit.title);
+  assert.equal(task(id).grantedBy,2);
+  go(1,'edit',{...edit,mode:'assigned',reviewer:3,version:2,criteria:'换清单'});
+  assert.equal(task(id).grantedBy,null);
+  assert.equal(task(id).criteria,'换清单');
+});
+
 test('亲审限制、文件约定、退回改版、计时和旧版重复审核',t=>{
   const {go,task,create,submit,spec,out,accept,view}=fixture(t);
   const id=create({fileRequired:true});
-  assert.throws(()=>go(4,'edit',{...spec,mode:'assigned',reviewer:4,fileRequired:false,version:1,task:id}));
+  assert.throws(()=>go(3,'edit',{...spec,mode:'assigned',reviewer:4,fileRequired:false,version:1,task:id}),{status:403});
   assert.throws(()=>submit(id,{onsite:true}));
   const file=[{filename:'清单.pdf',bytes:15,key:'v1'}];
   submit(id,{body:'',restricted:true},file);
@@ -520,18 +537,18 @@ test('管理员可删除会议事项，原文件与已派发任务保留，重�
   assert.deepEqual(minutes().meetings,[]);
 });
 
-test('管理者对送审和完成任务只改基本信息，不能更改原约定、归属和交付快照',t=>{
+test('负责人和管理员对送审和完成任务只改基本信息，不能更改原约定、归属和交付快照',t=>{
   const {s,go,task,create,submit,accept,out,view,spec}=fixture(t);
   const id=create({helpers:[3],goals:[1]}),before=task(id);
   submit(id);
   const proof=out(id),snapshot=view(1).submissions[0];
   const edit=(p={},user=4)=>go(user,'editBasics',{task:id,version:task(id).version,title:'校对新样品清单',brief:'供采购核对',priority:1,...p});
-  assert.throws(()=>edit({},1),e=>e.status===403);
+  assert.throws(()=>edit({},3),e=>e.status===403);
   assert.throws(()=>edit({version:before.version}),e=>e.status===409);
   for(const extra of [{title:''},{priority:9},{criteria:'替换'},{owner:3},{status:'done'},{reviewer:4},{due:'2099-01-01T00:00'}])
     assert.throws(()=>edit(extra),e=>e.status===400);
   assert.throws(()=>go(2,'edit',{...spec,task:id,version:task(id).version}));
-  edit();
+  edit({},1);
   assert.equal(task(id).status,'review');
   assert.equal(task(id).brief,'供采购核对');
   assert.equal(task(id).priority,1);
@@ -544,11 +561,11 @@ test('管理者对送审和完成任务只改基本信息，不能更改原约�
     assert.deepEqual(task(id)[key],done[key],key);
   assert.deepEqual(view(1).submissions[0],snapshot);
   assert.deepEqual(out(id),proof);
-  assert.equal(view(1).events.filter(e=>e.kind==='edit'&&e.actor===4).length,2);
+  assert.deepEqual(view(1).events.filter(e=>e.kind==='edit').map(e=>e.actor),[4,1]);
   assert.equal(s.all('PRAGMA foreign_key_check').length,0);
 });
 
-test('员工仅可删除本人创建且仍由本人负责的任务，交接后旧页面和新负责人都不能删',t=>{
+test('交接后编辑和删除权即时跟随负责人，原创建人、协作人及验收人不能越权',t=>{
   const {go,view,task,spec,create}=fixture(t);
   const own={...spec,mode:'none',reviewer:null};
   const id=go(1,'create',own).task;
@@ -557,18 +574,30 @@ test('员工仅可删除本人创建且仍由本人负责的任务，交接后�
   assert.equal(view(3).tasks[0].canDelete,false);
   assert.throws(()=>go(1,'delete',{...remove,confirmed:false}),{status:400});
   assert.throws(()=>go(1,'delete',{...remove,version:0}),{status:409});
-  assert.throws(()=>go(1,'editBasics',remove),{status:403});
+  assert.throws(()=>go(1,'editBasics',remove),{status:400});
   go(1,'edit',{...own,...remove,owner:3});
   assert.equal(task(id).canDelete,false);
   assert.throws(()=>go(1,'delete',remove),{status:403});
   const assigned=create(),helper=create({owner:3,helpers:[1]}),review=create({owner:3,mode:'assigned',reviewer:1});
-  for(const [user,target] of [[1,id],[3,id],[1,assigned],[1,helper],[1,review]]){
+  for(const [user,target] of [[1,id],[1,helper],[1,review]]){
     const row=view(user).tasks.find(t=>t.id===target);
-    assert.equal(row.canDelete,false);
+    assert(!row.canEdit&&!row.canSetVisibility&&!row.canDelete);
+    assert.throws(()=>go(user,'editBasics',{task:target,version:row.version,title:'改标题',priority:2,brief:'新目标'}),{status:403});
+    assert.throws(()=>go(user,'link',{task:target,kind:'related',other:assigned}),{status:403});
     assert.throws(()=>go(user,'delete',{task:target,version:row.version,confirmed:true,
       creator:user,owner:user,canDelete:true,manager:true}),{status:403});
   }
   assert.equal(view(2).trash.length,0);
+  for(const [user,target] of [[3,id],[1,assigned]]){
+    const row=view(user).tasks.find(t=>t.id===target);
+    assert(row.canEdit&&row.canSetVisibility&&row.canDelete);
+    go(user,'edit',{...own,owner:user,task:target,version:row.version,brief:'核对目标'});
+    assert.equal(task(target).creator,row.creator);
+    assert.throws(()=>go(user,'delete',{task:target,version:row.version,confirmed:true}),{status:409});
+    go(user,'delete',{task:target,version:row.version+1,confirmed:true});
+    assert(!task(target));
+  }
+  assert.equal(view(2).trash.length,2);
 });
 
 test('个人删除保留原状态和操作人，只有管理员可查看已废弃列表并恢复',t=>{
@@ -607,7 +636,7 @@ test('删除必须确认并核对权限和版本，历史查询、待办、附�
   go(1,'progress',{task:id,body:'复核中',restricted:true},[{filename:'图纸.pdf',bytes:123,key:'one'}]);
   const request=oldExtension(s,id);
   const current=task(id),p={task:id,version:current.version,confirmed:true};
-  assert.throws(()=>go(1,'delete',p),e=>e.status===403);
+  assert.throws(()=>go(3,'delete',p),e=>e.status===403);
   assert.throws(()=>go(2,'delete',{...p,confirmed:false}),/确认/);
   assert.throws(()=>go(2,'delete',{...p,version:1}),e=>e.status===409);
   assert.deepEqual(go(2,'delete',p),{deleted:id});

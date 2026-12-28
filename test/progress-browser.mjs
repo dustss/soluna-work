@@ -78,7 +78,7 @@ test('手机进展与附件、交付、拆分、关联和桌面验收，阻塞�
   await close();
   await click('nav [data-id=home]');
   await page.setViewportSize({width:390,height:844});
-  await click('.workItem[data-id="2"]');
+  await click('.rowbody[data-id="2"]');
   await screen('task-mobile');
   await page.setViewportSize({width:320,height:720});
   assert(await dialog.evaluate(el=>el.scrollWidth<=el.clientWidth));
@@ -89,7 +89,7 @@ test('手机进展与附件、交付、拆分、关联和桌面验收，阻塞�
   await dialog.locator('.event').filter({hasText:note}).waitFor();
   await close();
   const due=(await state()).tasks.find(t=>t.id===4).due;
-  await click('.workItem[data-id="4"]');
+  await click('.rowbody[data-id="4"]');
   assert.match(await dialog.innerText(),/旧记录，缺少两份样品/);
   assert.match(await dialog.innerText(),/历史延期说明/);
   assert.doesNotMatch(await dialog.innerText(),/阻塞求助|申请延期|延期申请|个人安排|对话更新|对话记录|引用成果|累计投入|协作记录|提供材料|提出问题|记录决定/);
@@ -128,7 +128,7 @@ test('手机进展与附件、交付、拆分、关联和桌面验收，阻塞�
   assert.equal(await dialog.locator('.taskUpdate').count(),0);
   assert.equal(await dialog.locator('a.file').count(),2);
   await close();
-  await click('.workItem[data-id="9"]');
+  await click('.rowbody[data-id="9"]');
   await click('dialog [data-a=output]');
   assert.equal(await dialog.locator('[name=checked]:enabled').count(),3);
   await click('dialog [data-a=progress]');
@@ -178,7 +178,8 @@ test('手机进展与附件、交付、拆分、关联和桌面验收，阻塞�
     assert.equal(await page.evaluate(async id=>await (await fetch('/files/'+id)).text(),file.id),'demo');
   await close();
   await role('tang');
-  await click('.attention[data-id="4"]');
+  await click('[data-a=stat][data-id=reviewMe]');
+  await click('tr[data-task="4"] .taskSubject');
   await loc('dialog [data-a=accept]').waitFor();
   await screen('progress-desktop');
   await click('dialog [data-a=accept]');

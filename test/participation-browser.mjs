@@ -12,7 +12,7 @@ import {openStore,today} from '../db.mjs';
 import {seed} from '../demo.mjs';
 import {act} from '../work.mjs';
 
-test('首页在桌面和手机统一显示指派任务和协作任务，保留各角色的操作权限',async t=>{
+test('首页与全部任务共用列表，只默认展示本人负责的任务，交接后编辑、范围和删除权限跟随负责人',async t=>{
   const {chromium}=createRequire(import.meta.url)(process.env.STATION_TEST_PLAYWRIGHT||'playwright');
   const dir=mkdtempSync(join(tmpdir(),'station-participation-'));
   t.after(()=>rmSync(dir,{recursive:true,force:true}));
@@ -23,7 +23,7 @@ test('首页在桌面和手机统一显示指派任务和协作任务，保留�
     store.tx(()=>{
       const spec={brief:'核对信息',deliverable:'核对结果',criteria:'信息准确',priority:2,due:today()};
       const create=(title,owner,reviewer,helpers,creator=2)=>store.createTask({...spec,title,owner,reviewer,helpers},creator).id;
-      const own=create('角色测试负责人任务',1,2,[]);
+      const own=create('角色测试负责人任务',1,2,[],3);
       const helper=create('角色测试协作人任务',3,2,[1]);
       const creator=create('角色测试发起人任务',3,2,[],1);
       const review=create('角色测试独立验收任务',3,1,[]);
@@ -31,7 +31,6 @@ test('首页在桌面和手机统一显示指派任务和协作任务，保留�
       const overlap=create('角色测试协作兼验收任务',3,1,[1]);
       const mentioned=create('角色测试收到协作通知的任务',3,2,[]);
       const unrelated=create('角色测试其他成员任务',3,2,[],3);
-      // Urgent collaboration must precede the user's manually arranged, lower-priority work on mobile.
       store.run('UPDATE tasks SET priority=1 WHERE id=?',mentioned);
       store.run('UPDATE tasks SET priority=3 WHERE id=?',own);
       const coworker=store.get('SELECT * FROM people WHERE id=3');
@@ -63,80 +62,88 @@ test('首页在桌面和手机统一显示指派任务和协作任务，保留�
   page.setDefaultTimeout(5000);
   const errors=[];
   page.on('pageerror',e=>errors.push(e.message));
-  const personal=page.locator('.personal'),responses=page.locator('.responses');
-  const row=id=>personal.locator('.workItem[data-id="'+id+'"]');
-  const reviewEntry=responses.locator('.attention[data-id="'+ids.review+'"]');
+  const personal=page.locator('.personal'),scope=page.locator('#taskScope');
+  const row=id=>personal.locator('[data-task="'+id+'"]');
+  const subject=id=>row(id).locator('.taskSubject,.rowbody');
+  const reviewEntry=subject(ids.review);
+  const manage=id=>row(id).locator('[data-a=edit],[data-a=deleteTask]');
+  const selectStage=id=>personal.locator('#taskTabs [data-id='+id+']').click();
+  const listedIds=()=>personal.locator('[data-task]').evaluateAll(els=>els.map(el=>+el.dataset.task));
+  const checkOwned=async stage=>{
+    const expected=await page.evaluate(stage=>S.tasks.filter(t=>t.owner===S.me&&t.status===stage).map(t=>t.id),stage);
+    assert.equal(await scope.inputValue(),'owned');
+    assert.deepEqual(await listedIds(),expected);
+    assert.equal(Number(await personal.locator('#taskTabs .current small').innerText()),expected.length);
+    assert.equal(await personal.locator('[data-a=edit]').count(),expected.length);
+    assert.equal(await personal.locator('[data-a=deleteTask]').count(),expected.length);
+  };
   await page.goto(origin);
   await page.locator('[data-a=demo][data-id=lin]').click();
   await personal.waitFor();
-
-  for(const width of [1440,390]){
-    await page.setViewportSize({width,height:width===390?844:900});
-    assert.equal(await page.getByLabel('参与身份').count(),0);
-    assert.equal(await page.getByRole('heading',{name:'协作动态',exact:true}).count(),0);
+  for(const width of [1440,390,320]){
+    await page.setViewportSize({width,height:width===1440?900:844});
+    await personal.locator(width>880?'.taskTable':'.rowbody').first().waitFor();
+    assert.equal(await page.locator('.responses').count(),0);
+    await checkOwned('doing');
     assert.equal(await row(ids.own).count(),1);
-    assert.equal(await row(ids.helper).count(),1);
-    assert.equal(await row(ids.mentioned).count(),1);
-    assert.equal(await row(ids.unrelated).count(),0);
-    assert.match(await row(ids.own).innerText(),/负责人/);
-    assert.match(await row(ids.helper).innerText(),/协作人/);
-    assert.doesNotMatch(await row(ids.mentioned).innerText(),/协作人/);
-    assert.equal(await personal.locator('[data-a=progressTalk][data-id="'+ids.mentioned+'"], [data-a=plan][data-id="'+ids.mentioned+'"]').count(),0);
-    const self=personal.locator('.workItem').filter({hasText:'更新样品柜标识'});
-    assert.match(await self.innerText(),/负责人/);
-    assert.match(await self.innerText(),/清单自验/);
-    assert.equal(await row(ids.creator).count(),0);
-    assert.equal(await reviewEntry.count(),1);
+    for(const id of [ids.helper,ids.creator,ids.mentioned,ids.unrelated,ids.review])assert.equal(await row(id).count(),0);
+    assert.equal(+await page.locator('.tripStats [data-id=doing] b').innerText(),(await listedIds()).length);
+    assert.match(await row(9).innerText(),/清单自验/);
     assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
     if(process.env.STATION_PREVIEW_DIR)await page.screenshot({path:join(process.env.STATION_PREVIEW_DIR,'participation-'+width+'.png'),animations:'disabled'});
+    await selectStage('review');await checkOwned('review');
+    await selectStage('done');await checkOwned('done');
+    await selectStage('doing');
   }
-
-  const arrange=personal.locator('[data-a=arrange]');
-  assert.equal(await arrange.count(),0);
-  assert.equal(await personal.locator('.workFoot,.move').count(),0);
   await page.locator('header [data-a=create]').click();
   await page.locator('dialog form[data-action=create]').waitFor();
   await page.keyboard.press('Escape');
   await page.setViewportSize({width:1440,height:900});
+  await scope.selectOption('today');
+  const arrange=personal.locator('[data-a=arrange]');
   await arrange.click();
-  const first=await personal.locator('.workItem').first().getAttribute('data-id');
-  assert.equal(await personal.locator('.move [data-id="'+ids.mentioned+'"]').count(),0);
-  await personal.locator('.move [data-a=down][data-id="'+first+'"]').click();
-  await page.waitForFunction(id=>document.querySelector('.personal .workItem')?.dataset.id!==id,first);
-  assert.equal(await row(ids.mentioned).count(),1);
-  const orderedIds=list=>list.evaluateAll(els=>els.map(el=>Number(el.dataset.id)));
-  const desktopOrder=await orderedIds(personal.locator('.workItem'));
+  const first=(await listedIds())[0];
+  await row(first).locator('[data-a=down]').click();
+  await page.waitForFunction(id=>+document.querySelector('.personal [data-task]').dataset.task!==id,first);
+  const desktopOrder=await listedIds();
+  assert.equal(desktopOrder[1],first);
+  await page.setViewportSize({width:390,height:844});
+  await arrange.waitFor({state:'detached'});
   const priorities=await page.evaluate(()=>Object.fromEntries(S.tasks.map(t=>[t.id,t.priority])));
   const checkMobileOrder=async list=>{
-    const levels=(await orderedIds(list)).map(id=>priorities[id]);
+    const levels=(await list.evaluateAll(els=>els.map(el=>Number(el.dataset.id)))).map(id=>priorities[id]);
     assert.deepEqual([...new Set(levels)],[1,2,3]);
     assert.deepEqual(levels,[...levels].sort((a,b)=>a-b));
   };
-  await page.setViewportSize({width:390,height:844});
-  await arrange.waitFor({state:'detached'});
-  assert.equal(await personal.locator('.move,.workFoot').count(),0);
-  assert(await personal.locator('[data-a=progressTalk]').first().isVisible());
-  await checkMobileOrder(personal.locator('.workItem'));
+  await checkMobileOrder(personal.locator('.rowbody'));
   await page.setViewportSize({width:1440,height:900});
   await arrange.waitFor();
   assert.equal(await arrange.innerText(),'调整顺序');
-  assert.deepEqual(await orderedIds(personal.locator('.workItem')),desktopOrder);
+  assert.deepEqual(await listedIds(),desktopOrder);
+  await scope.selectOption('assigned');
+  assert.equal(await manage(ids.helper).count(),0);
+  assert.equal(await row(ids.helper).locator('[data-a=progressTalk]').count(),1);
+  await scope.selectOption('sent');
+  assert.equal(await row(ids.creator).count(),1);
+  assert.equal(await manage(ids.creator).count(),0);
+  await scope.selectOption('assigned');
   await page.setViewportSize({width:390,height:844});
-  await arrange.waitFor({state:'detached'});
-
+  await personal.locator('.rowbody').first().waitFor();
   await page.getByRole('button',{name:'工作消息',exact:true}).click();
   await page.locator('dialog .feedrow[data-id="'+ids.mentioned+'"]').first().waitFor();
   assert.equal(await page.locator('dialog .feedrow[data-id="'+ids.mentioned+'"]').count(),2);
   await page.keyboard.press('Escape');
-  await personal.locator('[data-a=boardTab][data-id=checking]').click();
+  await selectStage('review');
   assert.equal(await row(ids.helperReview).count(),1);
   assert.equal(await row(ids.review).count(),0);
-  assert.equal(await row(ids.overlap).count(),0);
-  assert.equal(Number(await page.locator('.tripStats [data-id=reviewMe] b').innerText()),await responses.locator('.attention').count());
-  assert.equal(await responses.locator('.attention[data-id="'+ids.overlap+'"]').count(),1);
-  await row(ids.helperReview).click();
-  assert.equal(await page.locator('dialog [data-a=accept], dialog [data-a=return]').count(),0);
+  await subject(ids.helperReview).click();
+  assert.equal(await page.locator('dialog [data-a=accept], dialog [data-a=return], dialog [data-a=edit]').count(),0);
   await page.keyboard.press('Escape');
+  await page.locator('.tripStats [data-id=reviewMe]').click();
+  assert.equal(await scope.inputValue(),'reviewer');
+  assert.equal(Number(await page.locator('.tripStats [data-id=reviewMe] b').innerText()),(await listedIds()).length);
+  assert.equal(await row(ids.overlap).count(),1);
+  assert.equal(await manage(ids.overlap).count(),0);
   const api=body=>page.evaluate(async data=>{
     const response=await fetch('/api/action',{method:'POST',headers:{'Content-Type':'application/json','X-Soluna':'1'},body:JSON.stringify(data)});
     return response.status;
@@ -144,13 +151,13 @@ test('首页在桌面和手机统一显示指派任务和协作任务，保留�
   assert.equal(await api({action:'accept',task:ids.helperReview,source:ids.helperOutput}),403);
   assert.equal(await api({action:'progress',task:ids.creator,body:'尝试更新'}),403);
 
-  await responses.locator('.attention[data-id="'+ids.overlap+'"]').click();
+  await subject(ids.overlap).click();
   await page.locator('dialog [data-a=return]').click();
   await page.locator('dialog form[data-action=return] [name=body]').fill('请补充核对结果');
   await page.locator('dialog form[data-action=return] .footer .primary').click();
   await page.locator('dialog.drawer .tag.doing').waitFor();
   await page.keyboard.press('Escape');
-  assert.equal(await responses.locator('.attention[data-id="'+ids.overlap+'"]').count(),0);
+  assert.equal(await row(ids.overlap).count(),0);
 
   await reviewEntry.click();
   await page.locator('dialog [data-a=accept]').click();
@@ -170,7 +177,6 @@ test('首页在桌面和手机统一显示指派任务和协作任务，保留�
     await page.locator('aside nav [data-id='+id+']').click();
     assert(await page.locator('aside').isHidden());
   };
-  const scope=page.locator('#taskScope');
   const listed=id=>page.locator('.taskList .rowbody[data-id="'+id+'"]');
   await navigate('tasks');
   assert.equal(await scope.inputValue(),'mine');
@@ -192,14 +198,63 @@ test('首页在桌面和手机统一显示指派任务和协作任务，保留�
   await scope.selectOption('company');
   assert.equal(await listed(ids.unrelated).count(),1);
   await navigate('home');
-  await navigate('tasks');
-  assert.equal(await scope.inputValue(),'mine');
-  assert.equal(await listed(ids.unrelated).count(),0);
+  await checkOwned('doing');
+  await page.locator('header [data-a=search]').click();
+  await page.locator('dialog input[name=search]').fill('角色测试');
+  await page.locator('dialog .footer .primary').click();
+  await personal.locator('.taskQuery').waitFor();
+  assert.deepEqual(await listedIds(),[ids.own]);
+  await row(ids.own).locator('[data-a=edit]').click();
+  await page.locator('dialog [name=title]').fill('角色测试重新核对');
+  await page.locator('dialog [name=criteria]').fill('新的验收清单');
+  await page.locator('dialog [name=audienceMode]').selectOption('related');
+  await page.locator('dialog .footer .primary').click();
+  await subject(ids.own).filter({hasText:'角色测试重新核对'}).waitFor();
   await page.setViewportSize({width:1440,height:900});
-  await page.locator('header [data-a=demoRoles]').click();
-  await page.locator('dialog [data-a=demo][data-id=chen]').click();
-  await row(ids.unrelated).waitFor();
-  assert.equal(await row(ids.unrelated).count(),1);
-  assert.equal(await page.getByRole('heading',{name:'协作动态',exact:true}).count(),0);
+  await page.locator('#taskSearch').fill('#'+ids.own);
+  assert.deepEqual(await listedIds(),[ids.own]);
+  await row(ids.own).locator('[data-a=edit]').click();
+  assert.equal(await page.locator('dialog [name=audienceMode]').inputValue(),'related');
+  await page.locator('dialog .findOwner').click();
+  await page.locator('dialog [data-owner="4"]').click();
+  assert.match(await page.locator('dialog .ownerNote').innerText(),/失去编辑和删除权限/);
+  await page.locator('dialog .footer .primary').click();
+  await row(ids.own).waitFor({state:'detached'});
+  assert.equal(await api({action:'delete',task:ids.own,version:3,confirmed:true}),403);
+  const switchTo=async (role,name)=>{
+    await page.locator('header [data-a=demoRoles]').click();
+    if(role!=='chen')await page.locator('dialog .others summary').click();
+    await page.locator('dialog [data-id='+role+']').click();
+    await page.locator('.welcome').filter({hasText:name}).waitFor();
+    await checkOwned('doing');
+  };
+  await switchTo('zhou','周宁');
+  assert.equal(await row(ids.own).count(),0);
+  await scope.selectOption('sent');
+  assert.equal(await row(ids.own).count(),1);
+  assert.equal(await manage(ids.own).count(),0);
+  await subject(ids.own).click();
+  assert.equal(await page.locator('dialog [data-a=edit],dialog [data-a=deleteTask],dialog [data-a=visibility]').count(),0);
+  await page.keyboard.press('Escape');
+  await switchTo('xu','许言');
+  assert.equal(await manage(ids.own).count(),2);
+  await row(ids.own).locator('[data-a=deleteTask]').click();
+  await page.locator('dialog .footer .primary').click();
+  await row(ids.own).waitFor({state:'detached'});
+  await switchTo('chen','陈川');
+  assert.equal(await row(ids.unrelated).count(),0);
+  await scope.selectOption('company');
+  assert.equal(await manage(ids.unrelated).count(),2);
+  await selectStage('discarded');
+  await row(ids.own).locator('[data-a=restoreTask]').click();
+  await row(ids.own).waitFor({state:'detached'});
+  await selectStage('doing');
+  assert.equal(await manage(ids.own).count(),2);
+  await navigateDesktop('tasks','company');
+  await navigateDesktop('home','owned');
+  async function navigateDesktop(key,range){
+    await page.locator('aside nav [data-id='+key+']').click();
+    assert.equal(await scope.inputValue(),range);
+  }
   assert.deepEqual(errors,[]);
 });

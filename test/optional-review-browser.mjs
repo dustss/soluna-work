@@ -102,7 +102,7 @@ test('可选验收 · 直接完成、验收退回和待验收成果交接',async
   await click('nav [data-id=tasks]');
   const direct=await create('整理样品库存清单',false);
   const review=await create('复核海外样品发货数量',true);
-  const pending='.responses .attention[data-id="'+review+'"]';
+  const pending='.personal tr[data-task="'+review+'"] .taskSubject';
   await click('nav [data-id=home]');
   await phone.goto(origin);
   await phone.locator('[data-a=demo][data-id=lin]').click();
@@ -111,9 +111,11 @@ test('可选验收 · 直接完成、验收退回和待验收成果交接',async
   await submit(direct,'黑色 10 件，银色 12 件',false);
   await submit(review,'共 22 件',true);
   await page.evaluate(()=>refresh(true));
+  assert.equal(await loc(pending).count(),0);
+  await click('[data-a=stat][data-id=reviewMe]');
   await loc(pending).waitFor();
   assert.match(await loc('#toast').innerText(),/复核海外样品发货数量.*请验收/);
-  assert.equal(await loc('.responses [data-id="'+direct+'"]').count(),0);
+  assert.equal(await loc('.personal [data-id="'+direct+'"]').count(),0);
   await click('header [data-a=inbox]');
   assert.equal(await loc('dialog .feedrow[data-id="'+direct+'"]').count(),0);
   await click('dialog .feedrow[data-id="'+review+'"]');
@@ -141,7 +143,7 @@ test('可选验收 · 直接完成、验收退回和待验收成果交接',async
   await page.evaluate(()=>refresh());
   const employeeRow=loc('tr[data-task="'+createdByEmployee+'"]');
   await employeeRow.locator('[data-a=edit]').click();
-  assert(await loc('dialog [name=needsReview]').isDisabled());
+  assert(await loc('dialog [name=needsReview]').isEnabled());
   await loc('dialog [name=reviewer]').selectOption('3');
   await click('dialog .footer .primary');
   await loc('dialog[open]').waitFor({state:'hidden'});
@@ -168,7 +170,8 @@ test('可选验收 · 直接完成、验收退回和待验收成果交接',async
   await reviewer.goto(origin);
   await reviewer.locator('.others summary').click();
   await reviewer.locator('[data-a=demo][data-id=zhou]').click();
-  await reviewer.locator(pending).click();
+  await reviewer.locator('[data-a=stat][data-id=reviewMe]').click();
+  await reviewer.locator('.personal .rowbody[data-id="'+review+'"]').click();
   await reviewer.locator('dialog [data-a=accept]').click();
   await reviewer.locator('dialog .footer .primary').click();
   await reviewer.locator('dialog.drawer .tag.done').waitFor();

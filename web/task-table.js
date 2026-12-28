@@ -1,30 +1,30 @@
 // One filter and search pipeline for both layouts. Privileged actions check the account.
 const desktopTasks=window.matchMedia('(min-width: 881px)');
-let taskStage='doing',taskRange='',taskFocus=null,person=0,search='',filtersOpen=false;
+let taskStage='doing',taskRange='',taskFocus=null,person=0,search='',filtersOpen=false,arranging=false;
 function resetTaskFilters({range='',member=0,stage='doing',focus=null}={}){
-  taskRange=range;person=member;search='';taskStage=stage;taskFocus=focus;filtersOpen=false;
+  taskRange=range;person=member;search='';taskStage=stage;taskFocus=focus;filtersOpen=false;arranging=false;
 }
-function taskTableActive(){
-  return page==='tasks'&&S&&desktopTasks.matches;
-}
-function canManageTable(){return taskTableActive()&&me.manager}
+function hasTaskList(){return page==='home'||page==='tasks'}
+function taskTableActive(){return hasTaskList()&&S&&desktopTasks.matches}
+function canManageTable(){return page==='tasks'&&taskTableActive()&&me.manager}
 function profileTasksButton(id){
   return me.manager||id===me.id?btn('查看任务','filter',id,'outline'):'';
 }
 desktopTasks.addEventListener('change',()=>{
   if(!S)return;
   arranging=false;
-  if(page==='tasks'||page==='home')render();
+  if(hasTaskList())render();
 });
 function rememberTaskTable(){
   const list=$('.taskScroll'),field=$('#taskSearch');
   if(!list||!field)return;
-  const top=list.scrollTop,focused=document.activeElement===field;
+  const top=list.scrollTop,focused=document.activeElement===field,home=!!list.closest('.personal');
+  const currentScope=$('#taskScope')?.value,stage=$('#taskTabs .current')?.dataset.id;
   const start=field.selectionStart,end=field.selectionEnd;
   return ()=>{
     const next=$('#taskSearch');
-    if(!next)return;
-    $('.taskScroll').scrollTop=top;
+    if(!next||home!==(page==='home'))return;
+    if(currentScope===taskRange&&stage===taskStage)$('.taskScroll').scrollTop=top;
     if(focused){
       next.focus({preventScroll:true});
       next.setSelectionRange(start,end);
@@ -36,17 +36,19 @@ function taskSearchBox(){
     placeholder="任务、编号、成员、讨论" aria-label="搜索任务、编号、成员或讨论"><kbd>/</kbd></label>`;
 }
 function taskScope(){
-  const groups=S.taskDepartments||[],initial=me.manager?'company':'mine';
+  const groups=S.taskDepartments||[],initial=page==='home'?'owned':me.manager?'company':'mine';
   const group=groups.find(d=>d.key===taskRange);
-  const personal=['mine','assigned','sent'];
-  if(!group&&taskRange!=='company'&&!personal.includes(taskRange))taskRange=initial;
+  const ranges={owned:'我负责的',reviewer:'我验收的',assigned:'我负责或协作',sent:'我派出的',mine:'与我相关',company:'全公司'};
+  if(!group&&!Object.hasOwn(ranges,taskRange))taskRange=initial;
   const ids=group&&new Set(group.members);
-  const byPerson=me.manager&&!personal.includes(taskRange);
+  const byPerson=me.manager&&(taskRange==='company'||!!group);
   const roster=S.direct?new Set(S.directory.map(r=>r.id)):null;
   const members=byPerson?S.people.filter(p=>(roster?roster.has(p.id):p.active)&&(!ids||ids.has(p.id))):[];
   if(!members.some(p=>p.id===person))person=0;
   const involved=(t,id)=>t.owner===id||t.helpers.includes(id)||t.creator===id||reviewerOf(t)===id;
   const includes=t=>{
+    if(taskRange==='owned')return t.owner===me.id;
+    if(taskRange==='reviewer')return reviewerOf(t)===me.id&&t.owner!==me.id;
     if(taskRange==='assigned')return mine(t);
     if(taskRange==='sent')return t.creator===me.id&&t.owner!==me.id;
     if(taskRange==='mine')return involved(t,me.id);
@@ -56,19 +58,23 @@ function taskScope(){
   const departmentOptions=(items,title)=>items.length?'<optgroup label="'+title+'">'+
     items.map(d=>option(d.key,d.name,taskRange)).join('')+'</optgroup>':'';
   const controls=`<div class="taskFilters">
-    <select id="taskScope" aria-label="任务范围">${option('company','全公司',taskRange)+option('mine','我的任务',taskRange)}
-      ${option('assigned','我负责或协作',taskRange)}${option('sent','我派出的',taskRange)}
+    <select id="taskScope" aria-label="任务范围">${Object.entries(ranges).map(([key,label])=>option(key,label,taskRange)).join('')}
+      ${page==='home'?'<optgroup label="个人安排"><option value="today">今日推进</option><option value="later">后续安排</option></optgroup>':''}
       ${departmentOptions(groups.filter(d=>d.mine),'所属部门')}${departmentOptions(groups.filter(d=>!d.mine),'其他部门')}</select>
     ${byPerson?`<select id="person" aria-label="选择员工">${option(0,'全部员工',person)}${members.map(p=>
       option(p.id,fullName(p)+(p.id===me.id?'（我）':'')+(S.direct?' · #'+p.id:' · '+p.team),person)).join('')}</select>`:''}
   </div>`;
-  const label=group?.name||({mine:'我的任务',company:'全公司',assigned:'我负责或协作',sent:'我派出的'})[taskRange];
+  const label=group?.name||ranges[taskRange];
   return {includes,controls,filtered:taskRange!==initial||!!person,label};
 }
 document.addEventListener('change',e=>{
-  if(!S||page!=='tasks')return;
+  if(!S||!hasTaskList())return;
   if(e.target.id==='taskScope'){
-    taskRange=e.target.value;person=0;taskFocus=null;
+    taskRange=e.target.value;person=0;taskFocus=null;arranging=false;
+    if(taskRange==='reviewer')taskStage='review';
+    if(taskRange==='today'||taskRange==='later'){
+      taskStage='doing';taskFocus=planFocus(taskRange);taskRange='assigned';
+    }
     if(taskTableActive())$('.taskScroll').scrollTop=0;
     render();
   }else if(e.target.id==='person'&&me.manager){
@@ -76,8 +82,19 @@ document.addEventListener('change',e=>{
     taskTableActive()?updateTaskTable():render();
   }
 });
+function planFocus(key){
+  const today=key==='today';
+  return {label:today?'今日推进':'后续安排',today,matches(t){
+    const day=planOf(t.id).day;
+    const underway=day?day<=date():S.events.some(e=>e.task===t.id&&['progress','return'].includes(e.kind));
+    return (t.due.slice(0,10)<=date()||underway)===today;
+  }};
+}
+function todayOrder(a,b){return (planOf(a.id).position??1e6)-(planOf(b.id).position??1e6)}
 function taskList(){
   const scope=taskScope(),{tabs,body,count}=taskResults(scope);
+  const personal=page==='home',name=personal?'我的任务':'全部任务';
+  const extraClass=personal?' personal':'';
   const statuses=`<div id="taskTabs" class="boardTabs" role="group" aria-label="任务状态">${tabs}</div>`;
   const focus=taskFocus?`<button type="button" class="btn outline taskQuery" data-a="clearTaskFocus"
     aria-label="清除筛选 · ${esc(taskFocus.label)}">${ic('X')}${esc(taskFocus.label)}</button>`:'';
@@ -85,7 +102,7 @@ function taskList(){
     const selected=[filtersOpen?'':scope.label,!filtersOpen&&person?fullName(personOf(person)):'',
       count+' 项任务'].filter(Boolean).join(' · ');
     const reset=scope.filtered||taskFocus||search?btn('重置','resetList','','ghost'):'';
-    return `<section class="card taskList" aria-label="全部任务">
+    return `<section class="card taskList${extraClass}" aria-label="${name}">
       <div class="taskListToolbar">${statuses}
         <div class="filterSummary"><span>${esc(selected)}</span>${reset}
           <button type="button" class="btn ghost openFilters" data-a="toggleFilters" aria-controls="moreFilters"
@@ -95,8 +112,10 @@ function taskList(){
         ${focus}${search?btn('清除搜索 · '+search,'clearTaskSearch','','outline taskQuery','X'):''}
       </div>${body}</section>`;
   }
-  return `<section class="card taskPanel" aria-label="全部任务">
-    <div class="taskToolbar">${statuses}${focus}${scope.controls}</div>
+  const sort=taskFocus?.today?btn(arranging?'完成排序':'调整顺序','arrange','','ghost',arranging?'Check':'ChevronsUpDown')
+    .replace('<button ',search.trim()?'<button hidden ':'<button '):'';
+  return `<section class="card taskPanel${extraClass}" aria-label="${name}">
+    <div class="taskToolbar">${personal?'<h2>我的任务</h2>':''}${statuses}${focus}${sort}${scope.controls}</div>
     <div class="taskScroll">${body}</div></section>`;
 }
 function taskResults(scope=taskScope()){
@@ -130,19 +149,20 @@ function taskResults(scope=taskScope()){
   if(!list.length)return {tabs,count:0,body:empty(filtered?'没有匹配的任务':'暂无'+stages[taskStage]+'的任务','ListChecks',
     filtered?btn('清除筛选','clearTaskFilters','','outline'):'')+more()};
   if(!taskTableActive())return {tabs,count:list.length,body:rows(list,{actions:true})+more()};
-  const body=`<table class="taskTable ${me.manager?'':'memberTable'}" aria-label="全部任务">
+  if(taskFocus?.today)list.sort(todayOrder);
+  const body=`<table class="taskTable" aria-label="${page==='home'?'我的任务':'全部任务'}">
     <thead><tr><th scope="col">任务名称与进展</th><th class="taskOwner" scope="col">负责人</th>
       <th class="taskReviewer" scope="col">验收人</th><th class="taskPriority" scope="col">优先级</th>
       <th class="taskDeadline" scope="col">提交截止</th><th class="taskStatus" scope="col">状态</th>
       <th class="taskActions" scope="col">操作</th></tr></thead>
-    <tbody>${list.map(t=>taskTableRow(t,latest.get(t.id)||t.brief)).join('')}</tbody>
+    <tbody>${list.map((t,i)=>taskTableRow(t,latest.get(t.id)||t.brief,i,list.length)).join('')}</tbody>
   </table>`;
   return {tabs,body:body+more()};
 }
-function taskDeleteButton(t){
-  return t.canDelete?btn('删除','deleteTask',t.id,'removeTask'):'';
+function taskManageButtons(t){
+  return (t.canEdit?btn('编辑','edit',t.id,'ghost'):'')+(t.canDelete?btn('删除','deleteTask',t.id,'removeTask'):'');
 }
-function taskTableRow(t,progress){
+function taskTableRow(t,progress,index,count){
   const id=t.id,overdue=late(t);
   const priority=['','紧急','常规','较低'][t.priority];
   const reviewLate=t.status==='review'&&t.reviewDue&&t.reviewDue<S.now.slice(0,16);
@@ -150,7 +170,9 @@ function taskTableRow(t,progress){
   if(progress===t.title)progress='';
   const quick=quickButtons(t);
   const main=quick||btn(canReview(t)?'处理验收':t.creator===me.id&&open(t)?'跟进':'查看','task',id,'ghost');
-  const manage=(me.manager?btn('编辑','edit',id,'ghost'):'')+taskDeleteButton(t);
+  const manage=taskManageButtons(t);
+  const move=taskFocus?.today&&arranging&&!search.trim()?
+    (index?ico('上移','up','ArrowUp',id):'')+(index+1<count?ico('下移','down','ArrowDown',id):''):'';
   return `<tr data-task="${id}">
     <td><button type="button" class="taskSubject" data-a="task" data-id="${id}" title="${esc(t.title)}">
       <b>${t.visibility?ic('Lock','taskLock'):''}${esc(t.title)}</b><small>#${id}　${next?'<span class="nextLine">'+next+(progress?' · ':'')+'</span>':''}${esc(progress)}</small>
@@ -162,12 +184,14 @@ function taskTableRow(t,progress){
       ${overdue?'<small>已逾期</small>':reviewLate?'<small class="urgent">验收逾期</small>':t.finished?'<small>'+when(t.finished)+' 完成</small>':''}</td>
     <td>${status(t)}</td>
     <td><div class="taskActions" role="group" aria-label="${esc(t.title)}">
-      ${main}${manage?'<div class="manageActions">'+manage+'</div>':''}
+      ${move||main+(manage?'<div class="manageActions">'+manage+'</div>':'')}
     </div></td></tr>`;
 }
 function updateTaskTable(){
   const {tabs,body}=taskResults();
   $('#taskTabs').innerHTML=tabs;
+  const sort=$('.taskToolbar [data-a=arrange]');
+  if(sort)sort.hidden=!!search.trim();
   const container=$('.taskScroll');
   container.innerHTML=body;
   container.scrollTop=0;
@@ -179,19 +203,19 @@ document.addEventListener('input',e=>{
   }
 });
 function editBasicsOnly(t){
-  return t&&(!open(t)||t.pendingReviewer||t.mode==='self'&&t.creator!==me.id);
+  return t&&(!open(t)||t.pendingReviewer);
 }
 function tableEditor(t=null){
   if(editBasicsOnly(t)){
-    const note=t.pendingReviewer?'原验收人待交接。':open(t)?'自验约定由发布人管理。':'';
+    const note=t.pendingReviewer?'原验收人待交接。':'原交付和验收记录保留。';
     const reviewer=canHandoffReviewer(t)?btn('更换验收人','handoffReviewer',t.id,'outline','Pencil'):'';
     form('editBasics','编辑任务 · #'+t.id,
       `<div class="taskNote">${status(t)}${reviewer}${note?'<p>'+note+'</p>':''}</div>`+
       input('任务名称','title',t.title)+area('任务目标','brief',t.brief)+priorityField(t.priority)+audienceFields(t.visibility),
       {version:t.version},'保存变更');
   }else{
-    compose(t,null,null,true);
-    dialog.classList.add('tableEditor');
+    compose(t,null,null,desktopTasks.matches);
+    if(desktopTasks.matches)dialog.classList.add('tableEditor');
   }
   const f=dialog.querySelector('form');
   if(t)f.meta.task=t.id;
@@ -205,7 +229,7 @@ function tableEditor(t=null){
 }
 function confirmTaskDelete(id){
   const t=task(id);
-  if(page!=='tasks'||!t?.canDelete)return;
+  if(!t?.canDelete)return;
   const links=S.links.filter(l=>l.src===id||l.dst===id);
   const uses=S.adoptions.filter(a=>eventOf(a.output)?.task===id);
   const paused=children(t).filter(c=>open(c)&&c.mode==='self'&&c.parents.length===1);
@@ -256,7 +280,7 @@ async function restoreTask(id){
 }
 function tableSaved(r,action){
   if(r.deleted)return notify('任务 #'+r.deleted+' 已移入「已废弃」');
-  const id=r.task,row=$('.taskTable tr[data-task="'+id+'"]');
+  const id=r.task,row=$('.taskTable tr[data-task="'+id+'"],.taskList .row[data-task="'+id+'"]');
   const message=action==='create'?'已发布':'已保存';
   if(row){
     row.scrollIntoView({block:'nearest'});

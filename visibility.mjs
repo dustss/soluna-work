@@ -65,8 +65,9 @@ export function taskAccess(s,me,groups){
   return {table,hidden,restricted};
 }
 
-export function canSetAudience(me,t){
-  return !!me.manager||t?.creator===me.id;
+// Always decide from the stored task, before applying any handoff in the request.
+export function canManageTask(me,t){
+  return !!me.manager||!!t&&t.owner===me.id;
 }
 
 export function validateAudience(s,me,rule){
@@ -84,8 +85,8 @@ export function validateAudience(s,me,rule){
 
 // The caller advances the task version once, including when other fields change.
 export function changeAudience(s,me,task,rule,version){
-  const current=s.get('SELECT t.creator,t.version,v.audience FROM live_tasks t LEFT JOIN task_visibility v ON v.task=t.id WHERE t.id=?',task);
-  requireThat(canSetAudience(me,current),'仅任务创建人和管理员可设置可见范围');
+  const current=s.get('SELECT t.owner,t.version,v.audience FROM live_tasks t LEFT JOIN task_visibility v ON v.task=t.id WHERE t.id=?',task);
+  requireThat(canManageTask(me,current),'仅当前负责人和管理员可设置可见范围');
   requireThat(current&&current.version===version,'任务已更新，请刷新后重新设置',409);
   const audience=validateAudience(s,me,rule);
   const value=audience.mode==='all'?null:JSON.stringify(audience);

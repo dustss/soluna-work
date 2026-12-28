@@ -975,7 +975,10 @@ test('企微直登按当前员工身份校验个人删除，保留管理员恢�
   assert.equal(row.canDelete,true);
   assert.equal((await read(peer)).tasks.find(t=>t.id===task).canDelete,false);
   const deletion={action:'delete',task,confirmed:true,version:row.version};
-  assert.equal((await write(staff,{...deletion,task:mine})).code,403);
+  const assigned=(await read(staff)).tasks.find(t=>t.id===mine);
+  assert(assigned.creator!==nina&&assigned.canEdit&&assigned.canDelete&&assigned.canSetVisibility);
+  assert.equal((await write(staff,{...deletion,task:mine})).code,200);
+  assert.equal((await write(admin,{action:'restore',task:mine,version:assigned.version+1})).code,200);
   assert.equal((await write(peer,{...deletion,owner:nina,creator:nina,canDelete:true})).code,403);
   assert.equal((await write(staff,deletion)).code,200);
   assert(!(await read(peer)).tasks.some(t=>t.id===task));

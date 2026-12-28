@@ -66,7 +66,7 @@ test('首页直接对话与新建任务，支持手动补充、更新进展、�
   const size=width=>page.setViewportSize({width,height:width>600?900:844});
   const screen=async(name,fullPage=false)=>{
     await page.evaluate(()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done))));
-    const overflow=await page.evaluate(()=>[document.documentElement,...document.querySelectorAll('.stationActions,#homeTalk,.talkHeading,.wordBox .between,.workRow,dialog[open],.draftFlow,.draftChat,.refine,.cardEdit')]
+    const overflow=await page.evaluate(()=>[document.documentElement,...document.querySelectorAll('.stationActions,#homeTalk,.talkHeading,.wordBox .between,.taskScroll,.taskToolbar,.mobileRowActions,dialog[open],.draftFlow,.draftChat,.refine,.cardEdit')]
       .filter(el=>el.scrollWidth>el.clientWidth+1).map(el=>el.className||el.tagName));
     assert.deepEqual(overflow,[],name);
     if(process.env.STATION_PREVIEW_DIR){
@@ -84,7 +84,7 @@ test('首页直接对话与新建任务，支持手动补充、更新进展、�
     assert.equal(await page.getByRole('button',{name:/总结今天|整理今日汇报|留给明天/}).count(),0);
     assert(await loc('#manualDraft').isHidden());
     assert(await loc('.personal').evaluate(el=>el.getBoundingClientRect().top>=document.querySelector('#homeTalk').getBoundingClientRect().bottom));
-    assert.equal(await loc('.personal [data-a=progressTalk]').count(),4);
+    assert.equal(await loc('.personal [data-a=progressTalk]').count(),5);
     for(const w of [390,320,360,412,540,768,880,881,1090,1440]){
       await size(w);await screen('home-'+w);
       assert(await words.evaluate(el=>el.getBoundingClientRect().top>=0&&el.closest('.wordBox').getBoundingClientRect().bottom<=innerHeight));
@@ -93,7 +93,9 @@ test('首页直接对话与新建任务，支持手动补充、更新进展、�
       assert.equal(await loc('.stationActions').isHidden(),mobile);
       assert.equal(await loc('[data-a=create]:visible').count(),1);
       assert.equal(await loc('header [data-a=create]').isVisible(),true);
-      assert.equal(await loc('.personal [data-a=arrange]').count(),mobile?0:1);
+      assert.equal(await loc('#taskScope').inputValue(),'owned');
+      assert.equal(await loc('.personal .taskTable').count(),mobile?0:1);
+      assert.equal(await loc('.personal .rowbody').count(),mobile?5:0);
       if(mobile){
         const tools=await chat.locator('.wordBox .between > *').evaluateAll(els=>els.map(el=>{
           const {left,right,top,height}=el.getBoundingClientRect();
@@ -122,8 +124,9 @@ test('首页直接对话与新建任务，支持手动补充、更新进展、�
     await click('#homeTalk [data-a=talkCreate]');
     assert.equal(await chat.locator('.talkCreate').getAttribute('aria-pressed'),'false');
     await click('#homeTalk [data-a=talkCreate]');
-    await click('[data-a=boardTab][data-id=later]');
-    assert.deepEqual(await loc('.workItem').evaluateAll(els=>els.map(el=>Number(el.dataset.id))),[1,5]);
+    await click('[data-a=toggleFilters]');
+    await loc('#taskScope').selectOption('later');
+    assert.deepEqual(await loc('.rowbody').evaluateAll(els=>els.map(el=>Number(el.dataset.id))),[1,5]);
     await page.evaluate(()=>refresh());
     assert.match(await words.inputValue(),/整理寄样清单/);
     await submit();
@@ -166,8 +169,8 @@ test('首页直接对话与新建任务，支持手动补充、更新进展、�
     assert.equal(await target.isVisible(),false);
     assert.equal(await chat.locator('.posted').count(),2);
     assert(await chat.locator('.turns').evaluate(el=>el.scrollHeight-el.clientHeight-el.scrollTop<2));
-    await click('[data-a=boardTab][data-id=today]');
-    assert.equal(await loc('.workItem[data-id="'+created.id+'"] .recentProgress').innerText(),progress);
+    await loc('#taskScope').selectOption('today');
+    assert((await loc('.rowbody[data-id="'+created.id+'"]').innerText()).includes(progress));
     await screen('home-progress');
     await picker.selectOption('2');
     assert.match(await target.innerText(),/灰色样品/);
@@ -240,7 +243,7 @@ test('首页直接对话与新建任务，支持手动补充、更新进展、�
     await loc('dialog [name=body]').fill('再次人工复核，数量相符。');
     await click('dialog .taskUpdate [type=submit]');
     await closed();
-    await loc('.workItem[data-id="2"] .recentProgress').filter({hasText:'再次人工复核'}).waitFor();
+    await loc('.taskSubject[data-id="2"]').filter({hasText:'再次人工复核'}).waitFor();
     assert.equal(await words.inputValue(),'重试输入');
     assert.equal(await chat.locator('.error').textContent(),'');
     assert.equal(await target.isVisible(),false);
@@ -309,7 +312,17 @@ test('首页直接对话与新建任务，支持手动补充、更新进展、�
     const after=await state(),posted=after.tasks.find(t=>t.title==='核对寄样箱数');
     assert.equal(after.tasks.length,before+1);
     assert.equal(posted.owner,3);
-    assert.deepEqual(posted.visibility,{mode:'custom',people:[5],departments:[]});
+    assert.deepEqual(posted.visibility,{mode:'restricted'});
+    assert.equal(posted.canSetVisibility,false);
+    const owner=await browser.newPage();
+    await owner.goto(origin);
+    await owner.locator('.others summary').click();
+    await owner.locator('[data-a=demo][data-id=zhou]').click();
+    await owner.locator('.personal').waitFor();
+    const received=await owner.evaluate(id=>S.tasks.find(t=>t.id===id),posted.id);
+    assert(received.canEdit&&received.canDelete&&received.canSetVisibility);
+    assert.deepEqual(received.visibility,{mode:'custom',people:[5],departments:[]});
+    await owner.close();
     assert.equal(posted.reviewer,2);
     assert.equal(posted.context,'只在手工表单填写的背景');
     assert.equal(posted.scope,'仅核对样品');

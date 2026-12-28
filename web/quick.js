@@ -69,7 +69,7 @@ function taskNext(t){
   if(canReview(t))return '待我验收'+reviewTime;
   if(t.status==='review')return t.pendingReviewer?'验收人待交接':'等'+nameOf(reviewerOf(t))+'验收'+reviewTime;
   if(!open(t))return '';
-  if(t.pendingReviewer||t.mode==='unconfirmed')return '请发布人或管理员指定验收人';
+  if(t.pendingReviewer||t.mode==='unconfirmed')return '请负责人或管理员指定验收人';
   return esc(blockers(t)[0]||'');
 }
 function blockerLinks(t){

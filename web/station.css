@@ -54,12 +54,11 @@ header b{font-size:17px;white-space:nowrap}
 .tripStats .ic{color:#bd7418}
 .tripStats button:nth-child(2) .ic{color:#43819f}
 .tripStats button:nth-child(3) .ic{color:#308560}
-.workRow,.workItem,.workTitle,.subline,.subline>span,.workFoot,.demoRole,.relation,.criterion,.sectionTitle,.previewList article{display:flex;align-items:center}
+.demoRole,.relation,.criterion,.sectionTitle,.previewList article{display:flex;align-items:center}
 .cols{grid-template-columns:minmax(0,1.95fr) minmax(286px,1fr);gap:22px;align-items:start}
 .stack{gap:20px}
 .card{border-radius:16px;overflow:hidden;box-shadow:0 2px 4px #172d2103}
 .cardtop{padding:14px 22px;min-height:64px}
-.personal .cardtop{border:0;padding-bottom:7px;min-height:58px}
 .boardTabs{display:flex;padding:0 22px;gap:clamp(16px,1.9vw,32px);border-bottom:1px solid var(--line);overflow:auto;scrollbar-width:thin}
 .boardTabs button{display:flex;align-items:center;gap:6px;color:var(--muted);white-space:nowrap;min-height:45px;font-size:13px;font-weight:500;border-bottom:2px solid transparent}
 .boardTabs small,.num{font-size:11px;font-weight:600;background:#f0f3ee;border-radius:6px;min-width:19px;text-align:center;line-height:19px;padding:0 4px}
@@ -67,44 +66,13 @@ header b{font-size:17px;white-space:nowrap}
 .boardTabs .current small{background:#e0f1e5;color:var(--green)}
 .boardTabs button:hover{color:var(--green)}
 .num{background:#fff1dc;color:#ac621b}
-.workRow{gap:8px;min-height:86px;padding:0 16px 0 22px}
-.workRow+.workRow,.workFoot{border-top:1px solid #edf0ec}
-.workRow:hover{background:#fafbf8}
-.workRow>.icon{color:#93a09a;width:29px}
-.workRow .rowProgress{flex:none;color:var(--green);background:#edf6f0;padding:6px 10px;min-height:34px}
-.workRow .rowProgress:hover{background:#deefe4}
-.workItem{gap:13px;flex:1;min-width:0;padding:17px 0}
-.workLabel{min-width:0;flex:1}
-.workTitle,.subline{gap:9px}
-.workTitle b{font-size:15px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.workState{width:20px;height:20px;color:#aab7ae;align-self:start;margin-top:3px}
-.workState.doingIcon{color:#4f89b8}
-.workState.waiting{color:#d89a40}
-.workState.doneIcon{color:#258457}
-.workState.reviewIcon{color:#856db0}
 .urgentMark{color:#c35637;background:#fff0e9;font-size:11px;border-radius:6px;padding:2px 6px;white-space:nowrap}
 .urgentMark .ic{width:11px;height:11px;margin-right:4px;vertical-align:-1px;fill:#e47c54}
-.subline,.nextStep,.recentProgress{font-size:12px;color:#64756d;margin-top:6px;white-space:nowrap;overflow:hidden}
-.nextStep,.recentProgress{display:block;text-overflow:ellipsis;color:#a0702e}
-.recentProgress{color:var(--green)}
-.subline>span{gap:5px}
-.subline .ic{width:13px;height:13px}
-.subline>span:not(.tag)+span:before{content:'·';margin-right:2px;color:#83968c}
-.subline .contextName{display:block;text-overflow:ellipsis;overflow:hidden;min-width:0}
-.workItem .tag,.attention .tag{font-size:12px;padding:3px 9px;font-weight:500}
-.workFoot{justify-content:flex-end;padding:5px 12px}
-.workFoot [data-a=arrange]{color:#697972}
-.move{display:grid}
-.move .icon{height:30px}
 .faded{color:#89998e}
-.responses .attention{padding:17px 21px}
-.attention b{font-size:14px;overflow-wrap:anywhere}
-.attention p{margin-top:7px}
 .feedrow{padding:15px 21px;gap:12px;align-items:center}
 .feedrow .avatar{font-size:11px;width:33px;height:33px}
 .feedrow p{font-size:13px;margin-top:2px}
 .feedrow b{font-size:13px}
-.responses .cardtop{min-height:59px;padding:11px 21px}
 .taskListToolbar{display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px;padding:0 16px 8px;border-bottom:1px solid var(--line)}
 .taskListToolbar select{width:auto;max-width:100%;min-height:40px}
 .taskQuery{max-width:100%;overflow-wrap:anywhere;text-align:left}
@@ -198,21 +166,14 @@ dialog .inside h1{overflow-wrap:anywhere}
  header{gap:11px;padding:0 20px}
  .body{padding:20px}
  .cols{gap:16px;grid-template-columns:minmax(0,1.8fr) minmax(257px,1fr)}
- .workRow{padding:0 12px 0 17px;gap:4px}
- .workItem{gap:9px}
  .boardTabs{gap:15px;padding:0 18px}
 }
 @media(max-width:1090px){
  .quickSearch{padding:0 7px;border:0;background:none}
- .quickSearch span,.workRow .contextName{display:none}
+ .quickSearch span{display:none}
  .cols{grid-template-columns:minmax(0,1.9fr) minmax(235px,1fr)}
  .boardTabs{gap:14px;padding:0 15px}
  .boardTabs small{display:none}
- .workRow .rowProgress{font-size:12px}
- .workRow:has(.rowProgress) .subline{flex-wrap:wrap;gap:2px 5px}
- .workTitle b{font-size:14px}
- .workRow{min-height:76px}
- .workItem .tag{padding:2px 6px}
  .minuteBody{grid-template-columns:105px minmax(0,1fr) 80px 62px 17px;gap:10px}
 }
 @media(max-width:880px){
@@ -226,8 +187,6 @@ dialog .inside h1{overflow-wrap:anywhere}
  .body{padding:16px 16px calc(16px + env(safe-area-inset-bottom))}
  .cols{grid-template-columns:minmax(0,1fr)}
  .boardTabs small{display:block}
- .homeBoard .responses.isEmpty{display:none}
- .subline .contextName{display:block}
 }
 @media(max-width:720px){
  .hero{align-items:stretch;flex-direction:column;gap:12px;margin-bottom:16px}
@@ -258,26 +217,12 @@ dialog .inside h1{overflow-wrap:anywhere}
  .hero{gap:9px;margin-bottom:12px}
  .welcome h1{font-size:19px}
  .card{border-radius:13px}
- .cardtop,.responses .cardtop{padding:10px 14px;min-height:50px}
+ .cardtop{padding:10px 14px;min-height:50px}
  .boardTabs{gap:8px;padding:0 13px;justify-content:space-between}
  .boardTabs small{display:none}
  .boardTabs button{font-size:12px;min-height:40px}
- .workItem{gap:9px}
- .workState{display:none}
- .workItem .tag{font-size:10px}
- .workRow{padding:0 9px 0 12px}
- .workRow .rowProgress{padding:6px 7px;min-height:44px}
- .workItem .subline .tag{padding:2px 4px}
- .workRow>.icon{width:36px;height:44px}
- .workRow>.icon[data-a=task]{display:none}
- .workRow>.icon .ic{width:16px}
- .subline{font-size:11px;gap:5px}
- .subline>span{gap:2px}
- .subline>span:not(.tag)+span:before{margin-right:0}
- .subline .contextName,.urgentMark .ic{display:none}
- .workTitle{display:block}.workTitle b{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;white-space:normal;overflow-wrap:anywhere;font-size:14px}
+ .urgentMark .ic{display:none}
  .urgentMark{font-size:10px;padding:0 4px;display:none}
- .workTitle:has(.urgentMark) b:before{content:'紧急';display:inline-block;font-size:10px;margin-right:5px;background:#fff0e9;color:#ac4b2f;padding:1px 4px;border-radius:4px;vertical-align:2px}
  .demoRole{gap:10px;padding:14px}
  .pair{grid-template-columns:1fr}
  .inside,.fields{padding:16px}

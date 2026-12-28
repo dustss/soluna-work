@@ -72,11 +72,7 @@ test('员工手机派任务，电脑接单并记录进度，发起人通过待�
   await capture(sender,'assign');
   await form.locator('.footer .primary').click();
   await sender.locator('.taskDetail h1').filter({hasText:title}).waitFor();
-  assert.equal(await sender.locator('dialog [data-a=edit],dialog .taskUpdate').count(),0);
-  await sender.locator('dialog [data-a=visibility]').tap();
-  await sender.locator('[name=audienceMode]').selectOption('related');
-  await sender.locator('dialog .footer .primary').tap();
-  await sender.locator('dialog [data-a=visibility]').filter({hasText:'仅任务相关人'}).waitFor();
+  assert.equal(await sender.locator('dialog [data-a=edit],dialog [data-a=deleteTask],dialog [data-a=visibility],dialog .taskUpdate').count(),0);
   const link=sender.locator('[data-a=copyTaskLink]');
   await link.tap();
   await sender.waitForFunction(()=>!!window.sampleLink);
@@ -95,8 +91,11 @@ test('员工手机派任务，电脑接单并记录进度，发起人通过待�
   await capture(worker,'desk');
   await worker.goto(url);
   await worker.locator('dialog .taskUpdate').waitFor();
-  assert.equal(await worker.locator('dialog [data-a=visibility]').count(),0);
-  assert.match(await worker.locator('.audienceStatus').innerText(),/部分成员可见/);
+  assert.equal(await worker.locator('dialog [data-a=edit],dialog [data-a=deleteTask]').count(),2);
+  await worker.locator('dialog [data-a=visibility]').click();
+  await worker.locator('[name=audienceMode]').selectOption('related');
+  await worker.locator('dialog .footer .primary').click();
+  await worker.locator('dialog [data-a=visibility]').filter({hasText:'仅任务相关人'}).waitFor();
   await capture(worker,'detail');
   const send=async(text)=>{
     const f=worker.locator('.taskUpdate');

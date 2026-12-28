@@ -2,7 +2,7 @@ import {stamp,today} from './db.mjs';
 import {priorityRisk,saveAgreement} from './station-schema.mjs';
 import {check,requireThat,str,dateValue,submissionDate,ids,criteriaList} from './checks.mjs';
 import deadlines from './web/deadlines.js';
-import {taskAccess,validateAudience,changeAudience} from './visibility.mjs';
+import {taskAccess,canManageTask,validateAudience,changeAudience} from './visibility.mjs';
 
 const active=t=>t?.status==='doing';
 const goalIds=(s,id)=>s.all('SELECT goal FROM task_goals WHERE task=?',id).map(g=>g.goal);
@@ -33,15 +33,11 @@ function changes(old,next,person,keys=Object.keys(labels)){
   });
 }
 
-export function canDeleteTask(me,t){
-  return !!me.manager||!!t&&t.creator===me.id&&t.owner===me.id;
-}
-
 export function manageTask(s,me,p){
   const t=s.get(`SELECT t.*,d.previousStatus FROM tasks t LEFT JOIN task_trash d ON d.task=t.id WHERE t.id=?`,Number(p.task));
-  if(p.action==='delete')requireThat(canDeleteTask(me,t),'只能删除由你创建且仍由你负责的任务');
-  else requireThat(me.manager,'此操作仅限管理员');
   const restore=p.action==='restore';
+  if(restore)requireThat(me.manager,'此操作仅限管理员');
+  else requireThat(canManageTask(me,t),'仅当前负责人和管理员可以编辑或删除任务');
   requireThat(t&&(t.status==='discarded')===restore&&!!t.previousStatus===restore&&t.version===p.version,'任务已更新，请刷新后重试',409);
   const at=stamp();
   if(p.action==='editBasics'){
@@ -84,11 +80,11 @@ export function manageTask(s,me,p){
 export function publish(s,me,p,who,attach,{workflowDue}={}){
   const {run,get,all,event}=s;
   const uid=me.id,admin=!!me.manager,edit=p.action==='edit';
-  const {table,restricted}=taskAccess(s,me);
+  const {table}=taskAccess(s,me);
   const t=edit?get('SELECT t.*,a.* FROM '+table+' t JOIN agreements a ON a.task=t.id WHERE t.id=?',Number(p.task)):null;
   const creator=edit?t?.creator:uid;
   if(edit){
-    requireThat(active(t)&&(admin||uid===creator&&uid===t.owner));
+    requireThat(active(t)&&canManageTask(me,t),'仅当前负责人和管理员可以调整进行中的任务');
     requireThat(t.version===p.version,'任务已更新，请重新打开后再编辑',409);
     if(me.direct&&!(t.mode==='none'&&t.reviewer===null))requireThat(get('SELECT 1 FROM people p JOIN wx_directory d ON d.person=p.id WHERE p.id=? AND p.active=1 AND d.status=1',t.reviewer),
       '原验收人待交接，不能通过普通编辑更换。',409);
@@ -99,7 +95,7 @@ export function publish(s,me,p,who,attach,{workflowDue}={}){
   const parents=edit?parentsOf(s,t.id):ids(p.parents??(p.parent?[p.parent]:[])).map(id=>get('SELECT * FROM '+table+' WHERE id=?',id));
   if(!edit)for(const parent of parents){
     check(active(parent),'上级任务不可拆分');
-    requireThat(admin||parent.owner===uid,'只能拆分你负责的任务');
+    requireThat(canManageTask(me,parent),'只能拆分你负责的任务');
   }
   const owner=who(p.owner).id;
   const helpers=ids(p.helpers??[]).map(i=>who(i).id).filter(i=>i!==owner);
@@ -122,11 +118,13 @@ export function publish(s,me,p,who,attach,{workflowDue}={}){
   const keepRating=t?.priority===priority&&t.mode!=='self'&&mode!=='self';
   const risk=keepRating||keepSelf?t.risk:priorityRisk(priority);
   check(['none','publisher','assigned','self'].includes(mode),'请指定验收方式');
-  if(mode==='self'){
+  // Retaining a grant does not let an editor grant it to a different person or checklist.
+  const retainGrant=keepSelf&&uid!==t.grantedBy;
+  if(mode==='self'&&!retainGrant){
     requireThat(admin&&creator===uid&&owner!==uid&&p.grant===true,'自验需由发布主管明确授予其他负责人');
     check((priority===3||keepSelf)&&(p.risk==null||p.risk==='low'),'自验仅限较低优先级，请调整优先级或改选验收人');
     check(risk==='low'&&parents.length>0&&parents.every(parent=>parent.creator===uid),'仅限同一发布人授权的低风险子任务');
-  }else{
+  }else if(mode!=='self'){
     check(reviewer!==owner,'请指定另一位同事验收。自验只开放给已获授权的低风险子任务');
   }
   const goals=ids(p.goals??(p.goal?[p.goal]:t?.goals??parents.flatMap(parent=>goalIds(s,parent.id))));
@@ -141,7 +139,7 @@ export function publish(s,me,p,who,attach,{workflowDue}={}){
   check(list.length>0&&list.length<=30&&new Set(list).size===list.length,'请填写 1 至 30 条不重复的完成标准，每行一条');
   const criteria=list.join('\n');
   const deliverable=combined?criteria:str(p,'deliverable',1500);
-  const data={owner,reviewer,helpers,mode,risk,grantedBy:mode==='self'?uid:null,
+  const data={owner,reviewer,helpers,mode,risk,grantedBy:retainGrant?t.grantedBy:mode==='self'?uid:null,
     fileRequired:p.fileRequired===undefined?!!t?.fileRequired:!!p.fileRequired,
     goals,parents:parents.map(q=>q.id),due,reviewDue,priority,
     title:str(p,'title',120),brief:str(p,'brief'),deliverable,criteria};
@@ -154,21 +152,12 @@ export function publish(s,me,p,who,attach,{workflowDue}={}){
     if(mode==='self')event(out.id,uid,'grant','已核定为低风险子任务，授权按以下清单自验\n'+criteria,0,owner);
     return {task:out.id};
   }
-  if(!admin&&restricted.has(t.id)){
-    requireThat(t.owner===owner&&t.reviewer===reviewer&&helpers.length===t.helpers.length&&helpers.every(id=>t.helpers.includes(id)),
-      '受限任务请由管理员调整参与人员');
-  }
-  // A manager may assign a reviewer without removing another publisher's review requirement.
-  if(creator!==uid&&t.mode!=='unconfirmed'){
-    const sameTerms=['criteria','deliverable','reviewDue','fileRequired'].every(k=>k==='fileRequired'?!!t[k]===data[k]:t[k]===data[k]);
-    const sameReview=t.mode===mode&&t.reviewer===reviewer;
-    const assignsReviewer=admin&&t.mode!=='self'&&['publisher','assigned'].includes(mode);
-    requireThat(sameTerms&&(sameReview||assignsReviewer),'只有发布人可以修改验收要求、取消验收或调整自验授权');
-  }
+  if(retainGrant)requireThat(t.criteria===criteria&&t.deliverable===deliverable&&!!t.fileRequired===data.fileRequired,
+    '自验清单已获授权，修改前请先调整验收方式');
   const person=id=>get("SELECT coalesce(nullif(nickname,''),name) n FROM people WHERE id=?",id)?.n||'#'+id;
   const diff=changes(t,data,person);
   if(t.owner!==owner)diff.push('负责人从 '+person(t.owner)+' 交接给 '+person(owner));
-  if(mode==='self')diff.push('发布人重新确认自验授权及验收清单\n'+criteria);
+  if(mode==='self'&&!retainGrant)diff.push('发布人重新确认自验授权及验收清单\n'+criteria);
   const visibilityChanged=p.visibility!==undefined&&changeAudience(s,me,t.id,p.visibility,p.version);
   run('UPDATE tasks SET title=?,brief=?,criteria=?,owner=?,reviewer=?,priority=?,updated=?,version=version+1 WHERE id=?',
     data.title,data.brief,criteria,owner,reviewer,data.priority,stamp(),t.id);
@@ -201,7 +190,7 @@ export function changeLink(s,me,p,t){
       requireThat(me.id===auth.grantedBy&&me.manager&&dst.creator===me.id,'请由授权人处理，跨发布人需先取消自验');
       if(!add)check(parentsOf(s,src.id).length>1,'请先取消自验，再移除最后一个上级');
     }
-  }else requireThat(me.manager||t.owner===me.id||t.creator===me.id);
+  }else requireThat(canManageTask(me,t));
   const args=[src.id,dst.id,kind];
   const exists=get('SELECT 1 FROM links WHERE src=? AND dst=? AND kind=?',...args);
   requireThat(add?!exists:exists,add?'已有这条关联':'关联已被移除',409);

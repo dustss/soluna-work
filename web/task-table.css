@@ -1,4 +1,4 @@
-/* 全部任务. The search field and controls stay above the scrolling rows. */
+/* 我的驿站 and 全部任务. The search field and controls stay above the scrolling rows. */
 .taskSearch{position:relative;display:flex;align-items:center;width:clamp(220px,26vw,390px);font-weight:400}
 .taskSearch .ic{position:absolute;left:12px;color:var(--muted);width:16px;pointer-events:none}
 .taskSearch input{width:100%;padding:8px 34px;line-height:20px;font-size:13px;background:#f7f9f6;border-color:#dde5de;border-radius:10px}
@@ -8,6 +8,11 @@
 .taskSearch input:not(:placeholder-shown)+kbd{display:none}
 .body:has(.taskPanel){padding-block:22px}
 .taskPanel{display:flex;flex-direction:column;max-height:calc(100dvh - 116px);border-radius:14px}
+.personal{scroll-margin-top:82px}
+.personal .taskToolbar{justify-content:flex-start}
+.personal .taskToolbar h2{font-size:16px;white-space:nowrap}
+.personal .taskToolbar .taskFilters{margin-left:auto}
+.personal .taskToolbar #taskTabs button{min-height:56px}
 .taskToolbar,.taskFilters,.taskPerson,.taskTable div.taskActions,.taskNote,.discardedRow{display:flex;align-items:center}
 .taskToolbar{justify-content:space-between;gap:8px 20px;padding:0 18px 0 22px;flex-wrap:wrap;border-bottom:1px solid var(--line)}
 .taskFilters{gap:12px;padding:6px 0}

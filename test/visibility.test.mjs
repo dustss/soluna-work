@@ -31,7 +31,7 @@ test('默认全员可见，管理员可在创建时或完成后限制单项任�
   const id=create();
   const has=(member,task=id)=>read(member).tasks.some(t=>t.id===task);
   assert(has(6));
-  assert.throws(()=>write(2,{action:'visibility',task:id,version:1,visibility:{mode:'all'}}),e=>e.status===403);
+  assert.throws(()=>write(4,{action:'visibility',task:id,version:1,visibility:{mode:'all'}}),e=>e.status===403);
   for(const v of [null,{mode:'wrong'},{mode:'custom'},{mode:'custom',people:[88]},{mode:'custom',departments:['wx:888']}]){
     assert.throws(()=>set(id,v));
   }
@@ -62,40 +62,39 @@ test('默认全员可见，管理员可在创建时或完成后限制单项任�
   assert(has(6)&&!has(6,hidden));
   assert.equal(s.get('PRAGMA foreign_key_check'),undefined);
 });
-test('创建人指派给同事后仍能调整范围，参与人和获准查看的员工不能改或读取名单',t=>{
+test('负责人和管理员能调整可见范围，单纯创建、协作、验收或获准查看不能读取名单',t=>{
   const {read,write,spec}=fixture(t);
   const visibility={mode:'custom',people:[6],departments:[]};
   const {task}=write(5,{...spec,visibility,restricted:true},[{filename:'核对附件',bytes:5,key:'demo'}]);
   const row=id=>read(id).tasks.find(r=>r.id===task);
   const change={action:'visibility',task,version:1,visibility:{mode:'related'}};
-  for(const id of [1,5,7]){
+  for(const id of [1,2,7]){
     assert(row(id).canSetVisibility);
     assert.deepEqual(row(id).visibility,visibility);
   }
-  for(const id of [2,3,4,6]){
+  for(const id of [5,3,4,6]){
     assert.equal(row(id).canSetVisibility,false);
     assert.deepEqual(row(id).visibility,{mode:'restricted'});
     assert.throws(()=>write(id,{...change,creator:id,manager:true}),{status:403});
     assert.throws(()=>write(id,{...spec,...change,action:'edit'}),{status:403});
   }
   assert.equal(read(6).files.length,0);
-  assert.throws(()=>write(5,{...spec,...change,action:'edit'}),{status:403});
   assert.throws(()=>write(5,{...change,action:'progress',body:'核对'}),{status:403});
-  write(5,change);
+  write(2,change);
   assert(!row(6));
   assert.equal(row(5).version,2);
   assert.throws(()=>write(1,{...change,visibility:{mode:'all'}}),{status:409});
   write(2,{action:'output',task,version:2,body:'交付清单'});
   assert.equal(row(5).status,'review');
-  write(5,{...change,version:3,visibility:{mode:'all'}});
+  write(2,{...change,version:3,visibility:{mode:'all'}});
   assert.equal(row(6).status,'review');
   assert.equal(read(6).files.length,0);
   const source=read(3).events.find(e=>e.kind==='output').id;
   write(3,{action:'accept',task,source});
-  write(5,{...change,version:row(5).version});
+  write(2,{...change,version:row(5).version});
   assert.equal(row(5).status,'done');
   assert(!row(6));
-  assert.equal(read(5).events.filter(e=>e.kind==='visibility'&&e.actor===5).length,3);
+  assert.equal(read(5).events.filter(e=>e.kind==='visibility'&&e.actor===2).length,3);
 });
 test('可见范围与任务编辑一起保存，版本只递增一次，遗漏字段保留原范围，错误整笔回滚',t=>{
   const {read,write,spec}=fixture(t);
@@ -107,7 +106,7 @@ test('可见范围与任务编辑一起保存，版本只递增一次，遗漏�
   const edit={...spec,action:'edit',task,title:'已核对',version:1};
   const custom={mode:'custom',people:[],departments:[key]};
   assert.throws(()=>write(2,{...edit,visibility:{mode:'custom'}}),{status:400});
-  assert.throws(()=>write(2,{...edit,visibility:custom,owner:5}),/受限任务/);
+  assert.throws(()=>write(4,{...edit,visibility:custom,owner:5}),{status:403});
   assert.equal(row(2).title,spec.title);
   write(2,{...edit,visibility:custom});
   assert.deepEqual(row(2).visibility,custom);
@@ -119,7 +118,7 @@ test('可见范围与任务编辑一起保存，版本只递增一次，遗漏�
   write(7,{...edit,version:3,visibility:{mode:'related'}});
   assert(!row(5));
   const basics={action:'editBasics',task,version:4,title:edit.title,brief:edit.brief,priority:edit.priority};
-  assert.throws(()=>write(2,{...basics,visibility:{mode:'all'}}),{status:403});
+  assert.throws(()=>write(3,{...basics,visibility:{mode:'all'}}),{status:403});
   assert.throws(()=>write(7,{...basics,priority:1,visibility:{mode:'custom',people:[999]}}),{status:400});
   assert.equal(row(2).risk,'normal');
   write(7,{...basics,visibility:{mode:'all'}});
@@ -129,6 +128,27 @@ test('可见范围与任务编辑一起保存，版本只递增一次，遗漏�
   assert.equal(row(2).version,5);
   assert.deepEqual(read(2).events.filter(e=>e.kind==='visibility').map(e=>e.actor),[7,7,2]);
 });
+test('受限任务交接时可同步设置协作、验收人与可见范围，旧负责人立即失去管理权限',t=>{
+  const {write,read,spec}=fixture(t);
+  const {task}=write(5,{...spec,visibility:{mode:'related'}});
+  const edit={...spec,action:'edit',task,owner:6,helpers:[],reviewer:4,requirements:'新标准',version:1,
+    visibility:{mode:'custom',people:[3]}};
+  write(2,edit);
+  const row=id=>read(id).tasks.find(t=>t.id===task);
+  assert.equal(row(2),undefined);
+  assert.equal(row(6).creator,5);
+  assert.equal(row(6).criteria,'新标准');
+  assert.deepEqual(row(6).visibility.people,[3]);
+  assert(row(6).canEdit&&row(6).canDelete&&row(6).canSetVisibility);
+  for(const id of [2,3,4,5]){
+    assert.throws(()=>write(id,{...edit,owner:id,version:2}),{status:403});
+    assert.throws(()=>write(id,{action:'visibility',task,visibility:{mode:'all'},version:2}),{status:403});
+    assert.throws(()=>write(id,{action:'delete',task,confirmed:true,version:2}),{status:403});
+  }
+  write(6,{action:'delete',task,confirmed:true,version:2});
+  assert(!row(1));
+});
+
 test('关联任务、送审快照、目标、成果、历史搜索和跨任务日志均按可见范围返回',async t=>{
   const {s,read,write,create,set,member}=fixture(t);
   const src=create({title:'受限方案甲',reviewer:null},[{filename:'受限方案附件',bytes:15,key:'proof'}]);

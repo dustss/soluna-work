@@ -1,5 +1,4 @@
 // Personal views are projections of the same tasks and receipts as the team views.
-let boardTab='today',arranging=false;
 function celebrate(){
   notify('任务完成！成果已归档。');
   const el=$('#toast');
@@ -7,7 +6,7 @@ function celebrate(){
   el.prepend(Object.assign(document.createElement('span'),{textContent:'✦　'}));
   setTimeout(()=>el.classList.remove('celebrate'),3100);
 }
-function resetBoard(){boardTab='today';arranging=false;resetHomeTalk();issuePage.reset()}
+function resetBoard(){resetHomeTalk();issuePage.reset()}
 function demoGate(){
   const role=(id,name,label,hint)=>`<button type="button" class="demoRole" data-a="demo" data-id="${id}">
     <span class="demoIcon">${ic(id==='lin'?'Compass':'BriefcaseBusiness')}</span>
@@ -57,8 +56,7 @@ function planOf(id){return S.plans.find(p=>p.task===id)||{}}
 function reviewerOf(t){return t.mode==='publisher'?t.creator:t.reviewer}
 function canReview(t){return t.status==='review'&&reviewerOf(t)===me.id&&t.owner!==me.id}
 function canHandoffReviewer(t){
-  if(t?.status==='review')return me.manager||t.creator===me.id&&t.owner===me.id&&!t.visibility;
-  return open(t)&&t.pendingReviewer&&S.direct&&me.manager;
+  return t?.canEdit&&(t.status==='review'||open(t)&&t.pendingReviewer&&S.direct);
 }
 function materialFrom(id){return S.adoptions.filter(a=>a.task===id)}
 function neededBy(t){return S.links.filter(l=>l.src===t.id&&l.kind==='before'&&open(task(l.dst))&&!adopted(l))}
@@ -71,78 +69,15 @@ function blockers(t){
     ...children(t).filter(z=>z.status!=='done').map(z=>'待完成「'+z.title+'」'),
     ...waiting(t).map(l=>(task(l.src).status==='done'?'待采用':'等候')+'「'+task(l.src).title+'」')];
 }
-function board(){
-  const byId=new Map(S.tasks.map(t=>[t.id,t]));
-  // Carry over the tasks from the five events the collaboration panel showed.
-  const recentTasks=new Set(S.events.filter(e=>{
-    const t=byId.get(e.task);
-    return t&&e.actor!==me.id&&(me.manager||mine(t)||e.target===me.id);
-  }).slice(0,5).map(e=>e.task));
-  const tasks=S.tasks.filter(t=>mine(t)||recentTasks.has(t.id));
-  const groups={today:[],later:[],checking:[],done:[]};
-  // Starting every task in doing must not move all future work to today's plan.
-  const underway=new Set(S.events.filter(e=>e.kind==='progress'||e.kind==='return').map(e=>e.task));
-  for(const t of tasks){
-    const d=planOf(t.id).day;
-    const bucket=t.status==='done'?'done':t.status==='review'?'checking':
-      (t.due.slice(0,10)<=date()||(d?d<=date():underway.has(t.id)))?'today':'later';
-    if(bucket!=='checking'||mine(t)&&!canReview(t))groups[bucket].push(t);
-  }
-  // On mobile keep the same priority, deadline and ID order as 全部任务 (work.mjs).
-  if(!desktopTasks.matches)return groups;
-  groups.today.sort((a,b)=>Number(mine(b))-Number(mine(a))||
-    (planOf(a.id).position??1e6)-(planOf(b.id).position??1e6));
-  groups.later.sort((a,b)=>(planOf(a.id).day||'9999').localeCompare(planOf(b.id).day||'9999'));
-  groups.done.sort((a,b)=>b.finished.localeCompare(a.finished));
-  return groups;
-}
-function personalRows(list){
-  if(!list.length)return empty(({today:'今天的安排已清空。可以看看后续任务。',later:'没有待安排的工作',checking:'暂时没有待验收的成果',done:'已完成的工作会保存在这里'})[boardTab],'CircleCheck');
-  return list.map((t,index)=>{
-    const plan=planOf(t.id),last=S.events.find(e=>e.task===t.id&&['return','progress','output','material','adopt'].includes(e.kind));
-    const owner=t.owner===me.id,assigned=mine(t);
-    const blocked=open(t)&&blockers(t)[0];
-    const state=(last?.kind==='return'&&open(t))?'<span class="tag attentiontag">待补充</span>':status(t);
-    const label=owner?'负责人':assigned?'协作人':t.creator===me.id?'发起人':
-      reviewerOf(t)===me.id?'验收人':nameOf(t.owner)+' 负责';
-    const reviewMode=owner&&(t.mode==='self'?'清单自验':t.mode==='publisher'?'发布人亲审':'');
-    const deadline=boardTab==='done'?when(t.finished)+' 完成':boardTab==='checking'?
-      taskNext(t):
-      boardTab==='later'&&assigned?(plan.day?short(plan.day)+' 开始':'待排期')+' · '+dueLabel(t.due)+' 截止':
-        dueLabel(t.due)+(late(t)?' 已逾期':' 截止');
-    const next=blocked||last?.body||t.deliverable;
-    const quick=open(t)&&assigned&&!arranging;
-    const progress=last?.kind==='progress'?last.body:'';
-    const badge=t.status==='done'?'CircleCheck':t.status==='review'?'Hourglass':blocked?'ClockAlert':'CircleDot';
-    return `<article class="workRow ${t.status}Row">
-      ${arranging&&boardTab==='today'&&assigned?`<span class="move">${index?ico('上移','up','ArrowUp',t.id):''}${list[index+1]&&mine(list[index+1])?ico('下移','down','ArrowDown',t.id):''}</span>`:''}
-      <button class="workItem" data-a="task" data-id="${t.id}" title="${esc(next)}">
-        ${ic(badge,'workState '+(blocked?'waiting':'')+' '+t.status+'Icon')}
-        <span class="workLabel"><span class="workTitle"><b>${esc(t.title)}</b>${t.priority===1&&open(t)?'<span class="urgentMark">'+ic('Flag')+'紧急</span>':''}</span>
-          <span class="subline">${quick?state:''}<span class="${late(t)?'urgent':''}">${ic('Clock3')}${deadline}</span><span>${label}</span>${reviewMode?'<span>'+reviewMode+'</span>':''}${t.goals.length?'<span class="contextName">'+esc(S.goals.find(g=>g.id===t.goals[0])?.name)+'</span>':''}</span>
-          ${blocked||last?.kind==='return'?'<span class="nextStep">'+esc(next)+'</span>':''}
-          ${progress?'<span class="recentProgress">'+esc(progress)+'</span>':''}</span>${quick?'':state}</button>
-      ${quick?'<div class="workActions">'+quickButtons(t)+'</div>':''}
-      ${open(t)&&assigned?ico('安排时间','plan','CalendarDays',t.id):ico('打开任务','task','ChevronRight',t.id)}</article>`;
-  }).join('');
-}
-function personalPanel(groups){
-  const tabs=Object.entries({today:'今日推进',later:'后续安排',checking:'等对方验收',done:'已完成'}).map(([k,n])=>
-    `<button type="button" data-a="boardTab" data-id="${k}" class="${k===boardTab?'current':''}" aria-pressed="${k===boardTab}">${n} ${groups[k].length?'<small>'+groups[k].length+'</small>':''}</button>`).join('');
-  const sort=desktopTasks.matches&&boardTab==='today'&&groups.today.filter(mine).length>1?`<div class="workFoot">${btn(arranging?'完成排序':'调整顺序','arrange','','ghost',arranging?'Check':'ChevronsUpDown')}</div>`:'';
-  const links='<div class="boardLinks">'+btn('我派出的','myScope','sent','ghost')+btn('手头任务','myScope','assigned','ghost','ListChecks')+'</div>';
-  return panel('我的任务',`<div class="boardTabs">${tabs}</div>${personalRows(groups[boardTab])}${boardTab==='done'?more():''}
-    ${sort}`,links,'personal');
-}
 function home(){
   const review=S.tasks.filter(canReview);
-  const groups=board(),active=groups.today.filter(mine);
+  const active=S.tasks.filter(t=>t.owner===me.id&&open(t));
   const done=S.tasks.filter(t=>t.status==='done'&&t.owner===me.id&&t.finished.startsWith(date()));
   const due=active.filter(t=>t.due.slice(0,10)<=date()).length;
   const hour=+S.now.slice(11,13);
   const greeting=hour<6?'夜深了':hour<12?'早上好':hour<18?'下午好':'晚上好';
   const onboarding=!S.direct&&!S.preparing&&me.manager&&!S.tasks.length&&!S.goals.length&&S.accounts;
-  const stats=[['doing','Compass','进行中',active.length+groups.later.filter(mine).length],
+  const stats=[['doing','Compass','进行中',active.length],
     ['reviewMe','Hourglass','待我验收',review.length],['dayDone','CircleCheck','今日完成',done.length]];
   return `<section class="hero">
     <div class="welcome"><h1>${greeting}，${nameOf(me.id)}！</h1>
@@ -153,8 +88,7 @@ function home(){
     ${registrationNotice()}
     ${issuePage.reminder()}
     ${onboarding?`<div class="guide"><b>开始团队协作</b>${btn('添加成员','member','','outline','UserRoundPlus')}${btn('设定目标','goal','','outline','Target')}</div>`:''}
-    <div class="cols homeBoard">${personalPanel(groups)}
-    ${panel('待我验收 <small class="num">'+review.length+'</small>',attention(review),ic('Inbox','faded'),'responses'+(review.length?'':' isEmpty'))}</div>`;
+    ${taskList()}`;
 }
 
 function outputs(){
@@ -268,7 +202,6 @@ function detail(id){
   cur=t.id;
   const events=S.events.filter(e=>e.task===cur),owner=t.owner===me.id;
   const canHandoff=canHandoffReviewer(t);
-  const editable=canManageTable()||me.manager&&canHandoff||!t.pendingReviewer&&open(t)&&(me.manager||owner&&t.creator===me.id);
   const canUpdate=open(t)&&mine(t),canLink=open(t)&&(me.manager||owner);
   const out=events.find(e=>e.kind==='output'),inputEvent=events.find(e=>e.kind==='input');
   const acceptedAt=events.find(e=>e.kind==='accept'),reviewLate=t.reviewDue&&(acceptedAt?.at||S.now).slice(0,16)>t.reviewDue;
@@ -279,7 +212,7 @@ function detail(id){
   const objective=[t.title,t.deliverable,t.criteria].includes(t.brief)?'':t.brief;
   const blocked=canUpdate&&blockers(t);
   const history=events.filter(e=>e!==out&&e!==inputEvent);
-  show(`<div class="dialogtop">${status(t)}<small>任务 #${id}${t.priority===1?' · 紧急':''}</small><div class="grow"></div>${editable?ico('编辑任务','edit','Pencil',id):''}${ico('关闭','close','X')}</div>
+  show(`<div class="dialogtop">${status(t)}<small>任务 #${id}${t.priority===1?' · 紧急':''}</small><div class="grow"></div>${t.canEdit?ico('编辑任务','edit','Pencil',id):''}${ico('关闭','close','X')}</div>
     <div class="inside taskDetail">
     <div class="taskSharing"><h1>${esc(t.title)}</h1>${btn('复制链接','copyTaskLink',t.id,'ghost','Link')}</div>
     <label class="taskShare" hidden>请手动复制链接，查看权限不变<input readonly></label>
@@ -288,7 +221,7 @@ function detail(id){
     ${t.due!==t.originalDue?'<p>原定截止 '+deadlines.day(t.originalDue)+'</p>':''}
     ${t.reviewDue?'<p class="'+(reviewLate?'urgent':'')+'">验收期限 '+when(t.reviewDue)+(reviewLate?' · 验收超时':'')+'</p>':''}
     ${t.pendingReviewer?'<div class="warnbox">验收人待交接，请管理员指定新验收人。</div>':''}
-    ${t.mode==='unconfirmed'?'<div class="warnbox">请发布人或主管编辑任务，指定验收人。</div>':''}
+    ${t.mode==='unconfirmed'?'<div class="warnbox">请负责人或管理员编辑任务，指定验收人。</div>':''}
     ${canHandoff?'<div class="wrap reviewActions">'+btn('更换验收人','handoffReviewer',t.id,'outline','Pencil')+'</div>':''}
     ${out?`<h3>${t.status==='doing'?'上次提交 · 已退回':t.mode==='none'?'已归档成果':acceptedAt?'已验收成果':'待验收成果'}</h3>${journalRow(out,true)}${review?deliveryTerms(t,true)+'<div class="wrap reviewActions">'+review+'</div>':resultActions(t,out)}`:''}
     ${blocked.length?'<div class="warnbox blockedNote"><b>提交前请先处理</b>'+blocked.map(x=>'<p>'+esc(x)+'</p>').join('')+blockerLinks(t)+'</div>':''}
@@ -301,10 +234,13 @@ function detail(id){
     ${inputEvent?files(inputEvent):''}
     ${optional.length?'<details class="taskMore"><summary>任务补充信息</summary>'+optional.map(([label,val])=>'<h3>'+label+'</h3><p class="bodytext">'+pretty(val)+'</p>').join('')+'</details>':''}
     ${uses.map(a=>{const e=eventOf(a.output);return `<div class="goodbox">${btn('已采用 · '+task(e.task).title,'task',e.task,'tiny','ArrowUpRight')}<p>${pretty(e.body)}</p>${files(e)}<small>${nameOf(e.actor)} · 版本 #${e.id} · ${esc(a.note)}</small></div>`}).join('')}
-    ${canLink?'<div class="wrap taskLinks">'+btn('拆分任务','split',id,'ghost','Plus')+btn('关联任务','link',id,'ghost','GitBranch')+'</div>':''}
+    ${canUpdate||canLink?'<div class="wrap taskLinks">'+
+      (canUpdate?btn(planOf(id).day?'计划 '+short(planOf(id).day):'安排时间','plan',id,'ghost','CalendarDays'):'')+
+      (canLink?btn('拆分任务','split',id,'ghost','Plus')+btn('关联任务','link',id,'ghost','GitBranch'):'')+'</div>':''}
     ${rels}
     ${history.length?'<h3>进展记录</h3>'+history.map(e=>journalRow(e)).join(''):''}
     ${inputEvent&&inputEvent.body!==t.brief?'<details class="taskMore"><summary>初始任务目标</summary><p class="bodytext">'+pretty(inputEvent.body)+'</p></details>':''}
+    ${t.canDelete?btn('删除任务','deleteTask',id,'ghost urgent'):''}
     <p class="taskBy">${nameOf(t.creator)} 发起${inputEvent?' · '+when(inputEvent.at):''}${t.helpers.length?'　协作人 '+t.helpers.map(nameOf).join('、'):''}</p>
     </div>`,true);
   if(canUpdate)bindUpdate(t);

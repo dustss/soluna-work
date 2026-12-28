@@ -52,7 +52,7 @@ test('双端快捷操作、草稿隔离、真实截止时间、必交附件、�
   const capture=async(p,name)=>{
     await p.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));
     const overflow=await p.evaluate(()=>[document.documentElement,...document.querySelectorAll(
-      'header,.taskScroll,dialog[open],.ownerLookup,.workRow,.quickInside,.taskListToolbar,.taskUpdate,.taskToolbar,#taskTabs,.qheader,.taskActions,.mobileRowActions,.workActions,.dateChoices')]
+      'header,.taskScroll,dialog[open],.ownerLookup,.taskList .row,.quickInside,.taskListToolbar,.taskUpdate,.taskToolbar,#taskTabs,.qheader,.taskActions,.mobileRowActions,.dateChoices')]
       .filter(el=>el.clientWidth&&el.scrollWidth>el.clientWidth+1).map(el=>[el.className,el.scrollWidth,el.clientWidth]));
     if(process.env.STATION_PREVIEW_DIR)await p.screenshot({path:join(process.env.STATION_PREVIEW_DIR,'quick-'+name+'.png'),animations:'disabled'});
     assert.deepEqual(overflow,[],name);
@@ -72,7 +72,7 @@ test('双端快捷操作、草稿隔离、真实截止时间、必交附件、�
   const done=p=>p.locator('dialog[open]').waitFor({state:'hidden'});
   const preview=async(p,name)=>{await p.locator('#toast').waitFor({state:'hidden'});await capture(p,name)};
   try{
-    assert.equal(await phone.locator('.workRow').count(),10);
+    assert.equal(await phone.locator('.taskList .row').count(),11);
     await capture(phone,'home');
     await phone.evaluate(()=>scrollTo(0,720));
     assert((await phone.locator('header [data-a=create]').boundingBox()).y<80);
@@ -111,7 +111,7 @@ test('双端快捷操作、草稿隔离、真实截止时间、必交附件、�
     assert.equal(await f.locator('[name=owner]').inputValue(),'1');
     await close(phone);
     await phone.evaluate(()=>scrollTo(0,0));
-    assert.match(await phone.locator('.workItem[data-id="2"]').innerText(),/17:30/);
+    assert.match(await phone.locator('.taskList [data-task="2"]').innerText(),/17:30/);
     await note(phone,2);
     assert.equal(await phone.evaluate(()=>scrollY),0);
     await body(phone).fill('样品还有两箱待核对');
@@ -128,12 +128,12 @@ test('双端快捷操作、草稿隔离、真实截止时间、必交附件、�
     await phone.locator('dialog [data-a=progress]').click();
     assert.equal(await body(phone).inputValue(),'样品还有两箱待核对');
     await close(phone);
-    const blocked=phone.locator('.workRow').filter({has:phone.locator('.workItem[data-id="3"]')});
+    const blocked=phone.locator('.taskList .row').filter({has:phone.locator('.rowbody[data-id="3"]')});
     assert.equal(await blocked.locator('[data-a=finishTask]').count(),0);
     await blocked.getByText('查看前置任务').click();
     assert.match(await phone.locator('dialog h1').innerText(),/外箱尺寸/);
     await close(phone);
-    await blocked.locator('.workItem').click();
+    await blocked.locator('.rowbody').click();
     await phone.locator('dialog [data-a=output]').click();
     assert(await phone.locator('dialog [type=submit]').isDisabled());
     await phone.locator('.resultHint [data-a=task]').click();
@@ -170,7 +170,9 @@ test('双端快捷操作、草稿隔离、真实截止时间、必交附件、�
     await close(phone);
     await phone.locator('header [data-a=menu]').click();
     await action(phone,'nav','home');
-    await action(phone,'myScope','assigned');
+    await phone.locator('[data-a=toggleFilters]').click();
+    await phone.locator('#taskScope').selectOption('assigned');
+    await phone.locator('[data-a=toggleFilters]').click();
     assert.equal(await phone.locator('#taskScope').inputValue(),'assigned');
     assert.equal(await phone.locator('[data-a=tab][aria-pressed=true]').getAttribute('data-id'),'doing');
     assert(await phone.locator('#taskScope').isHidden());
@@ -181,7 +183,7 @@ test('双端快捷操作、草稿隔离、真实截止时间、必交附件、�
     assert.equal(await phone.locator('#taskTabs [aria-pressed=true]').getAttribute('data-id'),'review');
     assert.equal(await phone.locator('[data-a=tab][data-id=due],[data-a=myScope]').count(),0);
     await phone.locator('[data-a=resetList]').click();
-    assert.equal(await phone.locator('#taskScope').inputValue(),'mine');
+    assert.equal(await phone.locator('#taskScope').inputValue(),'owned');
     assert.equal(await phone.locator('#taskTabs [aria-pressed=true]').getAttribute('data-id'),'doing');
     await phone.locator('[data-a=toggleFilters]').click();
     await phone.locator('#taskScope').selectOption('assigned');
@@ -228,13 +230,16 @@ test('双端快捷操作、草稿隔离、真实截止时间、必交附件、�
     await body(pc).fill('应发十箱，实发十箱');
     await submit(pc);await done(pc);
     assert.equal((await state(pc)).tasks.find(t=>t.id===2).status,'review');
-    // The same employee sees the action on their own row, never on a manager's assignment.
+    // Every current assignment is manageable, including those created by another person.
     for(const p of [pc,phone]){
       await go(p,'doing');
-      const remove=p.locator('[data-a=deleteTask]');
-      await remove.first().waitFor();
-      assert.deepEqual(await remove.evaluateAll(list=>list.map(b=>+b.dataset.id)),[created.id]);
-      assert.equal(await p.locator('[data-a=restoreTask],[data-id=discarded],.taskActions [data-a=edit]').count(),0);
+      const remove=p.locator('[data-a=deleteTask][data-id="'+created.id+'"]');
+      await remove.waitFor();
+      const owned=(await state(p)).tasks.filter(t=>t.owner===1&&t.status==='doing').map(t=>t.id);
+      for(const key of ['edit','deleteTask']){
+        assert.deepEqual(await p.locator('[data-a='+key+']').evaluateAll(list=>list.map(b=>+b.dataset.id)),owned);
+      }
+      assert.equal(await p.locator('[data-a=restoreTask],[data-id=discarded]').count(),0);
       await remove.evaluate(b=>b.scrollIntoView({block:'center'}));
       await capture(p,p===pc?'own-desktop':'own-phone');
       await remove.click();

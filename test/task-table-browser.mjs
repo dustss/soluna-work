@@ -252,10 +252,14 @@ test('全员共享桌面表格，管理员在全部任务中连续操作，窄�
     await click(nav);
     await loc('.taskTable').waitFor();
     await checkStages('doing',false);
-    assert.equal(await loc('[data-id=discarded],[data-a=restoreTask],[data-a=deleteTask],.taskActions [data-a=edit],#person').count(),0);
+    assert.equal(await loc('[data-id=discarded],[data-a=restoreTask],#person').count(),0);
+    const assigned=(await getState()).tasks.filter(t=>t.owner===1&&t.status==='doing').map(t=>t.id);
+    for(const key of ['edit','deleteTask']){
+      assert.deepEqual(await loc('.taskActions [data-a='+key+']').evaluateAll(list=>list.map(b=>+b.dataset.id)),assigned);
+    }
     assert(!('trash' in await getState()));
     assert.equal(await api({action:'restore',task:8,version:3}),403);
-    assert.equal(await api({action:'delete',task:11,version:4,confirmed:true}),403);
+    assert.equal(await api({action:'delete',task:1,version:4,confirmed:true}),403);
     await click('[data-a=demoRoles]');
     await click('dialog [data-id=chen]');
     await loc('aside .profile').filter({hasText:'陈川'}).waitFor();

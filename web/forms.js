@@ -113,27 +113,25 @@ function reviewChoice(t,suffix='',allowSelf=false){
     </select></label>
   </div>`;
 }
-function syncReview(choice,owner,locked=false,keepReview=false){
+function syncReview(choice,owner,keepSelf=false){
   const toggle=choice.querySelector('input'),select=choice.querySelector('select');
   const enabled=toggle.checked;
-  toggle.disabled=!!locked||keepReview;
-  select.disabled=!!locked||!enabled;
-  select.required=enabled&&!locked;
+  select.disabled=!enabled;
+  select.required=enabled;
   select.parentElement.hidden=!enabled;
   choice.querySelector('small').hidden=enabled;
   for(const opt of select.options){
-    opt.disabled=opt.value==='self'?owner===me.id:!!owner&&+opt.value===owner;
+    opt.disabled=opt.value==='self'?!keepSelf&&owner===me.id:!!owner&&+opt.value===owner;
   }
-  if(!locked&&select.selectedOptions[0]?.disabled)select.value='';
+  if(select.selectedOptions[0]?.disabled)select.value='';
   return enabled;
 }
 function compose(t=null,parent=null,goal=null,wide=false){
   const owner=t?.owner??me.id,creator=t?.creator??me.id;
-  const fixedPeople=t?.visibility&&!me.manager;
   const goals=t?.goals??(parent?task(parent).goals:goal?[goal]:[]);
   const parents=t?.parents??(parent?[parent]:[]);
   const canGrant=me.manager&&me.id===creator&&parents.length&&parents.every(id=>task(id)?.creator===me.id);
-  const allowSelf=canGrant||t?.mode==='self';
+  const keepGrant=t?.mode==='self'&&!canGrant;
   const terms=t&&t.deliverable!==t.criteria?
     area('交付物','deliverable',t.deliverable)+area('验收标准 · 每行一项','criteria',t.criteria):requirementsField(t?.criteria);
   const due=parent?deadlines.day(task(parent).due):'';
@@ -142,15 +140,14 @@ function compose(t=null,parent=null,goal=null,wide=false){
     ${input('任务目标','brief',t?.brief,'text',true,'解决什么问题，结果交给谁使用？')}
     ${terms}
     ${wide?'</div><div class="taskFields">':''}
-    <div class="pair">${sel('负责人','owner',peopleOptions(fixedPeople?me.id:owner,fixedPeople?[me]:S.people))}
+    <div class="pair">${sel('负责人','owner',peopleOptions(owner))}
     ${t?'<label>提交截止日期<span class="fixedDue">'+dueLabel(t.due)+'</span></label>':input('提交截止日期（北京时间）','due',due,'date')}</div>
-    ${t&&!me.manager&&!fixedPeople?'<small class="ownerNote" aria-live="polite"></small>':''}
+    ${t&&!me.manager?'<small class="ownerNote" aria-live="polite"></small>':''}
     ${!t||t.canSetVisibility?audienceFields(t?.visibility):''}
     ${priorityField(t?.priority)}
-    ${reviewChoice(t,'',allowSelf)}
-    ${fixedPeople?'<small>此任务已限制可见范围，调整负责人、协作人或验收人请联系管理员。</small>':''}
-    ${t&&t.creator!==me.id&&t.mode!=='unconfirmed'?'<small>验收要求由发布人调整。</small>':''}
-    ${allowSelf?`<p id="grantWarning" class="warnbox" role="alert" hidden>自验仅限较低优先级，请调整优先级或改选验收人。</p>
+    ${reviewChoice(t,'',canGrant||keepGrant)}
+    ${keepGrant?'<small class="selfNote">保留自验时沿用原负责人、优先级和验收清单。修改这些内容前，请更换验收方式。</small>':''}
+    ${canGrant?`<p id="grantWarning" class="warnbox" role="alert" hidden>自验仅限较低优先级，请调整优先级或改选验收人。</p>
       <div id="grantBox">${tick('grant','我已确认任务影响小，授权负责人按以上清单逐项自验')}</div>`:''}
     ${choices('fileRequired',[[1,'完成时必须提交附件']],t?.fileRequired?[1]:[])}
     ${wide?'</div>':''}
@@ -168,36 +165,31 @@ function compose(t=null,parent=null,goal=null,wide=false){
     f.querySelector('.footer').insertAdjacentHTML('afterbegin','<small class="ownerNote publishSummary" aria-live="polite"></small>');
   }
   else if(el.reviewDue)el.reviewDue.min=deadlines.at(t.due);
-  const locked=t&&t.creator!==me.id&&t.mode!=='unconfirmed';
-  const fixedReviewer=fixedPeople||locked&&(!me.manager||t.mode==='self');
-  if(fixedPeople){
-    el.owner.disabled=true;
-    f.meta.owner=me.id;
-    for(const box of f.querySelectorAll('[name=helpers]'))box.disabled=true;
-    f.meta.helpers=t.helpers;
-  }
-  if(fixedReviewer)Object.assign(f.meta,{mode:t.mode,reviewer:t.reviewer});
-  if(locked){
-    for(const k of ['requirements','criteria','deliverable','fileRequired','reviewDue'])if(el[k])el[k].disabled=true;
-    Object.assign(f.meta,{criteria:t.criteria,deliverable:t.deliverable,fileRequired:t.fileRequired,reviewDue:t.reviewDue});
-  }
   function sync(e){
     const own=+el.owner.value;
     const note=f.querySelector('.ownerNote');
     if(note&&t){
-      note.textContent=own!==me.id?'交接后由'+preferred(personOf(own))+'提交成果。你仍可调整可见范围，不能再编辑其他任务信息。':'';
+      note.textContent=own!==me.id?'交接后由'+preferred(personOf(own))+'管理任务并提交成果。你将失去编辑和删除权限。':'';
       note.hidden=!note.textContent;
     }
-    if(!fixedPeople)for(const box of f.querySelectorAll('[name=helpers]')){
+    for(const box of f.querySelectorAll('[name=helpers]')){
       box.disabled=+box.value===own;
       if(box.disabled)box.checked=false;
     }
-    const enabled=syncReview(f.querySelector('.reviewChoice'),own,fixedReviewer,!!locked&&t.mode!=='none');
+    const enabled=syncReview(f.querySelector('.reviewChoice'),own,keepGrant);
     const self=enabled&&el.reviewer.value==='self';
-    if(!fixedReviewer){
-      const reviewer=enabled?(self?own:+el.reviewer.value||null):null;
-      const mode=!enabled?'none':self?'self':reviewer===creator&&!(t?.mode==='assigned'&&t.reviewer===reviewer)?'publisher':'assigned';
-      Object.assign(f.meta,{needsReview:enabled,mode,reviewer});
+    const reviewer=enabled?(self?own:+el.reviewer.value||null):null;
+    const mode=!enabled?'none':self?'self':reviewer===creator&&!(t?.mode==='assigned'&&t.reviewer===reviewer)?'publisher':'assigned';
+    Object.assign(f.meta,{needsReview:enabled,mode,reviewer});
+    if(keepGrant){
+      f.querySelector('.selfNote').hidden=!self;
+      // Preserve the original authorization. Changing the terms requires leaving self-review.
+      const original=task(t.id);
+      const changed=own!==original.owner||+el.priority.value!==original.priority||
+        (el.requirements?.value??el.criteria?.value)!==original.criteria||
+        (el.requirements?.value??el.deliverable?.value)!==original.deliverable||
+        el.fileRequired.checked!==!!original.fileRequired;
+      el.reviewer.setCustomValidity(self&&changed?'请先更换验收方式，或保留原自验约定。':'');
     }
     if(!t){
       const who=id=>id===me.id?'我':preferred(personOf(id));
@@ -218,12 +210,12 @@ function compose(t=null,parent=null,goal=null,wide=false){
     }
     if(el.reviewDue){
       el.reviewDue.closest('details').hidden=!enabled||self;
-      el.reviewDue.disabled=!enabled||self||!!locked;
+      el.reviewDue.disabled=!enabled||self;
     }
   }
   if(!t)el.due.addEventListener('input',sync);
   f.addEventListener('change',sync);sync();
-  if(!fixedPeople)ownerPicker(f);
+  ownerPicker(f);
   if(!t&&!parents.length&&!goal)fastCreate(f);
 }
 // Drafts are independent. Switching never publishes or silently copies a progress note.
@@ -348,7 +340,8 @@ function planForm(id){
   field.oninput();
 }
 async function reorder(id,delta){
-  const list=board().today.filter(mine).map(t=>t.id),idx=list.indexOf(id);
+  if(!arranging||!taskFocus?.today||search.trim())return;
+  const list=S.tasks.filter(t=>open(t)&&mine(t)&&taskFocus.matches(t)).sort(todayOrder).map(t=>t.id),idx=list.indexOf(id);
   if(idx<0||!list[idx+delta])return;
   [list[idx],list[idx+delta]]=[list[idx+delta],list[idx]];
   saving=true;
