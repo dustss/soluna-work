@@ -272,6 +272,20 @@ dialog .inside h1{overflow-wrap:anywhere}
 .attachFile{position:relative;overflow:hidden;padding-inline:4px;cursor:pointer}
 .attachFile input{position:absolute;inset:0;opacity:0;cursor:pointer;width:100%;height:100%}
 .attachFile:focus-within{outline:2px solid #6eb29d}
+.attachmentPaste{display:grid;gap:7px;min-width:0;grid-template-columns:minmax(0,1fr)}
+.attachmentPaste .pastePath{width:100%;border:1px dashed #b6cec3;background:#f8faf8;padding:8px 10px;font-size:13px}
+.attachmentPaste .pastePath::placeholder{color:#5c736a}
+.attachmentPaste .pastePath:focus{background:#fff;outline:2px solid var(--green)}
+.pathPrompt{background:var(--wash);padding:10px 12px;border-radius:9px;overflow-wrap:anywhere}
+.pathPrompt strong,.pathPrompt small{display:block;line-height:1.6}
+.pathPrompt strong{font-size:13px;color:var(--green)}
+.pathPrompt .wrap{gap:4px;margin-top:6px}
+.pathPrompt .btn{padding-inline:8px;min-height:34px}
+@media(max-width:520px){
+ .attachmentPaste .pastePath{font-size:16px}
+ .attachmentPaste .pastePath::placeholder{font-size:13px}
+ .pathPrompt .btn{min-height:44px}
+}
 .taskUpdate .primary:disabled{cursor:not-allowed}
 @media(max-width:520px){
  .taskDetail h1{font-size:20px}

@@ -391,19 +391,16 @@ const issuePage=(()=>{
       const button=e.target.closest('[data-remove]');
       if(button&&!saving){f.attachments.splice(+button.dataset.remove,1);showFiles()}
     };
+    attachmentPaste.bind(f,add);
     source.onpaste=e=>{
+      if(e.defaultPrevented)return;
       const text=e.clipboardData?.getData('text/plain')||'';
       if(text.length+source.value.length-(source.selectionEnd-source.selectionStart)>source.maxLength){
         e.preventDefault();
         return notify('粘贴后超过 6 万字，请分批提交或将原文作为附件保存。');
       }
-      if(e.clipboardData?.files.length){
-        if(!text)e.preventDefault();
-        add(e.clipboardData.files);
-      }
+      if(!saving&&e.clipboardData?.files.length)add(e.clipboardData.files);
     };
-    f.ondragover=e=>e.preventDefault();
-    f.ondrop=e=>{e.preventDefault();if(!saving&&e.dataTransfer?.files.length)add(e.dataTransfer.files)};
     const sampleButton=f.querySelector('#issueSample');
     if(sampleButton)sampleButton.onclick=()=>{
       if(source.value.trim())return notify('原文已填写，清空后可使用示例。');

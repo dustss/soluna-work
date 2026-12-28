@@ -188,7 +188,7 @@ function newTask(parent=null,goal=null,saved=null,prefill=''){
   function readCard(card){
     const data={};
     for(const field of card.querySelectorAll('input,textarea,select')){
-      if(field.type!=='checkbox'&&field.type!=='file')data[field.name]=field.value.trim();
+      if(field.name&&field.type!=='checkbox'&&field.type!=='file')data[field.name]=field.value.trim();
     }
     for(const key of ['owner','reviewer','priority'])data[key]=+data[key]||null;
     data.needsReview=card.querySelector('[name=needsReview]').checked;
@@ -253,6 +253,7 @@ function newTask(parent=null,goal=null,saved=null,prefill=''){
     cards.forEach((card,index)=>{
       const d=drafts[index];
       if(d.upload)card.querySelector('[name=files]').replaceWith(d.upload);
+      attachmentPaste.bind(card);
       card.querySelector('[name=restricted]').checked=!!d.restricted;
       bindDeadline(card,true);
       const original=deadlines.day(drafts[index].due),field=card.querySelector('[name=due]');

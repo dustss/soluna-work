@@ -260,6 +260,7 @@ function form(a,title,fields,meta={},submit='确认'){
   show(`<form data-action="${a}"><div class="dialogtop"><h2>${esc(title)}</h2><div class="grow"></div>${ico('关闭','close','X')}</div><div class="fields">${fields}<div class="error"></div></div><div class="footer">${btn('取消',previous?'task':'close',previous,'outline')}<button class="btn primary">${esc(submit)}</button></div></form>`);
   const f=dialog.querySelector('form');
   f.meta={task:previous,...meta};
+  if(a!=='create'&&!f.querySelector('.issuePaste'))attachmentPaste.bind(f);
   // Unrelated edits must preserve any grants no longer listed in the roster.
   if((a==='edit'||a==='editBasics'||a==='file-edit')&&f.elements.audienceMode)f.initialAudience=JSON.stringify(readAudience(f));
 }

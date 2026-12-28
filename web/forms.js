@@ -223,6 +223,7 @@ function compose(t=null,parent=null,goal=null,wide=false){
   f.addEventListener('change',sync);sync();
   ownerPicker(f);
   if(!t&&!parents.length&&!goal)fastCreate(f);
+  if(!t)attachmentPaste.bind(f);
 }
 // Drafts are independent. Switching never publishes or silently copies a progress note.
 function updateForm(t,lockedMode=''){
@@ -271,6 +272,7 @@ function bindUpdate(t,mode='progress',persist=true){
   f.setMode=action=>{
     const result=action==='output',missing=result?blockers(t):[];
     if(result&&!finishName(t)||f.dataset.action===action)return;
+    clearPaste();
     if(f.dataset.action)modes.set(f.dataset.action,{files:f.attachments,restricted:el.restricted.checked});
     const saved=modes.get(action),draft=persist?workNotes.read(t,action):{text:''};
     f.attachments=saved?.files||[];
@@ -301,8 +303,8 @@ function bindUpdate(t,mode='progress',persist=true){
       <button type="button" class="icon" data-remove-file="${i}" aria-label="移除 ${esc(file.name)}">${ic('X')}</button></div>`).join('');
     error.textContent='';
   };
-  el.files.onchange=()=>{
-    const files=[...f.attachments,...el.files.files];el.files.value='';
+  const addFiles=selected=>{
+    const files=[...f.attachments,...selected];
     if(files.length>6||files.reduce((n,file)=>n+file.size,0)>25*1024*1024){
       error.textContent='本次选择未添加。最多 6 个附件，合计 25 MB。';return;
     }
@@ -310,6 +312,8 @@ function bindUpdate(t,mode='progress',persist=true){
     f.attachments=files;
     draw();remember();
   };
+  el.files.onchange=()=>{addFiles(el.files.files);el.files.value=''};
+  const clearPaste=attachmentPaste.bind(f,addFiles);
   list.onclick=e=>{
     const b=e.target.closest('[data-remove-file]');if(!b||saving)return;
     f.attachments.splice(+b.dataset.removeFile,1);

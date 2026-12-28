@@ -109,6 +109,7 @@ if(production&&direct)startDelivery(s,wx);
 setInterval(staff.purge,60000).unref();
 const hasWecomSessions=!!s.get("SELECT 1 FROM sqlite_master WHERE type='table' AND name='wx_session'");
 const types={'/workbench.html':'text/html','/workbench.css':'text/css','/workbench.js':'text/javascript',
+  '/attachments.js':'text/javascript',
   '/library.js':'text/javascript','/issues.js':'text/javascript','/issues.css':'text/css',
   '/directory.js':'text/javascript','/staff.js':'text/javascript','/staff.css':'text/css','/':'text/html','/station.js':'text/javascript','/minutes.js':'text/javascript','/forms.js':'text/javascript',
   '/entries.js':'text/javascript','/deadlines.js':'text/javascript','/task-table.js':'text/javascript','/task-table.css':'text/css',

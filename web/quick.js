@@ -4,6 +4,7 @@ const workNotes=(()=>{
   let user=0;
   function clear(){
     memory.clear();user=0;
+    attachmentPaste.forget();
     try{
       const keys=Object.keys(sessionStorage).filter(k=>k.startsWith(prefix));
       for(const key of keys)sessionStorage.removeItem(key);
