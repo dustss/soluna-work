@@ -6,9 +6,10 @@ import {spawn} from 'node:child_process';
 import {once} from 'node:events';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
-import {mkdtempSync,rmSync} from 'node:fs';
+import {mkdtempSync,readFileSync,rmSync} from 'node:fs';
+import {today} from '../db.mjs';
 
-test('导航、管理员维护经营目标、员工查阅、成果转知识与版本回看',async t=>{
+test('经营目标、任务附件的筛选与下载、成果转知识与版本回看',async t=>{
   const {chromium}=createRequire(import.meta.url)(process.env.STATION_TEST_PLAYWRIGHT||'playwright');
   const dir=mkdtempSync(join(tmpdir(),'station-nav-'));
   const probe=createServer().listen(0,'127.0.0.1');
@@ -41,7 +42,7 @@ test('导航、管理员维护经营目标、员工查阅、成果转知识与�
   const nav=id=>click('nav [data-id='+id+']');
   const check=async(p,name)=>{
     await p.evaluate(()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done))));
-    assert.deepEqual(await p.evaluate(()=>[document.documentElement,...document.querySelectorAll('header,.card,.viewSwitch,.stationActions,dialog[open]')].filter(e=>e.scrollWidth>e.clientWidth+1).map(e=>e.className||e.tagName)),[],name);
+    assert.deepEqual(await p.evaluate(()=>[document.documentElement,...document.querySelectorAll('header,.card,.viewSwitch,.stationActions,.fileTools,.fileRow,.fileInfo,dialog[open]')].filter(e=>e.scrollWidth>e.clientWidth+1).map(e=>e.className||e.tagName)),[],name);
     if(process.env.STATION_PREVIEW_DIR)await p.screenshot({path:join(process.env.STATION_PREVIEW_DIR,name+'.png'),animations:'disabled'});
   };
   const submit=async message=>{
@@ -108,11 +109,79 @@ test('导航、管理员维护经营目标、员工查阅、成果转知识与�
   await click('[data-a=taskView][data-id=tasks]');
   assert.equal(await loc('#taskScope').inputValue(),'mine');
   await nav('outputs');
+  assert.equal(await loc('#fileCount').innerText(),'0 个文件');
+  assert.equal(await loc('.fileLibrary [data-a=task],.fileLibrary [data-a=fromOutput],.fileLibrary [data-a=adoptTo],.fileLibrary [data-a=knowledge]').count(),0);
+  assert.doesNotMatch(await loc('main').innerText(),/双语配件清单|仓库已完成|采用记录|我的成果/);
+  const action=(p,data,names=[])=>p.evaluate(async({data,names})=>{
+    const body=new FormData();
+    body.set('data',JSON.stringify(data));
+    for(const name of names)body.append('files',new File(['演示文件 '+name],name));
+    const res=await fetch('/api/action',{method:'POST',headers:{'X-Soluna':'1'},body});
+    const result=await res.json();
+    if(!res.ok)throw Error(result.error);
+    return result;
+  },{data,names});
+  const {task}=await action(page,{action:'create',title:'核对寄样装箱资料',owner:1,reviewer:2,due:today(1),
+    priority:2,brief:'逐箱核对内容',requirements:'按清单复核'},['装箱要求.pdf','配件清单.xlsx']);
+  await action(employee,{action:'progress',task,body:'进展正文不应出现在附件列表'},['复核现场.png']);
+  await action(employee,{action:'output',task,version:2,body:'交付正文不应出现在附件列表'},['配件清单.xlsx']);
+  await action(page,{action:'material',task:7,restricted:true},['受限材料.txt']);
+  await page.reload();
+  const names=p=>p.locator('.fileInfo b').allTextContents();
+  await loc('.fileRow').first().waitFor();
+  assert.deepEqual(await names(page),['受限材料.txt','配件清单.xlsx','复核现场.png','装箱要求.pdf','配件清单.xlsx']);
+  assert.doesNotMatch(await loc('main').innerText(),/正文不应出现|双语配件清单|仓库已完成|采用记录/);
+  assert.equal(await loc('.fileLock').count(),1);
+  const hiddenFile=await loc('.fileRow a').first().getAttribute('href');
   await check(page,'library-results');
   await click('.libraryTabs [data-id=mine]');
-  await loc('.cardtop').filter({hasText:'采用记录'}).waitFor();
+  assert.deepEqual(await names(page),['受限材料.txt','装箱要求.pdf','配件清单.xlsx']);
+  await page.keyboard.press('/');
+  assert(await loc('#fileSearch').evaluate(el=>el===document.activeElement));
+  const fileQuery=loc('#fileSearch');
+  await fileQuery.fill('XLSX');
+  assert.equal(await loc('#fileCount').innerText(),'1 个文件');
   await click('.libraryTabs [data-id=all]');
-  await click('[data-a=fromOutput]');
+  assert.deepEqual(await names(page),['配件清单.xlsx','配件清单.xlsx']);
+  await fileQuery.fill('林晓');
+  assert.deepEqual(await names(page),['配件清单.xlsx','复核现场.png']);
+  await fileQuery.fill('寄样装箱');
+  assert.equal(await loc('.fileRow').count(),4);
+  await fileQuery.fill('进展正文');
+  assert.equal(await loc('.fileRow').count(),0);
+  await fileQuery.fill('复核现场');
+  await click('.fileOrigin');
+  assert.equal(await loc('dialog h1').innerText(),'核对寄样装箱资料');
+  assert.equal(await loc('dialog [data-a=fromOutput]').count(),0);
+  await page.keyboard.press('Escape');
+  assert.equal(await fileQuery.inputValue(),'复核现场');
+  const downloading=page.waitForEvent('download');
+  await click('.fileRow a[download]');
+  const downloaded=await downloading;
+  assert.equal(downloaded.suggestedFilename(),'复核现场.png');
+  assert.equal(readFileSync(await downloaded.path(),'utf8'),'演示文件 复核现场.png');
+  await employee.goto(origin+'/#outputs');
+  await employee.locator('.fileRow').first().waitFor();
+  assert.deepEqual(await names(employee),['配件清单.xlsx','复核现场.png','装箱要求.pdf','配件清单.xlsx']);
+  assert.equal(await employee.evaluate(async url=>(await fetch(url)).status,hiddenFile),404);
+  for(const width of [320,390,768,881]){
+    await employee.setViewportSize({width,height:844});
+    await check(employee,'files-'+width);
+  }
+  const before=await employee.locator('.fileRow a').evaluateAll(links=>links.map(a=>a.href));
+  await action(page,{action:'delete',task,version:3,confirmed:true});
+  await employee.reload();
+  await employee.locator('#fileCount').filter({hasText:'0 个文件'}).waitFor();
+  assert.equal(await employee.evaluate(async url=>(await fetch(url)).status,before[0]),404);
+  await action(page,{action:'restore',task,version:4});
+  await employee.reload();
+  await employee.locator('.fileRow').first().waitFor();
+  assert.deepEqual(await employee.locator('.fileRow a').evaluateAll(links=>links.map(a=>a.href)),before);
+  await nav('tasks');
+  await click('#taskTabs [data-id=done]');
+  await loc('.taskSubject').filter({hasText:'双语配件清单'}).click();
+  assert.equal(await loc('dialog [data-a=adoptTo]').count(),1);
+  await click('dialog [data-a=fromOutput]');
   await loc('#editEntry [name=entryTitle]').fill('配件清单整理规范');
   await click('#editEntry .primary');
   await click('[data-a=knowledge]');
@@ -128,8 +197,13 @@ test('导航、管理员维护经营目标、员工查阅、成果转知识与�
   await loc('dialog .rawTurn').filter({hasText:'第二版'}).waitFor();
   await page.keyboard.press('Escape');
   await loc('#entries').getByText(/v2/).waitFor();
-  await employee.goto(origin+'/#knowledge');
+  await employee.goto(origin+'/#home');
+  await employee.locator('#homeTalk [data-a=knowledge]').click();
   await employee.locator('#entries button').waitFor();
+  assert.equal(new URL(employee.url()).hash,'#knowledge');
+  await employee.reload();
+  await employee.locator('#entries button').waitFor();
+  assert.equal(await employee.locator('.fileLibrary').count(),0);
   for(const width of [320,390]){
     await employee.setViewportSize({width,height:844});
     await check(employee,'library-staff-'+width);

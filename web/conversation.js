@@ -277,6 +277,7 @@ function conversationForm(host,saved=null,draft=null){
       <div class="talkHeading">
       <h2>${ic('Sparkles')}工作对话</h2><div class="grow"></div>
       <button id="manualDraft" class="btn ghost" type="button" hidden>手动填写</button>
+      ${btn('知识库','knowledge','','ghost','BookOpen')}
       ${btn('历史记录','talks','','ghost')}
       ${turns.length?btn('新对话','newTalk','','ghost','Plus'):''}</div>
       <div class="draftBody">

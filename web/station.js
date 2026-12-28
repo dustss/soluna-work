@@ -27,9 +27,10 @@ function stationShell(views){
     ...(me.manager?[['minutes','NotebookPen','会议事项']]:[])
   ];
   const taskViews=me.manager?{tasks:'任务列表',gantt:'甘特图',workflows:'任务编排'}:{};
-  if(!views[page]||!links.some(n=>n[0]===page)&&!taskViews[page])page='home';
+  const knowledge=page==='knowledge'&&S.draftEnabled;
+  if(!views[page]||!links.some(n=>n[0]===page)&&!taskViews[page]&&!knowledge)page='home';
   const selected=taskViews[page]?'tasks':page;
-  const pageTitle=links.find(n=>n[0]===selected)[2];
+  const pageTitle=knowledge?'团队知识库':links.find(n=>n[0]===selected)[2];
   const link=([p,i,l,count])=>`<button type="button" data-a="nav" aria-label="${l}" data-id="${p}" ${selected===p?'class="active" aria-current="page"':''}>${ic(i)}<span>${l}</span>${count?'<em>'+count+'</em>':''}</button>`;
   const viewsMenu=taskViews[page]?`<div class="viewSwitch" role="group" aria-label="任务视图">${Object.entries(taskViews).map(([id,label])=>
     `<button type="button" data-a="taskView" data-id="${id}" aria-pressed="${id===page}">${label}</button>`).join('')}</div>`:'';
@@ -43,7 +44,7 @@ function stationShell(views){
     <button class="profile" data-a="profile" data-id="${me.id}">${avatar(me.id)}<span>${nameOf(me.id)}<small>${S.direct?'站内 #'+me.id:esc(me.team)} · ${me.manager?'管理员':'成员'}</small></span>${ic('ChevronsUpDown')}</button></div></aside>
     <div class="main"><header>${ico('菜单','menu','Menu')}<b>${pageTitle}</b>${viewsMenu}
       ${S.demo?btn('本机演示','demoRoles','','localTag'):''}<div class="grow"></div>
-      ${taskTableActive()?taskSearchBox():'<button type="button" class="quickSearch" aria-label="搜索任务和成果" data-a="search">'+ic('Search')+'<span>搜索任务、成果</span><kbd>/</kbd></button>'}
+      ${page==='outputs'?'':taskTableActive()?taskSearchBox():'<button type="button" class="quickSearch" aria-label="搜索任务和成果" data-a="search">'+ic('Search')+'<span>搜索任务、成果</span><kbd>/</kbd></button>'}
       ${create}
       <div class="notice">${ico('工作消息','inbox','Bell')}${unread?'<i></i>':''}</div>
       <button type="button" aria-label="${S.direct?'企业微信资料':'个人说明书'}" class="mepic" data-a="profile" data-id="${me.id}">${avatar(me.id)}</button></header>
@@ -155,31 +156,58 @@ function home(){
     ${panel('待我验收 <small class="num">'+review.length+'</small>',attention(review),ic('Inbox','faded'),'responses'+(review.length?'':' isEmpty'))}</div>`;
 }
 
-function resultItem(e){
-  const final=e.kind==='output',uses=S.adoptions.filter(a=>a.output===e.id);
-  return `<article class="entry"><div class="between"><button class="focusLink" data-a="task" data-id="${e.task}"><b>${esc(task(e.task)?.title)}</b> ${ic('ArrowUpRight')}</button>
-    <span class="tag ${final?'done':'doing'}">${final?(task(e.task)?.mode==='none'?'已完成':'已验收'):'材料'}</span></div><p>${pretty(e.body)}</p>${files(e)}
-    <div class="between"><small>${nameOf(e.actor)} · ${when(e.at)} ${final?'· 已用于 '+uses.length+' 项任务':''}</small>
-      ${final?btn('用作输入','adoptTo',e.id,'outline','Link')+(S.draftEnabled&&!task(e.task)?.visibility&&!S.files.some(f=>f.event===e.id&&f.restricted)?btn('整理为知识','fromOutput',e.id,'ghost','BookOpen'):''):''}</div>
-    ${uses.map(a=>btn(task(a.task)?.title||'查看历史任务','task',a.task,'tiny','GitBranch')).join('')}</article>`;
-}
 function outputs(){
-  const personal=tab==='mine',knowledge=S.draftEnabled&&tab==='knowledge';
-  const tabs=[['all','成果与材料'],['mine','我的成果']];
-  if(S.draftEnabled)tabs.push(['knowledge','知识库']);
-  const filters=`<div class="viewSwitch libraryTabs" role="group" aria-label="资料分类">${tabs.map(([id,label])=>
-    `<button type="button" data-a="tab" data-id="${id}" aria-pressed="${tab===id}">${label}</button>`).join('')}</div>`;
-  const heading=title(S.draftEnabled?'成果与知识':'成果库',
-    S.draftEnabled?'查找已交付的成果，或整理成团队可复用的知识。':'查看已归档的成果与任务材料。',filters);
-  if(knowledge)return heading+knowledgeLibrary();
-  const goods=S.events.filter(e=>personal?e.actor===me.id&&finalized(e):
-    finalized(e)||e.kind==='material'||e.kind==='input'&&S.files.some(f=>f.event===e.id));
-  const list=panel((personal?'我的成果':'成果与材料')+' <small>'+goods.length+'</small>',
-    (goods.map(resultItem).join('')||empty('完成后，成果会按实际提交人归档','FolderCheck'))+more(),'','outputList');
-  if(!personal)return heading+list;
-  const receipts=S.events.filter(e=>e.kind==='adopt'&&e.target===me.id);
-  return heading+`<div class="cols">${list}${panel('采用记录',receipts.map(item).join('')||
-    empty('成果被其他任务采用时会在这里留下记录。','Link'))}</div>`;
+  const query=$('#fileSearch')?.value||'';
+  const tabs=[['all','全部附件'],['mine','我上传的']];
+  return `<section class="card fileLibrary" aria-label="任务附件">
+    <div class="fileTools"><div class="viewSwitch libraryTabs" role="group" aria-label="附件范围">${tabs.map(([id,label])=>
+      `<button type="button" data-a="tab" data-id="${id}" aria-pressed="${tab===id}">${label}</button>`).join('')}</div>
+      <small id="fileCount" role="status"></small>
+      <label class="pageSearch">${ic('Search')}<input id="fileSearch" type="search" value="${esc(query)}"
+        placeholder="文件名、上传人或来源任务" aria-label="搜索任务附件"></label>
+    </div>
+    <div id="fileResults"></div>${more()}</section>`;
+}
+function mountTaskFiles(){
+  // Index only the attachments returned for this viewer. Reusing an output does not create another file.
+  const events=new Map(S.events.map(e=>[e.id,e])),tasks=new Map(S.tasks.map(t=>[t.id,t]));
+  const rows=[];
+  for(const f of S.files){
+    const e=events.get(f.event),t=tasks.get(e?.task);
+    if(!t||tab==='mine'&&e.actor!==me.id)continue;
+    rows.push({f,e,t,terms:[f.filename,fullName(personOf(e.actor)),t.title,'#'+t.id].join('\n').toLowerCase()});
+  }
+  rows.sort((a,b)=>b.e.at.localeCompare(a.e.at)||b.e.id-a.e.id||a.f.id-b.f.id);
+  const box=$('#fileSearch'),results=$('#fileResults'),count=$('#fileCount');
+  box.oninput=()=>{
+    const term=box.value.trim().toLowerCase(),list=rows.filter(row=>row.terms.includes(term));
+    count.textContent=list.length+' 个文件';
+    results.innerHTML=list.length?`<div class="fileGrid fileColumns" aria-hidden="true">
+      <span>文件名</span><span>上传人</span><span>上传时间 ${ic('ArrowDown')}</span><span>大小</span></div>`+list.map(taskFileRow).join(''):
+      empty(term?'没有匹配的附件':tab==='mine'?'你还没有上传任务附件':'暂无附件。在任务中上传文件后，可以在这里找到。','FolderOpen');
+  };
+  box.oninput();
+}
+function taskFileRow({f,e,t}){
+  const ext=f.filename.match(/\.([a-z0-9]{1,4})$/i)?.[1].toUpperCase();
+  const lock=f.restricted||t.visibility?'<span class="fileLock" title="仅授权成员可见">'+ic('Lock')+'受限</span>':'';
+  const at=e.at.slice(0,16).replace('T',' ');
+  return `<article class="fileGrid fileRow">
+    <div class="fileInfo"><span class="fileType" aria-hidden="true">${ext||ic('FileText')}</span>
+      <div><b>${esc(f.filename)}</b>${lock}
+        <button class="fileOrigin" data-a="task" data-id="${t.id}" title="查看来源任务 #${t.id} · ${esc(t.title)}"><span>${esc(t.title)}</span>${ic('ArrowUpRight')}</button>
+      </div></div>
+    <div class="fileMeta"><span>${nameOf(e.actor)}</span><time datetime="${e.at}+08:00">${at}</time><span>${fileSize(f.bytes)}</span></div>
+    <a class="btn ghost" href="/files/${f.id}" download aria-label="下载 ${esc(f.filename)}">${ic('Download')}<span>下载</span></a>
+  </article>`;
+}
+function resultActions(t,out){
+  if(t.status!=='done'||!finalized(out))return '';
+  const publish=S.draftEnabled&&!t.visibility&&!S.files.some(f=>f.event===out.id&&f.restricted);
+  const uses=S.adoptions.filter(a=>a.output===out.id);
+  return `<div class="wrap reviewActions">${btn('用作输入','adoptTo',out.id,'outline','Link')}
+    ${publish?btn('整理为知识','fromOutput',out.id,'ghost','BookOpen'):''}</div>
+    ${uses.map(a=>btn('已用于 · '+task(a.task).title,'task',a.task,'tiny','GitBranch')).join('')}`;
 }
 function relationList(t){
   const connected=S.links.filter(l=>l.src===t.id||l.dst===t.id);
@@ -261,7 +289,7 @@ function detail(id){
     ${t.pendingReviewer?'<div class="warnbox">验收人待交接，请管理员指定新验收人。</div>':''}
     ${t.mode==='unconfirmed'?'<div class="warnbox">请发布人或主管编辑任务，指定验收人。</div>':''}
     ${canHandoff?'<div class="wrap reviewActions">'+btn('更换验收人','handoffReviewer',t.id,'outline','Pencil')+'</div>':''}
-    ${out?`<h3>${t.status==='doing'?'上次提交 · 已退回':t.mode==='none'?'已归档成果':acceptedAt?'已验收成果':'待验收成果'}</h3>${journalRow(out,true)}${review?deliveryTerms(t,true)+'<div class="wrap reviewActions">'+review+'</div>':''}`:''}
+    ${out?`<h3>${t.status==='doing'?'上次提交 · 已退回':t.mode==='none'?'已归档成果':acceptedAt?'已验收成果':'待验收成果'}</h3>${journalRow(out,true)}${review?deliveryTerms(t,true)+'<div class="wrap reviewActions">'+review+'</div>':resultActions(t,out)}`:''}
     ${blocked.length?'<div class="warnbox blockedNote"><b>提交前请先处理</b>'+blocked.map(x=>'<p>'+esc(x)+'</p>').join('')+blockerLinks(t)+'</div>':''}
     ${canUpdate?updateForm(t):''}
     ${objective||t.context?`<section class="taskBrief">

@@ -96,7 +96,7 @@ async function refresh(quiet=false,followLink=false){
     page=['tasks','goals','team','outputs','issues'].includes(hash)?hash:'home';
     if(page==='issues')issuePage.reset();
     if(hash==='employees')page='team';
-    if(hash==='knowledge'&&r.draftEnabled){page='outputs';tab='knowledge'}
+    if(hash==='knowledge'&&r.draftEnabled)page='knowledge';
     if(hash==='minutes'&&r.meetings)page='minutes';
     if(hash==='gantt'&&manager)page='gantt';
     if(hash==='workflows'&&r.workflows)page='workflows';
@@ -107,7 +107,7 @@ async function refresh(quiet=false,followLink=false){
     close();page='home';mode='all';resetTaskFilters();historyAll=false;resetMinutes();resetBoard();
   }
   // Leave the keyboard and IME alone while a member is writing on the dashboard.
-  if(quiet&&document.activeElement?.matches('#wxLookup,#goalSearch,#findEntry,.issueFilters input,.issueFilters select'))return;
+  if(quiet&&document.activeElement?.matches('#wxLookup,#goalSearch,#fileSearch,#findEntry,.issueFilters input,.issueFilters select'))return;
   const writing=document.activeElement?.matches('#homeTalk textarea');
   if(quiet&&writing&&document.activeElement.value)return;
   const previousId=S?.events[0]?.id||0;
@@ -157,12 +157,12 @@ function render(){
   const log=$('#homeTalk .turns');
   if(log&&homeSession)homeSession.scrollTop=log.scrollTop;
   const restoreTable=rememberTaskTable(),ganttTop=$('.ganttScroll')?.scrollTop;
-  stationShell({home,minutes:minutesPage,tasks:taskList,team,goals,outputs,workflows:workflowPage.view,issues:issuePage.view,
+  stationShell({home,minutes:minutesPage,tasks:taskList,team,goals,outputs,knowledge:knowledgeLibrary,workflows:workflowPage.view,issues:issuePage.view,
     gantt:typeof ganttPage!=='undefined'&&ganttPage.view});
-  const hash=page==='outputs'&&tab==='knowledge'?'knowledge':page;
-  if(location.hash.slice(1)!==hash&&(location.hash||page!=='home'))history.replaceState(null,'','#'+hash);
+  if(location.hash.slice(1)!==page&&(location.hash||page!=='home'))history.replaceState(null,'','#'+page);
   if(page==='gantt')ganttPage.mount(ganttTop);
-  if(page==='outputs'&&tab==='knowledge')mountKnowledge();
+  if(page==='outputs')mountTaskFiles();
+  if(page==='knowledge')mountKnowledge();
   mountHomeTalk();
   if(page==='workflows')workflowPage.mount();
   restoreTable?.();
@@ -235,8 +235,11 @@ function team(){
   return title('团队成员','按专长、兴趣与协作习惯认识同事。',me.manager&&!S.direct&&!S.preparing?btn('添加成员','member','','primary','UserRoundPlus'):'')+`<div class="people">${S.people.filter(p=>p.active).map(p=>`<button class="card bio" data-a="profile" data-id="${p.id}">${avatar(p.id)}<h2>${nameOf(p.id)}</h2><p>${p.nickname?esc(p.name)+' · ':''}${esc(p.team)} · ${p.manager?'管理员':'成员'}</p><div>${tags(p.skills)}</div><p>${esc(p.intro||'尚未填写个人说明')}</p></button>`).join('')}</div>`;
 }
 const tags=v=>v.split(/[,，、\n]/).filter(Boolean).map(q=>`<span class="tag doing">${esc(q)}</span> `).join('');
+function fileSize(bytes){
+  return bytes<1024?bytes+' B':bytes<1024**2?Math.ceil(bytes/1024)+' KB':(bytes/1024**2).toFixed(1)+' MB';
+}
 function files(e){
-  return S.files.filter(f=>f.event===e.id).map(f=>`<a class="file" href="/files/${f.id}" download>${ic(f.restricted?'Lock':'Paperclip')} ${esc(f.filename)} · ${Math.ceil(f.bytes/1024)} KB ${ic('Download')}</a>`).join('')
+  return S.files.filter(f=>f.event===e.id).map(f=>`<a class="file" href="/files/${f.id}" download>${ic(f.restricted?'Lock':'Paperclip')} ${esc(f.filename)} · ${fileSize(f.bytes)} ${ic('Download')}</a>`).join('')
 }
 function pretty(v){
   return esc(v).replace(/https?:\/\/[^\s<>"']+/g,x=>`<a target="_blank" rel="noopener noreferrer" href="${x}">${x}</a>`);
@@ -386,7 +389,10 @@ async function act(a,id){
     case 'filter':
       if(+id!==me.id&&!me.manager)return;
       close();page='tasks';resetTaskFilters(+id===me.id?entryViews.mine:{range:'company',member:+id});break;
-    case 'search':if(taskTableActive())return $('#taskSearch').select();return form('search','搜索任务和协作记录',input('任务、姓名或讨论关键词','search',search,'search',false),{},'搜索');
+    case 'search':
+      if(page==='outputs')return $('#fileSearch').select();
+      if(taskTableActive())return $('#taskSearch').select();
+      return form('search','搜索任务和协作记录',input('任务、姓名或讨论关键词','search',search,'search',false),{},'搜索');
     case 'clearTaskSearch':search='';break;
     case 'history':historyAll=true;return refresh();
     case 'edit':{
@@ -407,7 +413,7 @@ async function act(a,id){
     case 'openTalk':return openTalk(id);
     case 'talkHub':return talkHub();
     case 'newTalk':return talkHub('new');
-    case 'knowledge':close();page='outputs';tab='knowledge';window.scrollTo(0,0);break;
+    case 'knowledge':close();page='knowledge';window.scrollTo(0,0);break;
     case 'addKnowledge':return knowledgeEditor();
     case 'fromOutput':{
       const ev=eventOf(+id),t=task(ev.task);
@@ -424,7 +430,7 @@ async function act(a,id){
   }
   render();
   if(a==='nav'&&id==='home')await refresh(true);
-  if(['tasks','goals','outputs'].includes(page)&&S.more)await refresh();
+  if(['tasks','goals','outputs','knowledge'].includes(page)&&S.more)await refresh();
 }
 document.addEventListener('click',e=>{
   if($('aside.shown')&&!dialog.open&&!e.target.closest('aside')&&!e.target.closest('[data-a=menu]')){$('aside').classList.remove('shown');return}
