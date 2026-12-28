@@ -44,9 +44,9 @@
 .taskReviewer{width:10%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .taskPriority{width:8%}
 .taskDeadline{width:13%;line-height:1.5}
-.taskDeadline small{display:block;font-size:11px}
-.taskDeadline.urgent small{color:inherit}
 .taskStatus{width:9%}
+.taskStatus small{display:block;margin-top:3px;font-size:11px;line-height:1.4}
+.tag.taskOverdue{background:#fcebe6;color:#b33d25;padding-inline:6px}
 .taskTable th.taskActions{width:158px;padding-left:16px}
 .taskActions{gap:3px}
 .taskActions .btn{padding:6px 8px;min-height:32px;font-size:13px;white-space:nowrap}

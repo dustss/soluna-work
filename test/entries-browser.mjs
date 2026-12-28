@@ -68,7 +68,7 @@ test('员工手机派任务，电脑接单并记录进度，发起人通过待�
   assert(await form.locator('[name=helpers][value="3"]').isDisabled());
   assert(await form.locator('[name=reviewer] option[value="3"]').evaluate(opt=>opt.disabled));
   await form.locator('.ownerNote').scrollIntoViewIfNeeded();
-  assert.match(await form.locator('.publishSummary').innerText(),/周宁负责.*19:00 截止.*我验收.*全员可见/);
+  assert.match(await form.locator('.publishSummary').innerText(),/周宁负责.*明天 截止.*我验收.*全员可见/);
   await capture(sender,'assign');
   await form.locator('.footer .primary').click();
   await sender.locator('.taskDetail h1').filter({hasText:title}).waitFor();

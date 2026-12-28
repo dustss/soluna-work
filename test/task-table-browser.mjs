@@ -76,6 +76,48 @@ test('全员共享桌面表格，管理员在全部任务中连续操作，窄�
       assert.equal(await loc('tbody .tag.'+stage).count(),count);
     }
     await screen('tasks-desktop');
+    // Only the badge changes at the Beijing cutoff. The task stays in its original tab.
+    const sample=await getState();
+    const sampleTask=id=>sample.tasks.find(t=>t.id===id);
+    sampleTask(1).due='2026-12-24';
+    sampleTask(2).due='2026-12-28';
+    sampleTask(3).due='2027-01-10T08:30';
+    const submitted=sample.tasks.find(t=>t.status==='review');
+    submitted.due='2026-12-23';
+    submitted.reviewDue='2026-12-26T11:00';
+    const fixture=route=>route.fulfill({json:sample});
+    await page.route('**/api/state?*',fixture);
+    for(const [time,badge] of [['18:59:59','进行中'],['19:00:00','已逾期']]){
+      sample.now='2026-12-28T'+time;
+      await page.reload();
+      await row(1).waitFor();
+      await checkStages('doing');
+      for(const [id,day,label] of [[1,'12-24','已逾期'],[2,'今天',badge],[3,'2027-01-10','进行中']]){
+        assert.equal(await row(id).locator('td.taskDeadline').innerText(),day);
+        assert.equal(await row(id).locator('td.taskStatus .tag').innerText(),label);
+      }
+      assert.equal(await loc('td.taskDeadline.urgent').count(),0);
+    }
+    await row(1).locator('.taskSubject').click();
+    assert.equal(await loc('dialog .dialogtop .tag').innerText(),'已逾期');
+    assert.equal(await loc('dialog .facts div:last-child b').innerText(),'12-24');
+    await page.keyboard.press('Escape');
+    await waitClose();
+    await selectStage('review');
+    assert.equal(await row(submitted.id).locator('td.taskDeadline').innerText(),'12-23');
+    assert.equal(await row(submitted.id).locator('td.taskStatus .tag').innerText(),'验收逾期');
+    await selectStage('done');
+    assert.equal(await loc('td.taskStatus .tag').innerText(),'已完成');
+    assert.doesNotMatch(await loc('td.taskDeadline').innerText(),/逾期|完成|:/);
+    await selectStage('doing');
+    await page.setViewportSize({width:390,height:844});
+    const phoneDue=loc('.taskList .row[data-task="1"] .due');
+    assert.equal(await phoneDue.locator('.tag').innerText(),'已逾期');
+    assert.equal(await phoneDue.locator('small').innerText(),'12-24');
+    await page.unroute('**/api/state?*',fixture);
+    await page.setViewportSize({width:1440,height:900});
+    await page.reload();
+    await row(1).waitFor();
     await action(9,'编辑');
     const priority=loc('dialog [name=priority]'),grant=loc('dialog [name=grant]');
     assert.equal(await loc('dialog [name=risk]').count(),0);
@@ -169,7 +211,7 @@ test('全员共享桌面表格，管理员在全部任务中连续操作，窄�
     assert.equal(created.reviewer,4);
     assert.equal(created.reviewDue,null);
     assert.equal(await row(11).locator('td.taskDeadline').getAttribute('title'),chosen);
-    assert.match(await row(11).locator('td.taskDeadline').innerText(),/19:00/);
+    assert.doesNotMatch(await row(11).locator('td.taskDeadline').innerText(),/:/);
     await row(1).locator('.taskSubject').click();
     assert.equal(await loc('dialog [data-a=extension],dialog [name=proposed]').count(),0);
     await loc('dialog form[data-action=progress]').waitFor();
@@ -354,7 +396,7 @@ test('全员共享桌面表格，管理员在全部任务中连续操作，窄�
     await click('#reviewTasks');
     assert.equal(await due.getAttribute('type'),'date');
     assert.equal(await due.inputValue(),'2028-01-01');
-    assert.match(await loc('.cardDigest').innerText(),/19:00/);
+    assert.match(await loc('.cardDigest').innerText(),/明天 截止/);
     await due.fill('2028-01-03');
     assert.match(await loc('.cardDigest').innerText(),/01-03/);
     assert.deepEqual(errors,[]);

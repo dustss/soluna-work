@@ -172,7 +172,7 @@ function detail(id){
     <div class="taskSharing"><h1>${esc(t.title)}</h1>${btn('复制链接','copyTaskLink',t.id,'ghost','Link')}</div>
     <label class="taskShare" hidden>请手动复制链接，查看权限不变<input readonly></label>
     ${visibilityButton(t)}
-    <div class="facts"><div>负责人<b>${nameOf(t.owner)}</b></div><div>${t.mode==='self'?'清单自验':'验收人'}<b>${t.mode==='none'?'无需验收':t.mode==='unconfirmed'?'待指定':nameOf(t.reviewer)}</b></div><div>提交截止<b class="${late(t)?'urgent':''}">${dueLabel(t.due)}</b></div></div>
+    <div class="facts"><div>负责人<b>${nameOf(t.owner)}</b></div><div>${t.mode==='self'?'清单自验':'验收人'}<b>${t.mode==='none'?'无需验收':t.mode==='unconfirmed'?'待指定':nameOf(t.reviewer)}</b></div><div>提交截止<b>${dueLabel(t.due)}</b></div></div>
     ${t.due!==t.originalDue?'<p>原定截止 '+deadlines.day(t.originalDue)+'</p>':''}
     ${t.reviewDue?'<p class="'+(reviewLate?'urgent':'')+'">验收期限 '+when(t.reviewDue)+(reviewLate?' · 验收超时':'')+'</p>':''}
     ${t.pendingReviewer?'<div class="warnbox">验收人待交接，请管理员指定新验收人。</div>':''}

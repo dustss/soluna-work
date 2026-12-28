@@ -163,10 +163,9 @@ function taskManageButtons(t){
   return (t.canEdit?btn('编辑','edit',t.id,'ghost'):'')+(t.canDelete?btn('删除','deleteTask',t.id,'removeTask'):'');
 }
 function taskTableRow(t,progress,index,count){
-  const id=t.id,overdue=late(t);
+  const id=t.id;
   const priority=['','紧急','常规','较低'][t.priority];
-  const reviewLate=t.status==='review'&&t.reviewDue&&t.reviewDue<S.now.slice(0,16);
-  const due=dueLabel(t.due),next=taskNext(t);
+  const next=taskNext(t);
   if(progress===t.title)progress='';
   const quick=quickButtons(t);
   const main=quick||btn(canReview(t)?'处理验收':t.creator===me.id&&open(t)?'跟进':'查看','task',id,'ghost');
@@ -180,9 +179,8 @@ function taskTableRow(t,progress,index,count){
     <td><div class="taskPerson" title="${esc(fullName(personOf(t.owner)))}">${avatar(t.owner)}<span>${nameOf(t.owner)}</span></div></td>
     <td class="taskReviewer" title="${t.mode==='none'?'无需验收':esc(fullName(personOf(t.reviewer)))}">${t.mode==='none'?'无需验收':t.pendingReviewer?'<span class="warning">待交接</span>':t.mode==='unconfirmed'?'待指定':t.mode==='self'?'自验':nameOf(t.reviewer)}</td>
     <td class="taskPriority">${t.priority===1?'<span class="urgentMark">'+ic('Flag')+priority+'</span>':priority}</td>
-    <td class="taskDeadline ${overdue?'urgent':''}" title="${esc(deadlines.day(t.due))}">${esc(due)}
-      ${overdue?'<small>已逾期</small>':reviewLate?'<small class="urgent">验收逾期</small>':t.finished?'<small>'+when(t.finished)+' 完成</small>':''}</td>
-    <td>${status(t)}</td>
+    <td class="taskDeadline" title="${esc(deadlines.day(t.due))}">${esc(dueDateLabel(t.due))}</td>
+    <td class="taskStatus">${status(t)}${t.finished?'<small>'+when(t.finished)+' 完成</small>':''}</td>
     <td><div class="taskActions" role="group" aria-label="${esc(t.title)}">
       ${move||main+(manage?'<div class="manageActions">'+manage+'</div>':'')}
     </div></td></tr>`;

@@ -20,7 +20,7 @@ header [data-a=create] .ic{margin-right:5px}
 .taskTable .manageActions .btn{min-height:28px;padding-block:3px}
 .taskTable .taskSubject small{line-height:1.6}
 .taskDeadline{overflow-wrap:anywhere}
-.taskTable .taskDeadline{width:126px}
+.taskTable .taskDeadline{width:108px;font-variant-numeric:tabular-nums}
 .taskList .row{display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:8px 11px}
 .taskList .row>.icon{display:none}
 .taskList .row .due{max-width:100px;text-align:right}
@@ -122,7 +122,7 @@ header [data-a=create] .ic{margin-right:5px}
 @media(min-width:881px) and (max-width:1100px){
   body:has(.docked[open]) .taskTable :is(.taskOwner,.taskStatus,.taskPerson){display:none}
   body:has(.docked[open]) .taskTable td:nth-child(2),body:has(.docked[open]) .taskTable td:nth-child(6){display:none}
-  body:has(.docked[open]) .taskTable .taskDeadline{width:85px}
+  body:has(.docked[open]) .taskTable .taskDeadline{width:85px;padding-inline:4px;font-size:12px}
   body:has(.docked[open]) header:has(.viewSwitch){flex-wrap:wrap;height:auto;padding-block:8px}
   body:has(.docked[open]) header .viewSwitch{order:1;flex-basis:100%}
   body:has(.docked[open]) .taskPanel{max-height:calc(100dvh - 146px)}

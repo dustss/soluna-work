@@ -111,8 +111,9 @@ test('双端快捷操作、草稿隔离、真实截止时间、必交附件、�
     assert.equal(await f.locator('[name=owner]').inputValue(),'1');
     await close(phone);
     await phone.evaluate(()=>scrollTo(0,0));
-    assert.match(await phone.locator('.taskList [data-task="2"]').innerText(),/17:30/);
+    assert.equal(await phone.locator('.taskList [data-task="2"] .due small').innerText(),'今天');
     await note(phone,2);
+    assert.match(await phone.locator('dialog .quickMeta').innerText(),/今天 17:30 截止/);
     assert.equal(await phone.evaluate(()=>scrollY),0);
     await body(phone).fill('样品还有两箱待核对');
     await preview(phone,'note');

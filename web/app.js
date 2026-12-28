@@ -23,14 +23,21 @@ let stateReceivedAt;
 const stationNow=()=>new Date(Date.parse(S.now+'Z')+Math.max(0,Date.now()-stateReceivedAt)).toISOString().slice(0,19);
 const date=()=>S.now.slice(0,10),short=v=>v?.slice(5,16).replace('T',' ')||'';
 const when=v=>v?.startsWith(date())?'今天 '+v.slice(11,16):short(v);
-function dueLabel(value){
+function dueDateLabel(value){
   const day=deadlines.day(value);
   if(!day)return '待定';
-  const label=day===date()?'今天':day===deadlines.next(date())?'明天':day.slice(0,4)===date().slice(0,4)?day.slice(5):day;
-  return label+' '+deadlines.at(value).slice(11,16);
+  return day===date()?'今天':day===deadlines.next(date())?'明天':day.slice(0,4)===date().slice(0,4)?day.slice(5):day;
+}
+// Only explicitly timed agreements need a clock time in the task detail.
+function dueLabel(value){
+  return dueDateLabel(value)+(value?.length>10?' '+value.slice(11,16):'');
 }
 const open=t=>t?.status==='doing',mine=t=>t.owner===me.id||t.helpers.includes(me.id),late=t=>open(t)&&deadlines.passed(t.due,S.now);
-const status=t=>`<span class="tag ${t.status}">${stages[t.status]}</span>`;
+const status=t=>{
+  const reviewLate=t.status==='review'&&t.reviewDue&&t.reviewDue<S.now.slice(0,16);
+  const overdue=late(t)?'已逾期':reviewLate?'验收逾期':'';
+  return `<span class="tag ${t.status}${overdue?' taskOverdue':''}">${overdue||stages[t.status]}</span>`;
+};
 const title=(t,sub,more='')=>`<div class="head"><div><h1>${esc(t)}</h1><p>${esc(sub)}</p></div>${more}</div>`;
 const empty=(label,icon='CircleCheck',extra='')=>`<div class="empty">${ic(icon)}<p>${esc(label)}</p>${extra}</div>`;
 const panel=(label,body,side='',cls='')=>`<section class="card ${cls}"><div class="between cardtop"><h2>${label}</h2>${side}</div>${body}</section>`;
@@ -175,7 +182,7 @@ function rows(ts,{plan=false,actions=false}={}){
     return `<article class="row" data-task="${t.id}">${plan&&open(t)?ico(marked?'移出今日':'加入今日','focus','Star',t.id).replace('class="icon"','class="icon '+(marked?'gold':'')+'"'):avatar(t.owner)}
     <button class="rowbody" data-a="task" data-id="${t.id}"><div class="rowtitle">${t.visibility?ic('Lock','taskLock'):''}${t.priority===1&&open(t)?ic('Flag','urgent'):''}${esc(t.title)}</div>
     <p>${[!plan?nameOf(t.owner):'',(last?.body||t.brief)!==t.title?esc(last?.body||t.brief):''].filter(Boolean).join(' · ')}</p>${actions&&taskNext(t)?'<small class="nextLine">'+taskNext(t)+'</small>':''}</button>
-    <button class="due ${late(t)?'urgent':''}" data-a="task" data-id="${t.id}">${status(t)}<small>${t.status==='done'?when(t.finished):dueLabel(t.due)}${late(t)?' 已超期':''}</small></button>
+    <button class="due" data-a="task" data-id="${t.id}">${status(t)}<small>${t.status==='done'?when(t.finished):dueDateLabel(t.due)}</small></button>
     ${ico('查看任务','task','ChevronRight',t.id)}${buttons?'<div class="mobileRowActions">'+buttons+'</div>':''}</article>`;
   }).join('');
 }

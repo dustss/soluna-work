@@ -97,9 +97,9 @@ function openQuick(t,mode){
   if(!open(t)||!mine(t)||mode==='output'&&!finishName(t))return notify('任务状态已变化，请刷新后重试。');
   cur=t.id;
   const last=S.events.find(e=>e.task===t.id&&e.kind==='progress'&&e.body);
-  show(`<div class="dialogtop"><small>任务 #${t.id}</small><div class="grow"></div>${btn('查看详情','task',t.id,'ghost')+ico('关闭','close','X')}</div>
+  show(`<div class="dialogtop">${status(t)}<small>任务 #${t.id}</small><div class="grow"></div>${btn('查看详情','task',t.id,'ghost')+ico('关闭','close','X')}</div>
     <div class="inside quickInside"><h2>${esc(t.title)}</h2>
-    <p class="quickMeta">${nameOf(t.owner)}负责　·　<span class="${late(t)?'urgent':''}">${dueLabel(t.due)}${late(t)?' 已逾期':' 截止'}</span></p>
+    <p class="quickMeta">${nameOf(t.owner)}负责　·　${dueLabel(t.due)} 截止</p>
     ${updateForm(t)}
     <div class="quickSummary">${deliveryTerms(t)}
     ${last?'<b>最近进展 · '+when(last.at)+'</b><p>'+pretty(last.body)+'</p>':''}</div></div>`,true);
