@@ -191,7 +191,7 @@ function newTask(parent=null,goal=null,saved=null,prefill=''){
       ${i?'<div class="inputChoice"><b>交付前需要采用哪些成果？</b>'+
         choices('inputs',drafts.slice(0,i).map((v,k)=>[k+1,(k+1)+'. '+v.title]),d.inputs)+'</div>':''}
       ${disclosure('更多设置 · 优先级、协作人、目标与背景',more)}
-      ${disclosure('添加任务附件',uploads()+'<small>附件仅在确认发布时上传，每批合计最多 6 个、25 MB。</small>',!!d.upload)}
+      ${disclosure('添加任务附件',uploads()+'<small>确认发布时才上传，同批草稿的附件合并计算。</small>',!!d.upload)}
       ${drafts.length>1?'<button type="button" class="btn ghost urgent dropDraft">移除这一项</button>':''}
       </div></details>`;
   }

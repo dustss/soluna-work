@@ -1,6 +1,12 @@
 soluna.dusts.me {
 	encode gzip
-	request_body {
+	# 200 MiB of files plus 1 MiB for form fields and multipart boundaries.
+	@attachments path /api/action /api/files /api/issues /api/issues/preview
+	request_body @attachments {
+		max_size 210763776
+	}
+	@other not path /api/action /api/files /api/issues /api/issues/preview
+	request_body @other {
 		max_size 27MB
 	}
 	header {

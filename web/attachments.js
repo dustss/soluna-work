@@ -85,7 +85,7 @@ const attachmentPaste=(()=>{
       if(busy())return;
       reveal();
       const all=[...(form.attachments||input.files),...files];
-      if(all.length>6||all.reduce((sum,f)=>sum+f.size,0)>25*1024**2)return notify('未添加。最多 6 个附件，合计 25 MB。');
+      if(uploadLimits.exceeded(all))return notify('未添加。'+uploadLimits.summary+'。');
       if(all.some(f=>!f.size))return notify('未添加。请选择非空文件。');
       if(add)add(files);
       else{

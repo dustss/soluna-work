@@ -127,13 +127,13 @@ function fileForm(action,id){
   const meta={asUser:me.id,id,version:f?.version};
   if(action==='file-upload'){
     form(action,'上传文件',`<label>选择文件<input type="file" name="files" multiple required></label>
-      <small>最多 6 个文件，共 25 MB。本次上传共用所选范围，之后可分别调整。</small>`+
+      <small>最多 ${uploadLimits.count} 个文件，合计 ${uploadLimits.mb} MB。本次上传共用所选范围，之后可分别调整。</small>`+
       fileAudienceFields(),meta,'上传');
   }else if(!f)return;
   else if(action==='file-edit'){
     form(action,'管理文件',fileSummary(f,false)+
       `<label>文件名<input name="filename" value="${esc(f.filename)}" maxlength="160" required></label>
-      <label>替换文件（选填，限 25 MB）<input type="file" name="files"></label>`+
+      <label>替换文件（选填，限 ${uploadLimits.mb} MB）<input type="file" name="files"></label>`+
       (f.event&&f.replaced?`<a href="/files/${id}/original" download>下载任务最初提交的原件</a>`:'')+
       fileAudienceFields(f)+
       (f.event?'<small>仅调整这个文件。单独授权不会公开来源任务，也不会随任务权限变化。替换会同步到任务详情，原件保留。</small>':'')+
@@ -150,7 +150,7 @@ function fileForm(action,id){
   el.files.onchange=()=>{
     const files=[...el.files.files];
     const error=files.some(file=>!file.size)?'请选择非空文件。':
-      files.length>6||files.reduce((total,file)=>total+file.size,0)>25*1024**2?'每次最多 6 个文件，共 25 MB。':'';
+      uploadLimits.exceeded(files)?'每次'+uploadLimits.summary+'。':'';
     el.files.setCustomValidity(error);
     formEl.querySelector('.error').textContent=error;
     if(f&&!error&&el.filename.value===previous){

@@ -7,7 +7,7 @@ import {spawn} from 'node:child_process';
 import {once} from 'node:events';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
-import {mkdtempSync,rmSync} from 'node:fs';
+import {mkdtempSync,rmSync,truncateSync,writeFileSync} from 'node:fs';
 
 test('粘贴路径按授权范围添加原件，提交前不外发，支持撤销、切换、粘贴和拖放',async t=>{
   const {chromium}=createRequire(import.meta.url)(process.env.STATION_TEST_PLAYWRIGHT||'playwright');
@@ -54,6 +54,15 @@ test('粘贴路径按授权范围添加原件，提交前不外发，支持撤�
   await p.goto(origin);
   await click('[data-a=demo][data-id=lin]');
   await click('[data-a=progressTalk][data-id="2"]');
+  const large=join(dir,'大附件.bin');
+  writeFileSync(large,'test');
+  truncateSync(large,200*1024**2);
+  await loc(form+'[name=files]').setInputFiles(large);
+  assert.match(await selected.innerText(),/大附件/);
+  await paste(field,'',['追加.txt'],true);
+  assert.equal(await selected.count(),1);
+  assert.match(await loc('#toast').innerText(),/200 MB/);
+  await click(form+'[data-remove-file]');
   const filename='聊天 记录.zip',path="/Users/example/Library/Containers/Demo/Data/Cache/Files/month/sub/"+filename;
   const quoted="'"+path+"'";
   const payload=[80,75,5,6,...Array(18).fill(0)];

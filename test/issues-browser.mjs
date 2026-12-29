@@ -75,9 +75,16 @@ test('售后问题单双端开单、附件、全员查阅、转交、退回与�
     assert.equal(await field(sales,key).count(),0);
   const original='客户 A 说 L3 批次 BT-123 拆箱发现两套样品各少一件，请安排补寄。';
   await field(sales,'original').fill(original);
+  await field(sales,'files').setInputFiles({name:'包装视频.mp4',mimeType:'video/mp4',buffer:Buffer.from('demo video')});
   await field(sales,'files').setInputFiles({name:'装箱单.txt',mimeType:'text/plain',buffer:Buffer.from('sample content')});
   await capture(sales,'create');
+  const previewRequest=sales.waitForRequest(r=>r.url()===origin+'/api/issues/preview');
   await preview(sales);
+  const sent=(await previewRequest).postDataBuffer().toString();
+  assert(!sent.includes('包装视频.mp4')&&!sent.includes('demo video'));
+  assert.match(sent,/"fileNumbers":\[2\]/);
+  assert.match(await sales.locator('.issueRead').first().innerText(),/附件 1.*包装视频.*仅保存原件/);
+  assert.match(await sales.locator('.issueRead').last().innerText(),/附件 2.*装箱单.*已提取文字/);
   await capture(sales,'preview');
   await sales.locator('.issueConfirm .footer .outline').click();
   assert.equal(await field(sales,'original').inputValue(),original);
@@ -89,6 +96,7 @@ test('售后问题单双端开单、附件、全员查阅、转交、退回与�
   await sales.locator('#editIssueText').click();
   assert.match(await sales.locator('.issueSheet').innerText(),/请保留包装/);
   await save(sales);
+  assert.equal(await sales.locator('.issueDetail a.file').filter({hasText:'包装视频.mp4'}).count(),1);
   await capture(sales,'sales');
   await act(sales,'supplement');
   const png=await sales.screenshot({clip:{x:0,y:0,width:80,height:48}});

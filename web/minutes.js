@@ -146,7 +146,7 @@ function meetingClick(a,id){
       return form('meetingNote',result?'补充交付结果':'补充事件','<b>'+esc(m.title||'未归类资料')+'</b>'+
         input('实际发生时间 · 北京时间','happened',S.now.slice(0,16),'datetime-local')+
         area(result?'交付的内容、去向与证明':'发生了什么，后续需要谁跟进？','body')+
-        '<label>附件 · 仅管理员可见<input type="file" name="files" multiple></label><p>记入会议历史。正式任务仍需按约定提交成果。</p>',
+        `<label>${uploadLimits.summary} · 仅管理员可见<input type="file" name="files" multiple></label><p>记入会议历史。正式任务仍需按约定提交成果。</p>`,
         {meeting:m.id,kind:result?'result':'event'},'添加记录');
     }
     case 'meetingHistory':return pop('导入历史',S.batches.map(b=>`<article class="entry"><b>${esc(b.original)}</b><p>${esc(b.imported.replace('T',' '))} · ${b.actor?nameOf(b.actor):'本机初始化'}</p>

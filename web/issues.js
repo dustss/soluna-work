@@ -103,7 +103,7 @@ const issuePage=(()=>{
   function downloads(e){
     return e.files.map(f=>{
       const type=mediaTypes.get(f.filename.split('.').pop().toLowerCase());
-      const link=`<a class="file" href="/issue-files/${f.id}" download>${ic('Paperclip')}${esc(f.filename)} · ${Math.ceil(f.bytes/1024)} KB${ic('Download')}</a>`;
+      const link=`<a class="file" href="/issue-files/${f.id}" download>${ic('Paperclip')}${esc(f.filename)} · ${fileSize(f.bytes)}${ic('Download')}</a>`;
       if(!type)return link;
       return `<div class="issueMedia">${link}<details data-type="${type}"><summary>查看${type.startsWith('image')?'图片':'视频'}</summary></details></div>`;
     }).join('');
@@ -251,7 +251,7 @@ const issuePage=(()=>{
     return `<label class="issueAssign">${r?'新负责人':'负责人'}<select name="owner" required>${option('','请选择负责人')+opts}</select></label>`;
   }
   const upload=`<label>附件（选填）<input type="file" name="files" multiple>
-    <small>最多 6 个，共 25 MB。问题单和附件全员可见，请隐去客户隐私。</small></label>`;
+    <small>${uploadLimits.summary}。问题单和附件全员可见，请隐去客户隐私。</small></label>`;
   const audience=reviewer=>`<div class="issueNotice">${ic('Users')}全员可见<span>${ic('ShieldCheck')} ${name(reviewer)}验收</span></div>`;
   function personOptions(selected,exclude){
     return S.people.filter(p=>p.active&&p.id!==exclude).map(p=>
@@ -351,7 +351,7 @@ const issuePage=(()=>{
       <textarea id="issueSource" name="${supplement?'body':'original'}" maxlength="60000"
         placeholder="把客户原话、聊天记录和已尝试的处理办法贴在这里，也可以直接粘贴截图。"></textarea>
       <div class="issuePicked"></div>
-      <div class="between issueAdd"><label class="btn outline">${ic('Paperclip')}添加附件<input type="file" multiple aria-label="添加附件" name="files"></label><small>图片、视频、文档等 · 最多 6 个，共 25 MB</small></div>
+      <div class="between issueAdd"><label class="btn outline">${ic('Paperclip')}添加附件<input type="file" multiple aria-label="添加附件" name="files"></label><small>图片、视频、文档等 · ${uploadLimits.summary}</small></div>
     </div>`;
   }
   function composeIssue(draft={}){
@@ -377,12 +377,12 @@ const issuePage=(()=>{
     f.attachments=[...(draft.files||[])];
     const showFiles=()=>{
       f.querySelector('.issuePicked').innerHTML=f.attachments.map((file,i)=>`<div>
-        ${ic('Paperclip')}<span>${esc(file.name)}<small>${Math.ceil(file.size/1024)} KB</small></span>
+        ${ic('Paperclip')}<span>${esc(file.name)}<small>${fileSize(file.size)}</small></span>
         <button type="button" class="icon" aria-label="移除附件 ${i+1}" data-remove="${i}">${ic('X')}</button></div>`).join('');
     };
     const add=files=>{
       const next=f.attachments.concat([...files].filter(file=>file.size));
-      if(next.length>6||next.reduce((total,file)=>total+file.size,0)>25*1024**2)return notify('最多 6 个附件，共 25 MB。请分批补充。');
+      if(uploadLimits.exceeded(next))return notify(uploadLimits.summary+'。请分批补充。');
       f.attachments=next;showFiles();
     };
     showFiles();
@@ -411,8 +411,13 @@ const issuePage=(()=>{
     const original=f.elements.original.value;
     if(!original.trim()&&!f.attachments.length){f.elements.original.focus();return notify('请填写问题描述或添加有文字的附件。')}
     const files=f.attachments,body=new FormData(),cancel=new AbortController();
-    body.set('data',JSON.stringify({original,asUser:f.meta.asUser}));
-    for(const file of files)body.append('files',file);
+    const fileNumbers=[];
+    for(const [i,file] of files.entries()){
+      if(!uploadLimits.forIssueText(file))continue;
+      fileNumbers.push(i+1);
+      body.append('files',file);
+    }
+    body.set('data',JSON.stringify({original,asUser:f.meta.asUser,fileNumbers}));
     const busy=f.querySelector('.issueBusy'),error=f.querySelector('.error');
     const controls=[...f.elements].filter(el=>!busy.contains(el));
     busy.hidden=false;error.textContent='';saving=true;
@@ -422,7 +427,8 @@ const issuePage=(()=>{
     try{
       const result=await request('issues/preview',body,cancel.signal);
       if(!result||!f.isConnected)return;
-      confirmation(f,original,files,result);
+      const read=files.map((_,i)=>result.read[fileNumbers.indexOf(i+1)]||{usable:false,note:'仅保存原件，不参与文字提取'});
+      confirmation(f,original,files,{...result,read});
     }catch(e){
       if(cancel.signal.aborted)return;
       error.textContent=e.message;

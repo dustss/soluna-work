@@ -61,6 +61,7 @@ function show(html,drawer=false){
   if(dock)app.querySelector(`tr[data-task="${cur}"]`)?.classList.add('activeTask');
 }
 async function request(path,body,signal){
+  if(body instanceof FormData&&uploadLimits.exceeded(body.getAll('files')))throw Error('每批'+uploadLimits.summary+'。');
   const res=await fetch('/api/'+path,{signal,method:body?'POST':'GET',headers:{'X-Soluna':'1',...(body instanceof FormData?{}:{'Content-Type':'application/json'})},body:body instanceof FormData?body:body?JSON.stringify(body):undefined});
   const obj=await res.json();
   if(res.status===401){login(obj.demo,obj.accepting,'',{direct:obj.direct,wecom:obj.wecom,wecomOnly:obj.wecomOnly,wecomPair:obj.wecomPair,adminLogin:obj.adminLogin});return null}
@@ -253,7 +254,7 @@ const area=(label,key,val='',needed=true,placeholder='')=>`<label>${label}<texta
 const option=(v,l,selected)=>`<option value="${v}" ${String(v)===String(selected)?'selected':''}>${esc(l)}</option>`;
 const peopleOptions=(id,list=S.people)=>list.filter(p=>p.active).map(p=>option(p.id,fullName(p)+(S.direct?' · 站内 #'+p.id:' · '+p.team),id)).join('');
 const sel=(label,k,opts)=>`<label>${label}<select name="${k}">${opts}</select></label>`;
-const uploads=()=>`<label>附件 · 最多 6 个，合计 25 MB<input type="file" name="files" multiple></label><label class="check"><input type="checkbox" name="restricted">附件仅任务相关成员与管理者可见</label>`;
+const uploads=()=>`<label>${uploadLimits.summary}<input type="file" name="files" multiple></label><label class="check"><input type="checkbox" name="restricted">附件仅任务相关成员与管理者可见</label>`;
 const tick=(key,label)=>`<label class="check"><input type="checkbox" name="${key}">${label}</label>`;
 function form(a,title,fields,meta={},submit='确认'){
   const previous=cur;

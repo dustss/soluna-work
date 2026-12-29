@@ -4,6 +4,7 @@ import {extname,join} from 'node:path';
 import {check,requireThat} from './checks.mjs';
 import {modelConfig,queryStructuredModel} from './draft-model.mjs';
 import {WorkQueue} from './assistant/capacity.mjs';
+import uploadLimits from './web/upload-limits.js';
 
 const readers=new WorkQueue(2,8,45000);
 const maxText=60000;
@@ -44,6 +45,7 @@ async function pdfText(bytes,signal){
   return pages.join('\n');
 }
 async function fileText(file,signal){
+  if(!uploadLimits.forIssueText(file))return '';
   const ext=extname(file.name).slice(1).toLowerCase();
   const bytes=Buffer.from(await file.arrayBuffer());
   if(['txt','md','csv','tsv','log','srt','vtt','json'].includes(ext)){
@@ -84,6 +86,10 @@ const quantity=/(?<![a-z0-9])\d+(?:\.\d+)?\s*(?:个|台|件|套(?!装)|盒|箱|�
 
 export async function previewIssue(p,files,user,signal,query=queryStructuredModel,config=modelConfig()){
   const text=typeof p.original==='string'?p.original.trim():'';
+  // The client can omit original-only files from the preview. Keep the numbering shown at confirmation.
+  const numbers=p.fileNumbers??files.map((_,i)=>i+1);
+  check(Array.isArray(numbers)&&numbers.length===files.length&&numbers.every((n,i)=>
+    Number.isInteger(n)&&n>(i?numbers[i-1]:0)&&n<=uploadLimits.count),'请重新选择附件。');
   check(text.length<=maxText,'原文最多 6 万字，请精简后重试。');
   check(text||files.length,'请粘贴问题描述或添加有文字的附件。');
   requireThat(config?.key,'当前未连接 AI，可以先按原文建单。',503);
@@ -101,7 +107,7 @@ export async function previewIssue(p,files,user,signal,query=queryStructuredMode
         (content?'超出字数，仅保留原件':'未读到文字，仅保留原件')});
       if(usable){
         total+=content.length;
-        attachments.push({index:index+1,text:content});
+        attachments.push({index:numbers[index],text:content});
       }
     }
     return {attachments,read};

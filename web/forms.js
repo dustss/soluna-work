@@ -252,7 +252,7 @@ function updateForm(t,lockedMode=''){
     <label class="check" hidden><input type="checkbox" name="restricted">附件仅任务相关成员与管理者可见</label>
     <div class="error" role="alert"></div>
     <div class="between updateBar">
-      <label class="btn ghost attachFile">${ic('Paperclip')}添加附件<input type="file" name="files" multiple></label>
+      <label class="btn ghost attachFile" title="${uploadLimits.summary}">${ic('Paperclip')}添加附件<input type="file" name="files" multiple></label>
       <button class="btn primary" type="submit"></button>
     </div></div></form>`;
 }
@@ -314,8 +314,8 @@ function bindUpdate(t,mode='progress',persist=true){
   };
   const addFiles=selected=>{
     const files=[...f.attachments,...selected];
-    if(files.length>6||files.reduce((n,file)=>n+file.size,0)>25*1024*1024){
-      error.textContent='本次选择未添加。最多 6 个附件，合计 25 MB。';return;
+    if(uploadLimits.exceeded(files)){
+      error.textContent='本次选择未添加。'+uploadLimits.summary+'。';return;
     }
     if(files.some(file=>!file.size)){error.textContent='本次选择含空文件，请重新选择。';return}
     f.attachments=files;

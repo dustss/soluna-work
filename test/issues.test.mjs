@@ -184,6 +184,23 @@ test('只有管理可以配置按指定人、人员或部门随机分配，变�
   assert.equal(issuePolicy(s,who(1)).owner,1);
 });
 
+test('售后大附件只保存原件，整理保留其他附件的原序号',async()=>{
+  let opened=false;
+  const large={name:'大文件.pdf',size:200*1024**2,arrayBuffer(){opened=true;throw Error()}};
+  const text=new File(['待核对'],'记录.txt');
+  const preview=(fileNumbers,files)=>previewIssue({original:'核对包装',fileNumbers},files,1,undefined,async(_,prompt,input)=>{
+    assert.deepEqual(input.attachments,[{index:2,text:'待核对'}]);
+    return {title:'核对包装',problem:'请核对包装记录'};
+  },{key:'test'});
+  const result=await preview([2],[text]);
+  assert.deepEqual(result.read.map(r=>r.usable),[true]);
+  const fallback=await preview(undefined,[large,text]);
+  assert.equal(opened,false);
+  assert.deepEqual(fallback.read.map(r=>r.usable),[false,true]);
+  await assert.rejects(preview([7],[text]),blocked(400));
+  await assert.rejects(preview([1,1],[text,text]),blocked(400));
+});
+
 test('整理只发原文与可识别的附件文字，复核更正信息，不让模型决定人员或自动关单',async()=>{
   const original='客户说少 3 件，后更正为少 2 件。';
   const files=[new File(['未读取的内容'],'视频.mp4'),new File(['批次 B4'],'聊天记录.txt')];

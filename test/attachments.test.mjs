@@ -1,6 +1,23 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import attachments from '../web/attachments.js';
+import limits from '../web/upload-limits.js';
+import {readFileSync} from 'node:fs';
+
+test('附件按整批计算，单个或六个合计恰好 200 MB 可提交，超一字节或第七个拦截',()=>{
+  const max=200*1024**2;
+  const exceeds=(...sizes)=>limits.exceeded(sizes.map(size=>({size})));
+  assert.equal(exceeds(max),false);
+  assert.equal(exceeds(max+1),true);
+  assert.equal(exceeds(max-5,1,1,1,1,1),false);
+  assert.equal(exceeds(max-4,1,1,1,1,1),true);
+  assert.equal(exceeds(1,1,1,1,1,1,1),true);
+  assert.match(limits.summary,/6 个附件.*200 MB/);
+  const caddy=readFileSync(new URL('../ops/Caddyfile',import.meta.url),'utf8');
+  assert.match(caddy,/@attachments path \/api\/action \/api\/files \/api\/issues \/api\/issues\/preview/);
+  const cap=caddy.match(/request_body @attachments \{\s+max_size (\d+)\s+\}/);
+  assert.equal(Number(cap[1]),max+1024**2);
+});
 
 test('完整路径保留引号内部的空格、中文和文件名，支持 Finder、终端和本地文件 URI',()=>{
   const file='/Users/sample/Library/Containers/Example/Data/Caches/Files/month/batch/聊天 记录.zip';

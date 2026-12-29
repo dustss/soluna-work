@@ -1,6 +1,7 @@
 import {createServer} from 'node:http';
 import {randomUUID,createHash} from 'node:crypto';
-import {createReadStream,readFileSync,writeFileSync,unlinkSync,statSync,statfsSync} from 'node:fs';
+import {createReadStream,readFileSync,unlinkSync,statSync,statfsSync} from 'node:fs';
+import {open} from 'node:fs/promises';
 import {join,resolve} from 'node:path';
 import {openStore,token} from './db.mjs';
 import {callbackHost,callbackPath,appCallbackPath,receive,receiveApplication} from './wecom/protocol.mjs';
@@ -9,6 +10,7 @@ import {startDelivery} from './wecom/delivery.mjs';
 import {panelRedirect,panelData} from './wecom/panel.mjs';
 import {clearFlow} from './wecom/login.mjs';
 import stationEntry from './web/entries.js';
+import uploadLimits from './web/upload-limits.js';
 import {directInUse,directPhase} from './wecom/direct.mjs';
 import {clearLink} from './wecom/link.mjs';
 import {act,state,InputError,requireThat} from './work.mjs';
@@ -110,7 +112,7 @@ if(production&&direct)startDelivery(s,wx);
 setInterval(staff.purge,60000).unref();
 const hasWecomSessions=!!s.get("SELECT 1 FROM sqlite_master WHERE type='table' AND name='wx_session'");
 const types={'/workbench.html':'text/html','/workbench.css':'text/css','/workbench.js':'text/javascript',
-  '/attachments.js':'text/javascript',
+  '/upload-limits.js':'text/javascript','/attachments.js':'text/javascript',
   '/library.js':'text/javascript','/issues.js':'text/javascript','/issues.css':'text/css',
   '/directory.js':'text/javascript','/staff.js':'text/javascript','/staff.css':'text/css','/':'text/html','/station.js':'text/javascript','/minutes.js':'text/javascript','/forms.js':'text/javascript',
   '/entries.js':'text/javascript','/deadlines.js':'text/javascript','/task-table.js':'text/javascript','/task-table.css':'text/css',
@@ -141,7 +143,10 @@ async function credentialWork(fn){
   try{return await fn()}finally{passwordJobs--}
 }
 if(!direct)expireRequests(s);
-let uploading=0,revision=Date.now();
+// FormData buffers files. Bound the total in flight as well as the request count.
+const formOverhead=1024**2,uploadCap=uploadLimits.bytes+formOverhead;
+const uploadBudget=256*1024**2;
+let uploading=0,uploadBytes=0,revision=Date.now();
 function runSchedules(){
   try{if(dispatchDue(s,!!wx?.identity?.direct))revision++}
   catch(e){console.error('定时派发失败，将重试',e.code||e.name)}
@@ -153,22 +158,25 @@ setInterval(()=>{
   if(!direct&&expireRequests(s))revision++;
   for(const [ip,v] of clients) if(v.until<Date.now())clients.delete(ip);
 },900000).unref();
-async function decode(req,jsonCap=req.url==='/api/workflows'?524288:65536){
-  const size=Number(req.headers['content-length']),cap=26*1024*1024;
-  requireThat(size>0&&size<=cap,'请求为空或文件总计超过 25 MB',413);
-  const chunks=[];let total=0;
-  for await(const c of req){total+=c.length;requireThat(total<=cap,'请求太大',413);chunks.push(c)}
-  const data=Buffer.concat(chunks);
+async function decode(req,jsonCap=req.url==='/api/workflows'?524288:65536,formCap=0){
+  const size=Number(req.headers['content-length']);
   const type=req.headers['content-type']||'';
+  const multipart=type.startsWith('multipart/form-data');
+  requireThat(size>0&&(multipart?size<=formCap:size<jsonCap),
+    multipart&&formCap===uploadCap?'每批'+uploadLimits.summary:'请求为空或内容过大',413);
   try{
-    if(type.startsWith('application/json')&&size<jsonCap)return [JSON.parse(data.toString()),[]];
-    if(type.startsWith('multipart/form-data')){
-      const form=await new Response(data,{headers:{'content-type':type}}).formData();
+    if(type.startsWith('application/json'))return [await new Response(req).json(),[]];
+    if(multipart){
+      // Node enforces Content-Length on the incoming stream. Avoid another full body copy.
+      const form=await new Response(req,{headers:{'content-type':type}}).formData();
+      const data=form.get('data');
+      requireThat(typeof data==='string'&&Buffer.byteLength(data)<=formOverhead,'请缩短表单内容',413);
       const selected=form.getAll('files');
+      requireThat(selected.every(f=>f instanceof File),'请选择文件',400);
       if(req.url.split('?')[0]==='/api/files')requireThat(selected.every(f=>f.size>0),'不能上传空文件',400);
       const files=selected.filter(f=>f.size);
-      requireThat(files.length<=6&&files.reduce((n,f)=>n+f.size,0)<=25*1024*1024,'每次最多 6 个附件，共 25 MB',413);
-      return [JSON.parse(form.get('data')),files];
+      requireThat(!uploadLimits.exceeded(files),'每批'+uploadLimits.summary,413);
+      return [JSON.parse(data),files];
     }
   }catch(e){if(e instanceof InputError)throw e}
   throw new InputError('无法识别请求内容');
@@ -179,7 +187,14 @@ const server=createServer(async(req,res)=>{
     res.end(JSON.stringify(data));
   };
   const created=[];
-  let busy=false;
+  let reserved=0;
+  const decodeUpload=jsonCap=>{
+    const size=Number(req.headers['content-length']);
+    requireThat(size>0&&size<=uploadCap,'每批'+uploadLimits.summary,413);
+    requireThat(uploading<8&&uploadBytes+size<=uploadBudget,'正在处理其他上传，请稍后重试。',429);
+    reserved=size;uploadBytes+=size;uploading++;
+    return decode(req,jsonCap,uploadCap);
+  };
   try{
     res.setHeader('Cache-Control','no-store');
     res.setHeader('X-Content-Type-Options','nosniff');
@@ -390,10 +405,9 @@ const server=createServer(async(req,res)=>{
     }
     if(post&&path==='/api/issues/preview'){
       requireThat(issueAI,'当前未连接 AI，可以先按原文建单。',503);
-      requireThat(uploading<8,'请稍后重试',429);busy=true;uploading++;
       limit('draft:'+me.id,40);
       limit('draft-total',900,3600000);
-      const [p,files]=await decode(req,512000);
+      const [p,files]=await decodeUpload(512000);
       const verify=()=>requireThat(current()?.id===me.id&&p?.asUser===me.id,'账号已变化，请重新打开问题单。',409);
       verify();
       const cancel=new AbortController();
@@ -455,7 +469,7 @@ const server=createServer(async(req,res)=>{
     }
     if(post&&(path==='/api/import/preview'||path==='/api/import/confirm')){
       requireThat(me.manager&&!demo,'真实会议纪要仅限独立工作区管理员导入');
-      const [p,files]=await decode(req);
+      const [p,files]=await decode(req,undefined,12_000_000+formOverhead);
       requireThat(files.length===1&&/\.xlsx$/i.test(files[0].name),'请选择一份 .xlsx 文件',400);
       const bytes=Buffer.from(await files[0].arrayBuffer()),book=await readMinutes(bytes);
       const actor=current();
@@ -491,7 +505,7 @@ const server=createServer(async(req,res)=>{
       limit('staff:'+me.id,60);
       requireThat(+req.headers['content-length']<=(upload?4*1024**2+16384:65535),'文件过大或修改内容过长。',413);
       requireThat(req.headers['content-type']?.startsWith(upload?'multipart/form-data':'application/json'),'请求格式不正确。',400);
-      const [p,files]=await decode(req);
+      const [p,files]=await decode(req,undefined,4*1024**2+16384);
       if(upload){
         requireThat(files.length===1,'请选择一份员工通讯录。',400);
         const book=await readStaff(files[0].name,Buffer.from(await files[0].arrayBuffer()));
@@ -555,8 +569,7 @@ const server=createServer(async(req,res)=>{
     if(post&&['/api/action','/api/issues','/api/files'].includes(path)){
       const library=path==='/api/files';
       if(library)requireThat(me.manager,'仅管理员可以管理文件');
-      requireThat(uploading<8,'请稍后重试',429);busy=true;uploading++;
-      const [p,attachments]=await decode(req);
+      const [p,attachments]=await decodeUpload();
       requireThat(p&&typeof p==='object'&&typeof p.action==='string','请填写操作内容',400);
       const issue=path==='/api/issues';
       if(library)requireThat(p.action.startsWith('file-')&&!p.dialogue&&p.asUser===me.id,'请重新打开文件库',409);
@@ -564,7 +577,12 @@ const server=createServer(async(req,res)=>{
       if(p.action==='publishDrafts'||p.dialogue)requireThat(draftEnabled,'当前环境未开启草稿发布',404);
       if(p.action==='publishDrafts')requireThat(p.dialogue?.id,'请先整理并核对任务');
       if(p.dialogue)requireThat(!['meetingNote','meetingPublish','meetingRevise','meetingNew','meetingDelete'].includes(p.action));
+      if(attachments.length){
+        const disk=statfsSync(dir);
+        requireThat(disk.bavail*disk.bsize>2*1024**3+uploadBytes,'磁盘可用容量不足，请联系管理员',507);
+      }
       if(p.action==='meetingNote'){
+        requireThat(me.manager);
         const uploads=[];
         for(const file of attachments)uploads.push({name:file.name.slice(0,150),bytes:Buffer.from(await file.arrayBuffer())});
         const person=current();
@@ -572,15 +590,12 @@ const server=createServer(async(req,res)=>{
         const result=s.tx(()=>act(s,person,p,[],demo,uploads));
         revision++;return send(result);
       }
-      if(attachments.length){
-        const disk=statfsSync(dir);
-        requireThat(disk.bavail*disk.bsize>2*1024**3,'磁盘可用容量不足，请联系管理员',507);
-      }
       for(const file of attachments){
         if(library)requireThat(file.name.length<=160,'文件名最多 160 字，请缩短后上传',400);
         const key=randomUUID(),filename=file.name.replace(/[\\/\x00-\x1f\x7f]/g,'_').slice(0,160);
-        writeFileSync(join(dir,'files',key),new Uint8Array(await file.arrayBuffer()),{flag:'wx'});
+        const output=await open(join(dir,'files',key),'wx');
         created.push({filename,key,bytes:file.size});
+        try{await output.writeFile(file.stream())}finally{await output.close()}
       }
       const person=current();requireThat(person,'请重新登录',401);
       if(p.dialogue&&created.length)requireThat(!s.get(`SELECT 1 FROM conversations c JOIN conversation_turns m ON m.thread=c.id AND m.revision=c.revision
@@ -594,7 +609,7 @@ const server=createServer(async(req,res)=>{
     for(const f of created)try{unlinkSync(join(dir,'files',f.key))}catch{}
     if(!(e instanceof InputError))console.error(e.code||e.name);
     if(!res.headersSent)send({error:e instanceof InputError?e.message:'操作未完成，请刷新重试'},e.status||500);
-  }finally{if(busy)uploading--}
+  }finally{if(reserved){uploading--;uploadBytes-=reserved}}
 });
 server.listen(port,'127.0.0.1',()=>{
   runSchedules();
