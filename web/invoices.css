@@ -108,3 +108,27 @@
  .ivTabs span{padding:2px}
  .ivRow time{max-width:105px}
 }
+
+.ivTools{justify-content:flex-end}
+.ivForm .ivPicker{position:relative;display:grid;justify-items:center;gap:5px;background:#f4f9f5;color:var(--green);padding:24px 10px;border-radius:12px;border:1px dashed #93b6a4;cursor:pointer}
+.ivPicker:focus-within,.ivForm .ivPicker.over{outline:2px solid #70bfa4;background:#e5f3e9}
+.ivPicker .ic{width:28px;height:28px;margin:0 0 4px}
+.ivPicker small,.ivQueue small{font-size:13px;color:var(--muted)}
+.ivForm .ivPicker input{position:absolute;inset:0;opacity:0;width:100%;height:100%;cursor:pointer}
+.ivForm [hidden]{display:none!important}
+.ivProgress:empty{display:none}
+.ivProgress,.ivResults strong{color:var(--green);font-size:14px}
+.ivQueue{min-width:0;max-height:26vh;overflow:auto;border:1px solid var(--line);border-radius:10px;font-size:14px}
+.ivQueue>div{padding:10px 14px;display:grid;gap:4px}
+.ivQueue>div+div{border-top:1px solid var(--line)}
+.ivResults .ivQueue{max-height:49vh}
+.ivResults .ivLine{gap:5px;font-size:13px;color:var(--green)}
+.ivResults .ivLine>:first-child{margin-right:auto}
+.ivResults .btn{font-size:13px;padding:7px 10px;text-decoration:none}
+.ivResults .ivCheck{color:#a46120}
+@media(max-width:630px){
+ .ivTools{width:100%;justify-content:flex-start}
+ #invoiceDesk .ivTools .btn{font-size:13px;padding:8px 12px;min-height:38px}
+ .ivResults .ivFoot .btn{padding:7px 9px}
+ .ivQueue>div{padding:10px}
+}

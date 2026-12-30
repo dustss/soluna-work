@@ -151,7 +151,12 @@ def save_file(data,typ):
             tmp.write(data)
             tmp.flush()
             os.fsync(tmp.fileno())
-            os.link(tmp.name,dest)
+            try:
+                os.link(tmp.name,dest)
+            except FileExistsError:
+                # The mailbox worker and a manual upload may finish together.
+                if hashlib.sha256(dest.read_bytes()).hexdigest()!=digest:
+                    raise OSError("file")
         finally:
             os.unlink(tmp.name)
     return digest
@@ -221,36 +226,91 @@ def parts(message):
             yield from parts(child)
 
 
-def archive(db, msg, received, account):
+def is_pdf(data):
+    return data[:1024].lstrip().startswith(b'%PDF-') and b'%%EOF' in data[-4096:]
+
+
+def save_entry(db, data, name, typ, mime, rule, received, sender, account, subject='', href='', classification=None):
+    """Mail and uploads share immutable blobs, classification and name assignment."""
+    digest=save_file(data,typ)
+    source=hashlib.sha256((('link:' if typ=='link' else 'remote:')+href).encode()).hexdigest() if href else digest
+    name=safe_name(name) or "邮件附件"
+    existing=db.execute("SELECT id,subject,received,sender FROM entries WHERE source=? OR (sha=? AND type=?) LIMIT 1",
+                        (source,digest,typ)).fetchone()
+    if existing:
+        if account and typ=="pdf" and not existing["subject"] and received==existing["received"] and sender==existing["sender"]:
+            with db:
+                db.execute("""UPDATE entries SET subject=?,name=?,filename=CASE WHEN kind='other' THEN ? ELSE filename END
+                              WHERE id=? AND account=? AND rev=0""",(subject,name,name,existing["id"],account))
+        return existing["id"],True
+    result=classification or (classify(file_path(typ,digest),name) if typ=='pdf' else None)
+    with db:
+        inserted=db.execute("""INSERT INTO entries(received,sender,name,filename,bytes,sha,account,type,mime,href,subject,kind,rule,source)
+            VALUES(?,?,?,?,?,?,?,?,?,?,?,'other',?,?) ON CONFLICT(source) DO NOTHING""",
+            (received,sender,name,name,len(data),digest,account,typ,mime,href,subject,'待分类' if result else rule,source))
+        if not inserted.rowcount:
+            return db.execute("SELECT id FROM entries WHERE source=?",(source,)).fetchone()[0],True
+        key=inserted.lastrowid
+        if result:
+            assign(db,key,result)
+    return key,False
+
+
+def upload_pdf(db, data, job):
+    if len(data)!=job["bytes"] or not is_pdf(data):
+        return {"error":"invalidPdf"}
+    key,duplicate=save_entry(db,data,job["name"],"pdf","application/pdf","待分类",job["received"],"手动上传","")
+    return {"id":key,"duplicate":duplicate}
+
+
+def pdf_result(db, data, name):
+    digest=hashlib.sha256(data).hexdigest()
+    current=db.execute("SELECT kind,rule FROM entries WHERE sha=? AND type='pdf'", (digest,)).fetchone()
+    if current:
+        # A duplicate or a manually corrected invoice still takes priority
+        # over all of the other attachments in this message.
+        return dict(current)
+    with tempfile.NamedTemporaryFile(dir='pdf') as tmp:
+        tmp.write(data)
+        tmp.flush()
+        return classify(Path(tmp.name),name)
+
+
+def archive(db, msg, received, account, candidates_only=False):
     sender=clean(parseaddr(str(msg.get("From","")))[1]) or "未知发件人"
     subject=clean(msg.get("Subject",""))
     added=duplicates=invalid=0
     body=Body()
-    attached=False
-    def store(data,name,typ,mime,rule,href=''):
+    def store(data,name,typ,mime,rule,href='',classification=None):
         nonlocal added,duplicates
-        digest=save_file(data,typ)
-        source=hashlib.sha256((('link:' if typ=='link' else 'remote:')+href).encode()).hexdigest() if href else digest
-        name=safe_name(name) or "邮件附件"
-        existing=db.execute("SELECT id,subject,received,sender FROM entries WHERE source=? OR (sha=? AND type=?) LIMIT 1",
-                            (source,digest,typ)).fetchone()
-        if existing:
-            # Restore old names and subjects only on a matching source message.
-            if typ=="pdf" and not existing["subject"] and received==existing["received"] and sender==existing["sender"]:
-                with db:
-                    db.execute("""UPDATE entries SET subject=?,name=?,filename=CASE WHEN kind='other' THEN ? ELSE filename END
-                                  WHERE id=? AND account=? AND rev=0""",(subject,name,name,existing["id"],account))
+        _,duplicate=save_entry(db,data,name,typ,mime,rule,received,sender,account,subject,href,classification)
+        if duplicate:
             duplicates+=1
-            return
-        result=classify(file_path(typ,digest),name) if typ=='pdf' else None
-        with db:
-            key=db.execute("""INSERT INTO entries(received,sender,name,filename,bytes,sha,account,type,mime,href,subject,kind,rule,source)
-                VALUES(?,?,?,?,?,?,?,?,?,?,?,'other',?,?)""",
-                (received,sender,name,name,len(data),digest,account,typ,mime,href,subject,'待分类' if result else rule,source)).lastrowid
-            if result:
-                assign(db,key,result)
-        added+=1
+        else:
+            added+=1
+
+    # Determine the policy for the whole message first, irrespective of
+    # attachment order. Never store a companion file before seeing its PDF.
+    documents=[]
+    rest=[]
     for part in parts(msg):
+        name=str(part.get_filename() or '')
+        if not part.is_multipart() and (name.lower().endswith('.pdf') or part.get_content_type()=='application/pdf'):
+            data=part.get_payload(decode=True)
+            if data and is_pdf(data):
+                name=name or '邮件附件.pdf'
+                documents.append((data,name,pdf_result(db,data,name)))
+                continue
+        rest.append(part)
+    bills=[doc for doc in documents if doc[2]['kind']=='invoice']
+    if not bills and candidates_only:
+        return None
+    for data,name,result in bills or documents:
+        store(data,name,'pdf','application/pdf','待分类',classification=result)
+    if bills:
+        return added,duplicates,invalid
+
+    for part in rest:
         mime=part.get_content_type()
         name=str(part.get_filename() or '')
         inline=part.get_content_disposition()=='inline' or bool(part.get('Content-ID'))
@@ -264,8 +324,6 @@ def archive(db, msg, received, account):
             except (LookupError,ValueError,TypeError,AssertionError):
                 invalid+=1
             continue
-        if part.get_content_disposition()=='attachment' or (name and not inline) or (not inline and not mime.startswith('image/')):
-            attached=True
         if part.is_multipart():
             data=part.get_payload(0).as_bytes() if mime=='message/rfc822' else part.as_bytes()
         else:
@@ -275,38 +333,36 @@ def archive(db, msg, received, account):
             continue
         if not name:
             name=('邮件图片' if mime.startswith('image/') else '邮件附件')+(mimetypes.guess_extension(mime) or '.bin')
-        if (name.lower().endswith('.pdf') or (mime=='application/pdf' and not Path(name).suffix)) and data[:1024].lstrip().startswith(b'%PDF-') and b'%%EOF' in data[-4096:]:
-            store(data,name,'pdf','application/pdf','待分类')
-        elif image_type(data):
+        if image_type(data):
             store(data,name,'image',image_type(data),'正文图片' if inline else '图片附件')
         else:
             store(data,name,'file','application/octet-stream','其他附件')
-    if not attached:
-        # Preserve links as UTF-8 text for ZIP export. Never store HTML.
-        for url in body.links:
-            store((url+'\n').encode(),'邮件链接_'+urlsplit(url).hostname+'.txt','link','text/plain','正文链接',url)
-        deadline=time.monotonic()+20
-        for src,label in body.images:
-            if src.lower().startswith("data:image/") and ';base64,' in src[:160]:
+    # Without a confirmed invoice, preserve links and pictures even if there are other attachments.
+    # Preserve links as UTF-8 text for ZIP export. Never store HTML.
+    for url in body.links:
+        store((url+'\n').encode(),'邮件链接_'+urlsplit(url).hostname+'.txt','link','text/plain','正文链接',url)
+    deadline=time.monotonic()+20
+    for src,label in body.images:
+        if src.lower().startswith("data:image/") and ';base64,' in src[:160]:
+            try:
+                data=base64.b64decode(src.split(',',1)[1])
+                if image_type(data):
+                    store(data,'正文图片'+(mimetypes.guess_extension(image_type(data)) or '.png'),'image',image_type(data),'正文图片')
+            except (ValueError,binascii.Error):
+                invalid+=1
+        elif public_url(src):
+            key=hashlib.sha256(('remote:'+src).encode()).hexdigest()
+            if db.execute('SELECT 1 FROM entries WHERE source=?',(key,)).fetchone():
+                continue
+            # Avoid loading arbitrary tracking images. A clearly labelled
+            # QR is retained immediately; other images require a preview click.
+            if time.monotonic()<deadline and re.search(r'二维码|扫码|qr[-_]?code|(?:^|[/_-])qr[.?_/-]',label+' '+src[:512],re.I):
                 try:
-                    data=base64.b64decode(src.split(',',1)[1])
-                    if image_type(data):
-                        store(data,'正文图片'+(mimetypes.guess_extension(image_type(data)) or '.png'),'image',image_type(data),'正文图片')
-                except (ValueError,binascii.Error):
-                    invalid+=1
-            elif public_url(src):
-                key=hashlib.sha256(('remote:'+src).encode()).hexdigest()
-                if db.execute('SELECT 1 FROM entries WHERE source=?',(key,)).fetchone():
+                    data=load_remote(src)
+                except (OSError,ValueError,http.client.HTTPException):
+                    data=None
+                if data:
+                    store(data,'邮件二维码'+(mimetypes.guess_extension(image_type(data)) or '.png'),'image',image_type(data),'邮件二维码',src)
                     continue
-                # Avoid loading arbitrary tracking images. A clearly labelled
-                # QR is retained immediately; other images require a preview click.
-                if time.monotonic()<deadline and re.search(r'二维码|扫码|qr[-_]?code|(?:^|[/_-])qr[.?_/-]',label+' '+src[:512],re.I):
-                    try:
-                        data=load_remote(src)
-                    except (OSError,ValueError,http.client.HTTPException):
-                        data=None
-                    if data:
-                        store(data,'邮件二维码'+(mimetypes.guess_extension(image_type(data)) or '.png'),'image',image_type(data),'邮件二维码',src)
-                        continue
-                store((src+'\n').encode(),'外部图片_'+urlsplit(src).hostname+'.txt','remote','text/plain','外部图片',src)
+            store((src+'\n').encode(),'外部图片_'+urlsplit(src).hostname+'.txt','remote','text/plain','外部图片',src)
     return added,duplicates,invalid

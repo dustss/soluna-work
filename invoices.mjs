@@ -12,6 +12,7 @@ const errors={
   login:'邮箱登录失败，请检查邮箱地址、客户端专用授权码及 IMAP/SMTP 权限。',
   connection:'暂时无法连接腾讯企业邮箱，请稍后重试。',
   storage:'操作未完成，请检查网络、归档目录或剩余空间。',
+  invalidPdf:'文件不是完整的 PDF，请选择原始电子发票 PDF。',
   image:'图片暂时无法保存，请核对来源或在原邮件中查看。',
   smtp:'发件服务器未接受邮件，请核对收件地址或发信限制。',
   worker:'处理未完成，请稍后查看记录。'
@@ -61,13 +62,16 @@ function vault(path){
     }
   };
 }
-function worker(root,job,res){
+function worker(root,job,res,file){
   const child=spawn('python3',['-I','-B',join(import.meta.dirname,'invoice_mail.py')],{
     cwd:root,env:{PATH:process.env.PATH,LANG:'C.UTF-8'},stdio:['pipe','pipe','ignore'],
     timeout:job.action==='verify'?55000:job.action==='image'?35000:['zip','upgrade','sync'].includes(job.action)?600000:180000
   });
   child.stdin.on('error',()=>{});
-  child.stdin.end(JSON.stringify(job));
+  if(file){
+    child.stdin.write(JSON.stringify(job)+'\n');
+    pipeline(file.stream(),child.stdin).catch(()=>child.kill());
+  }else child.stdin.end(JSON.stringify(job));
   return new Promise((resolve,reject)=>{
     let output='';
     const fail=()=>reject(new InputError(errors.worker,502));
@@ -81,7 +85,7 @@ function worker(root,job,res){
       if(res){res.end();resolve();return}
       try{
         const r=JSON.parse(output);
-        if(r.error)reject(new InputError(errors[r.error]||errors.worker,502));else resolve(r);
+        if(r.error)reject(new InputError(errors[r.error]||errors.worker,r.error==='invalidPdf'?400:502));else resolve(r);
       }catch{fail()}
     });
   });
@@ -120,7 +124,7 @@ export function openInvoices(dir,{live,can,initial='',run=worker}){
   db.exec(`
     CREATE TABLE IF NOT EXISTS mail_scans(box TEXT,uid INTEGER,skipped INTEGER,PRIMARY KEY(box,uid));
     CREATE TABLE IF NOT EXISTS entries(
-      id INTEGER PRIMARY KEY,received TEXT NOT NULL,sender TEXT,name TEXT,filename TEXT,bytes INTEGER,
+      id INTEGER PRIMARY KEY AUTOINCREMENT,received TEXT NOT NULL,sender TEXT,name TEXT,filename TEXT,bytes INTEGER,
       sha TEXT NOT NULL,account TEXT,type TEXT NOT NULL,mime TEXT,href TEXT DEFAULT '',subject TEXT DEFAULT '',
       kind TEXT NOT NULL,rule TEXT NOT NULL,source TEXT UNIQUE NOT NULL,category TEXT DEFAULT '',issued TEXT DEFAULT '',
       amount TEXT DEFAULT '',number TEXT DEFAULT '',rev INTEGER DEFAULT 0);
@@ -142,7 +146,7 @@ export function openInvoices(dir,{live,can,initial='',run=worker}){
     if(collecting||updating||!allowed())return;
     const c=config();
     collecting=true;
-    let added=0,duplicates=0,skipped=0,count=0;
+    let added=0,duplicates=0,skipped=0,count=0,selective=0;
     try{
       if(query("SELECT 1 FROM entries WHERE rule='待分类' LIMIT 1").get())await run(root,{action:'upgrade'});
       if(!c.enabled||!config().enabled||!allowed())return;
@@ -150,8 +154,9 @@ export function openInvoices(dir,{live,can,initial='',run=worker}){
       do{
         const batch=await run(root,{action:'sync',...auth(c)});
         added+=batch.added;duplicates+=batch.duplicates;skipped+=batch.skipped;count+=batch.count;left=batch.left;
+        selective+=batch.selective||0;
         const note='检查 '+count+' 封，新增 '+added+' 份，重复 '+duplicates+' 份'+
-          (skipped?'，解析异常 '+skipped+' 项':'')+(left?'，剩余 '+left+' 封':'');
+          (selective?'，仅取发票 '+selective+' 封':'')+(skipped?'，解析异常 '+skipped+' 项':'')+(left?'，剩余 '+left+' 封':'');
         query('UPDATE inbox SET checked=?,note=?,failure=NULL WHERE id=1').run(stamp(),note);
       }while(left&&allowed()&&config().enabled);
     }catch(e){
@@ -163,6 +168,22 @@ export function openInvoices(dir,{live,can,initial='',run=worker}){
     if(timer)return;
     timer=setInterval(()=>{if(Date.now()>=next)kick()},30000);
     timer.unref();kick();
+  }
+  const publicFields="id,received,sender,name,filename,bytes,kind,type,rule,subject,category,issued,amount,number,rev";
+  let importing=0;
+  async function upload(file,verify){
+    check(file?.size>0&&/\.pdf$/i.test(file.name),'请选择非空的 PDF 文件。');
+    requireThat(file.size<=25*1024**2,'单份发票最大 25 MB。',413);
+    requireThat(importing<2,'正在归档其他文件，请稍后重试。',429);
+    importing++;
+    try{
+      verify();
+      const {id,duplicate}=await run(root,{action:'upload',name:file.name,bytes:file.size,received:stamp()},null,file);
+      verify();
+      const row=query("SELECT "+publicFields+" FROM entries WHERE id=? AND type='pdf'").get(id);
+      requireThat(row,'归档未完成，请重新上传。',409);
+      return {row,duplicate};
+    }finally{importing--}
   }
   function list(params){
     const month=params.get('month')||'',search=(params.get('q')||'').trim().toLowerCase();
@@ -176,7 +197,7 @@ export function openInvoices(dir,{live,can,initial='',run=worker}){
     const counts=query("SELECT count(*) AS 'all',count(*) FILTER(WHERE kind='invoice') invoice,count(*) FILTER(WHERE kind='other') other"+base).get(...args);
     args.push(kind,kind);
     const totals=query('SELECT count(*) count,coalesce(sum(bytes),0) bytes'+where).get(...args);
-    const rows=query("SELECT id,received,sender,name,filename,bytes,kind,type,rule,subject,category,issued,amount,number,rev,"+
+    const rows=query("SELECT "+publicFields+","+
       "CASE WHEN type IN ('link','remote') THEN href ELSE '' END href"+where+order+' LIMIT 50 OFFSET ?').all(...args,(page-1)*50);
     const selection=totals.count<=limit?query('SELECT id,bytes,kind'+where+order).all(...args):null;
     const months=query('SELECT substr(received,1,7) month,count(*) count FROM entries GROUP BY month ORDER BY month DESC').all();
@@ -343,7 +364,7 @@ export function openInvoices(dir,{live,can,initial='',run=worker}){
     if(p.action==='save'||p.action==='resume')kick();
     return {ok:true,smtp:!!config().smtp};
   }
-  return {start,can,list,download,change,collect,close(){clearInterval(timer);db.close()}};
+  return {start,can,list,download,upload,change,collect,close(){clearInterval(timer);db.close()}};
 }
 
 export function stationInvoices(dir,s,wx){

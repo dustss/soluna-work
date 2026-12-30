@@ -19,7 +19,8 @@ from email.parser import BytesFeedParser
 from email.utils import formatdate, make_msgid
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from invoice_content import archive, upgrade, cache_picture, file_path
+from invoice_content import archive, upgrade, cache_picture, file_path, upload_pdf
+from invoice_parts import pdf_parts
 
 IMAP = "imap.exmail.qq.com"
 SMTP = "smtp.exmail.qq.com"
@@ -70,12 +71,21 @@ def sync(client, db, account):
         raise imaplib.IMAP4.abort("search")
     seen = {row[0] for row in db.execute("SELECT uid FROM mail_scans WHERE box=?", (box,))}
     pending = [int(uid) for uid in rows[0].split() if int(uid) not in seen]
-    count = added = duplicates = skipped = 0
+    count = added = duplicates = skipped = selective = 0
     for uid in sorted(pending, reverse=True)[:BATCH]:
         a, dup, bad = 0, 0, 1
         try:
-            msg, at = fetch(client, str(uid))
-            a, dup, bad = archive(db, msg, at, account)
+            candidate = pdf_parts(client, str(uid))
+            result = None
+            if candidate:
+                msg, info = candidate
+                result = archive(db, msg, received_at(info), account, candidates_only=True)
+            if result is None:
+                msg, at = fetch(client, str(uid))
+                result = archive(db, msg, at, account)
+            else:
+                selective += 1
+            a, dup, bad = result
         except (ValueError, TypeError, RecursionError, LookupError, IndexError):
             # A malformed MIME message must not prevent later mail being collected.
             bad = 1
@@ -85,7 +95,7 @@ def sync(client, db, account):
         duplicates += dup
         skipped += bad
         count += 1
-    return dict(added=added, duplicates=duplicates, skipped=skipped, count=count, left=len(pending)-count)
+    return dict(added=added, duplicates=duplicates, skipped=skipped, count=count, selective=selective, left=len(pending)-count)
 
 
 def incoming(job, db):
@@ -160,6 +170,8 @@ def run(job):
         return
     with sqlite3.connect("archive.sqlite", timeout=5) as db:
         db.row_factory = sqlite3.Row
+        if job["action"] == "upload":
+            return upload_pdf(db, sys.stdin.buffer.read(job["bytes"] + 1), job)
         if job["action"] == "upgrade":
             return upgrade(db)
         if job["action"] == "image":
@@ -178,7 +190,8 @@ def run(job):
 
 if __name__ == "__main__":
     os.umask(0o077)
-    job = json.load(sys.stdin)
+    # One line of trusted job metadata, then the raw PDF for manual uploads only.
+    job = json.loads(sys.stdin.buffer.readline())
     try:
         reply = run(job)
     except (imaplib.IMAP4.abort, TimeoutError, ConnectionError, ssl.SSLError):

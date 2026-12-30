@@ -38,8 +38,26 @@ class Inbox:
     def uid(self, command, uid, arg):
         if command == 'SEARCH':
             assert arg == 'ALL'
-            return 'OK', [b'1 2 3 4']
+            return 'OK', [b'1 2 3 4 5']
         assert command == 'FETCH'
+        if arg == '(BODYSTRUCTURE INTERNALDATE)':
+            if uid!='3':
+                return 'NO', []
+            return 'OK', [(b'7 (BODYSTRUCTURE ((("TEXT" "PLAIN")("TEXT" "HTML") "ALTERNATIVE")'
+                           b'("APPLICATION" "XML")("APPLICATION" "PDF" ("NAME" {6}', b'test()'),
+                          b'))("APPLICATION" "PDF") "MIXED") INTERNALDATE "01-Dec-2026 18:30:00 +0000")']
+        if uid=='3':
+            if arg.startswith('(BODY.PEEK[HEADER]'):
+                keys=['HEADER','1.1.MIME','1.2.MIME','2.MIME','3.MIME','4.MIME']
+                values=[b'From: issuer3@example.test\r\nSubject: message',b'Content-Type: text/plain',
+                        b'Content-Type: text/html',b'Content-Type: application/xml; name="invoice.xml"',
+                        b'Content-Type: application/pdf; name="invoice.PDF"\r\nContent-Transfer-Encoding: base64',
+                        b'Content-Type: application/pdf; name="itinerary.pdf"']
+                assert arg=='('+' '.join('BODY.PEEK['+k+']' for k in keys)+')'
+                return 'OK',[(b'7 (BODY['+k.encode()+b'] {100}',v+b'\r\n\r\n') for k,v in zip(keys,values)]
+            # No whole-message fetch or downloads of the XML, body, or trip.
+            assert arg=='(BODY.PEEK[3])',arg
+            return 'OK',[(b'7 (BODY[3] {64}',base64.b64encode(b'%PDF-1.7\n4\n%%EOF\n'))]
         if arg == '(RFC822.SIZE INTERNALDATE)':
             size = b'100000'
             month = b'Nov' if uid == '1' else b'Dec'
@@ -58,15 +76,23 @@ class Inbox:
                                 '<img width="1" src="https://example.test/pixel">', subtype='html')
             msg.get_payload()[-1].add_related(base64.b64decode(png)+b'\0', maintype='image', subtype='png', cid='<other>')
             return 'OK', [(b'MSG', msg.as_bytes())]
-        if uid == '2':
+        if uid == '5':
+            msg.set_content('访问 https://example.test/receipt?id=9。')
             msg.add_attachment(b'<xml/>', maintype='application', subtype='xml', filename='invoice.xml')
             for name in ['滴滴出行行程单.pdf', '报销单.pdf']:
                 msg.add_attachment(b'%PDF-1.7\n' + name.encode() + b'\n%%EOF\n', maintype='application', subtype='pdf', filename=name)
-        msg.add_attachment(b'other', maintype='application', subtype='zip', filename='demo.zip')
+            msg.add_attachment(b'other', maintype='application', subtype='zip', filename='demo.zip')
+            msg.add_attachment(b'invalid', maintype='application', subtype='pdf', filename='broken.pdf')
+            return 'OK', [(b'MSG', msg.as_bytes())]
+        msg.set_content('https://example.test/never-archive')
+        msg.add_alternative('<img src="https://example.test/qrcode-forbidden.png">',subtype='html')
+        msg.add_attachment(b'skip', maintype='application', subtype='xml', filename='skip.xml')
+        msg.add_attachment(b'%PDF-1.7\n9\n%%EOF\n', maintype='application', subtype='pdf', filename='滴滴行程单.pdf')
+        msg.add_attachment(b'GIF89a-skip', maintype='image', subtype='gif', filename='skip.gif')
         for i in ([0, 1] if uid == '1' else [2, 3, 4] if uid == '2' else [4]):
             msg.add_attachment(b'%PDF-1.7\n' + str(i).encode() + b'\n%%EOF\n',
                                maintype='application', subtype='octet-stream', filename='../电子发票.PDF')
-        msg.add_attachment(b'invalid', maintype='application', subtype='pdf', filename='broken.pdf')
+        msg.add_attachment(b'do-not-store', maintype='application', subtype='octet-stream', filename='skip.ofd')
         return 'OK', [(b'MSG', msg.as_bytes())]
 
 

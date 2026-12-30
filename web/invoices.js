@@ -59,7 +59,7 @@ const invoicePage=(()=>{
         '<div class="ivLine">'+button(d.enabled?'暂停收取':'恢复收取',d.enabled?'pause':'resume',null,'ghost')+
         button(d.collecting?'正在收取':'立即收取','collect','RefreshCw','outline',d.collecting||!d.enabled)+'</div></div>':
         '<div class="ivWelcome"><div class="ivIcon">'+ic('Inbox')+'</div><div><h2>连接腾讯企业邮箱</h2>'+
-        '<p>首次连接会补收收件箱中的全部附件、无附件邮件中的图片和链接，以后每 10 分钟自动收取。邮件和已读状态保持原样。</p></div>'+
+        '<p>每封邮件优先收取发票 PDF，没有发票 PDF 时保存其他附件、链接和图片。每 10 分钟自动检查。邮件和已读状态保持原样。</p></div>'+
         button('配置邮箱','settings','Settings','primary')+'</div>';
       const messages=[d.failure,d.configured&&!d.smtp?'发件服务未验证成功，请检查 SMTP 权限和授权码后重新保存。':'',
         d.skipped?'累计跳过 '+d.skipped+' 项解析异常内容，请在原邮箱中核对，可在邮箱设置中重新检查。':''].filter(Boolean);
@@ -68,26 +68,28 @@ const invoicePage=(()=>{
       const tabs=[['invoice','电子发票'],['other','非电子发票'],['all','全部文件']].map(([key,label])=>
         '<button type="button" data-invoice="tab-'+key+'" aria-pressed="'+(key===kind)+'">'+label+' <span>'+d.counts[key]+'</span></button>').join('');
       const hint=kind==='invoice'?'文件名按费用类目、开票日期、价税合计和票号生成。点「核对」可修改。':
-        kind==='other'?'行程单、报销单、图片、XML 和正文链接等。打开外部链接或扫码前请核对来源。':
+        kind==='other'?'这里保留没有发票 PDF 的邮件附件、链接和二维码，以及手动上传的其他 PDF。':
         '全选可打包下载两类文件及链接文本。批量发送只支持电子发票。';
       const history=d.deliveries.map(log=>'<div class="ivLog"><div><b>'+esc(log.recipient)+'</b><small>'+time(log.at)+'</small></div>'+
         '<span class="'+(log.status==='unknown'?'ivProblem':'')+'">'+(log.status==='sent'?'已提交':log.status==='sending'?'发送中':'请核对')+
         ' · '+log.sent+'/'+log.count+' 份 · '+log.done+'/'+log.parts+' 封</span></div>'+
         (log.check?.length?'<details class="ivList"><summary>未确认提交的附件（'+log.check.length+'）</summary>'+
           log.check.map(v=>'<small>'+esc(v)+'</small>').join('')+'</details>':'')).join('');
-      root.innerHTML=title('发票归档','按收件时间归档 · 北京时间',d.configured?button('邮箱设置','settings','Settings'):'')+
+      const tools='<div class="ivLine ivTools">'+button('上传发票','upload','FileUp','primary')+
+        (d.configured?button('邮箱设置','settings','Settings'):'')+'</div>';
+      root.innerHTML=title('发票归档','收件或上传时间 · 北京时间',tools)+
         '<section class="card">'+info+(messages.length?'<div class="ivWarning" role="alert">'+messages.map(esc).join('<br>')+'</div>':'')+'</section>'+
         '<section class="card ivFiles"><div class="ivTabs" role="group" aria-label="文件分类">'+tabs+'</div>'+
-        '<p class="ivNote">'+hint+'</p><div class="ivFilters"><select id="ivMonth" aria-label="按收件月份筛选"><option value="">全部月份</option>'+
+        '<p class="ivNote">'+hint+'</p><div class="ivFilters"><select id="ivMonth" aria-label="按收件或上传月份筛选"><option value="">全部月份</option>'+
         d.months.map(m=>'<option value="'+esc(m.month)+'"'+(month===m.month?' selected':'')+'>'+esc(m.month)+' · '+m.count+' 份</option>').join('')+
-        '</select><label class="ivSearch">'+ic('Search')+'<input type="search" maxlength="100" id="ivQuery" placeholder="搜索文件名、发件人或邮件主题" aria-label="搜索发票" value="'+esc(q)+'"></label>'+
+        '</select><label class="ivSearch">'+ic('Search')+'<input type="search" maxlength="100" id="ivQuery" placeholder="搜索文件名、来源或邮件主题" aria-label="搜索发票" value="'+esc(q)+'"></label>'+
         '<span>'+count+'</span></div>'+
         (rows?'<div class="ivToolbar"><div class="ivLine"><label><input type="checkbox" id="ivAll">'+(d.selection?'全选结果':'全选本页')+'</label>'+
           '<span id="ivCount" role="status"></span></div><div class="ivLine" id="ivActions"></div></div>'+
-          '<div class="ivRow ivColumns"><span>附件 / 发件人</span><span>收件时间</span><span>大小</span><span>操作</span></div>'+rows+
+          '<div class="ivRow ivColumns"><span>文件 / 来源</span><span>收件或上传时间</span><span>大小</span><span>操作</span></div>'+rows+
           (d.count>50?'<div class="ivPager">'+button('上一页','prev',null,'outline',num===1)+'<span>'+num+' / '+Math.ceil(d.count/50)+'</span>'+
             button('下一页','next',null,'outline',num*50>=d.count)+'</div>':''):
-          empty(q||month?'没有符合条件的文件':d.configured?'本分类暂无文件':'连接邮箱后，文件会出现在这里','FolderOpen'))+'</section>'+
+          empty(q||month?'没有符合条件的文件':d.configured?'本分类暂无文件':'可上传发票，也可以连接邮箱自动收取','FolderOpen'))+'</section>'+
         (history?'<details class="card ivHistory"><summary>最近发送记录</summary>'+history+'<p>已提交表示发件服务器已接收。收件情况请以对方邮箱为准。</p></details>':'');
       totals();
     }
@@ -147,30 +149,116 @@ const invoicePage=(()=>{
       });
       return f;
     }
-    async function changed(action,fields,message){
+    async function changed(action,fields,message,nextKind){
       const r=await post(action,fields);
       if(!r||!current())return;
+      if(nextKind)kind=nextKind;
       close();chosen.clear();await reload();notify(message);
+    }
+    function uploadResults(results){
+      const rows=results.filter(r=>r.row),bills=new Map();
+      for(const {row} of rows)if(row.kind==='invoice')bills.set(row.id,row);
+      const added=rows.filter(r=>!r.duplicate).length;
+      const summary='新增 '+added+' 份 · 已存在 '+(rows.length-added)+' 份 · 失败 '+(results.length-rows.length)+' 份';
+      const items=results.map(({file,row,duplicate,error},index)=>{
+        const origin='<small>'+esc(file)+'</small>';
+        if(!row)return '<div>'+origin+'<b class="ivProblem">'+esc(error)+'</b></div>';
+        const bill=row.kind==='invoice',review=!bill||!row.category||!row.issued||!row.amount||!row.number;
+        return '<div>'+origin+'<b>'+esc(row.filename)+'</b><div class="ivLine"><span class="'+(review?'ivCheck':'')+'">'+
+          (duplicate?'已存在 · ':'')+(bill?'电子发票':'非电子发票')+(bill&&review?' · 待核对':'')+'</span>'+
+          '<button type="button" class="btn ghost" data-review="'+index+'">核对</button>'+link([row.id],false)+'</div></div>';
+      }).join('');
+      pop('上传结果','<div class="ivForm ivResults"><strong role="status">'+summary+'</strong>'+
+        (rows.some(r=>r.row.kind==='other')?'<p>未识别为电子发票的 PDF 已放入「非电子发票」，可点「核对」修正。</p>':'')+
+        '<div class="ivQueue">'+items+'</div><div class="ivFoot">'+button('继续上传','more',null,'outline')+
+        '<div class="grow"></div>'+(bills.size?button('选中本批发票（'+bills.size+'）','choose',null,'primary'):btn('完成','close','','primary'))+
+        '</div></div>');
+      const box=dialog.querySelector('.ivResults');
+      box.querySelector('[data-invoice=more]').onclick=upload;
+      box.querySelector('[data-invoice=choose]')?.addEventListener('click',()=>{
+        if(!current())return;
+        kind='invoice';month=q='';num=1;chosen=bills;close();reload();
+      });
+      box.querySelectorAll('[data-review]').forEach(b=>{
+        b.onclick=()=>edit(results[+b.dataset.review].row,true);
+      });
+    }
+    function upload(){
+      let files=[],stopped=false;
+      const f=modal('上传电子发票','<label class="ivPicker">'+ic('FileUp')+'<b>选择 PDF 或拖到这里</b>'+
+        '<small>可多选，单份最大 25 MB</small><input type="file" accept=".pdf,application/pdf" multiple aria-label="选择发票 PDF"></label>'+
+        '<p>按票面文字自动命名，保留 PDF 原件。与邮箱归档一起去重，不会发送邮件。</p>'+
+        '<div class="ivQueue" hidden></div><div class="ivProgress" role="status"></div>',
+        '上传并归档',async form=>{
+          if(!files.length||files.length>data.limit)throw Error('请选择 1 至 '+data.limit+' 份 PDF。');
+          const results=[],input=form.querySelector('input'),cancel=form.querySelector('.ivFoot [data-a=close]');
+          input.disabled=true;cancel.hidden=true;
+          const stop=form.querySelector('[data-invoice=stop]');
+          stop.hidden=files.length<2;stop.onclick=()=>{stopped=true;stop.disabled=true;stop.textContent='正在停止…'};
+          for(const file of files){
+            if(!current())return;
+            if(stopped){results.push({file:file.name,error:'已停止，未上传'});continue}
+            form.querySelector('.ivProgress').textContent='正在归档 '+(results.length+1)+' / '+files.length+'　'+file.name;
+            try{
+              if(!/\.pdf$/i.test(file.name)||!file.size)throw Error('请选择非空的 PDF 文件。');
+              if(file.size>25*1024**2)throw Error('单份发票最大 25 MB。');
+              const body=new FormData();
+              body.append('data',JSON.stringify({asUser:who}));body.append('files',file);
+              const result=await request('invoices/upload',body);
+              if(!current()||!result)return;
+              results.push({file:file.name,...result});
+            }catch(e){
+              if(!current())return;
+              if(e.status===403){close();await reload();return}
+              results.push({file:file.name,error:e.status?e.message:'上传结果未确认，可重新上传，重复文件会自动跳过。'});
+              if([409,429,507].includes(e.status))stopped=true;
+            }
+          }
+          const ok=results.filter(r=>r.row);
+          if(ok.length){
+            kind=ok.every(r=>r.row.kind==='other')?'other':ok.every(r=>r.row.kind==='invoice')?'invoice':'all';
+            month=q='';num=1;chosen.clear();
+            await reload();
+          }
+          if(current()&&form.isConnected)uploadResults(results);
+        },button('停止后续上传','stop',null,'outline'));
+      const picker=f.querySelector('.ivPicker'),input=picker.querySelector('input'),queue=f.querySelector('.ivQueue');
+      const submit=f.querySelector('[type=submit]');
+      f.querySelector('[data-invoice=stop]').hidden=true;
+      function select(list){
+        if(saving)return;
+        files=[...list];
+        const tooMany=files.length>data.limit;
+        submit.disabled=tooMany||!files.length;
+        f.querySelector('.error').textContent=tooMany?'一次最多选择 '+data.limit+' 份。':'';
+        f.querySelector('.ivProgress').textContent=files.length?'已选择 '+files.length+' 份 · '+size(files.reduce((n,i)=>n+i.size,0)):'';
+        queue.hidden=tooMany||!files.length;
+        queue.innerHTML=tooMany?'':files.map(file=>'<div>'+esc(file.name)+'</div>').join('');
+      }
+      input.onchange=()=>select(input.files);select([]);
+      picker.ondragover=e=>{e.preventDefault();picker.classList.add('over')};
+      picker.ondragleave=()=>picker.classList.remove('over');
+      picker.ondrop=e=>{e.preventDefault();picker.classList.remove('over');select(e.dataTransfer.files)};
     }
     function settings(){
       const f=modal('邮箱设置','<label>腾讯企业邮箱<input type="email" required name="email" maxlength="254" value="'+esc(data.email)+'" placeholder="请输入完整邮箱地址" autocomplete="off"></label>'+
         '<label>客户端专用授权码<input required type="password" name="secret" autocomplete="new-password" maxlength="256" placeholder="'+
         (data.configured?'已加密保存，更新时重新填写':'在腾讯企业邮箱网页端生成')+'"></label>'+
         '<p>请在邮箱网页版的「设置 → 邮箱绑定」中获取授权码，并确认已开启 IMAP 和 SMTP。保存时会验证收发连接，不发送邮件。</p>'+
-        '<div class="ivHint">收取所有附件并按内容去重，仅用 PDF 自带文字分类，不做 OCR。无附件邮件保留链接和图片，标注为二维码的外部图片会尝试自动保存。更换邮箱保留旧归档。</div>',
+        '<div class="ivHint">同一封邮件有电子发票 PDF 时只保留发票。没有时才保存其他附件、链接和图片。外部二维码图片会尝试自动保存。只读 PDF 自带文字，不做 OCR。更换邮箱保留旧归档。</div>',
         '验证并启用',async form=>{
           const secret=form.elements.secret.value;form.elements.secret.value='';
           await changed('save',{email:form.elements.email.value.trim(),secret},'邮箱配置已保存');
         },data.configured?button('解除绑定','remove',null,'ghost ivProblem')+button('重新检查历史','rescan',null,'outline',!data.enabled||data.collecting):'');
       f.querySelector('[data-invoice=rescan]')?.addEventListener('click',()=>{
-        if(!saving)modal('重新检查收件箱','<p>重新检查所有可见邮件，补齐漏收的文件。已归档的文件和人工核对结果会保留。</p>',
+        if(!saving)modal('重新检查收件箱','<p>按每封邮件优先保留发票 PDF 的规则重新检查收件箱。已归档的文件和人工核对结果会保留。</p>',
           '开始检查',()=>changed('rescan',{},'已开始检查历史邮件'));
       });
       f.querySelector('[data-invoice=remove]')?.addEventListener('click',()=>{if(!saving)modal('解除邮箱绑定',
         '<p>将停止收取，移除已保存的授权码。已归档的文件和发送记录仍然保留。</p>',
         '确认解除',()=>changed('remove',{confirmed:true},'已解除绑定'))});
     }
-    function edit(r){
+    function edit(r,fromUpload=false){
       const bill=r.kind==='invoice';
       const input=(name,label,extra='')=>'<label>'+label+'<input autocomplete="off" name="'+name+'" '+extra+' value="'+esc(r[name])+'"></label>';
       const form=modal('核对文件','<div class="ivHint">原文件名　'+esc(r.name)+'<br>归档依据　'+esc(r.rule)+'</div>'+
@@ -182,7 +270,7 @@ const invoicePage=(()=>{
         '<p>保存后同步更新下载和发送时的文件名，保留 PDF 原件。</p>',
         '保存核对结果',async f=>{
           const values=Object.fromEntries(new FormData(f));
-          await changed('edit',{...values,id:r.id,rev:r.rev},'已保存到「'+(values.kind==='invoice'?'电子发票':'非电子发票')+'」');
+          await changed('edit',{...values,id:r.id,rev:r.rev},'已保存到「'+(values.kind==='invoice'?'电子发票':'非电子发票')+'」',fromUpload?values.kind:null);
         },link([r.id],false));
       const update=()=>{
         const {kind,category,issued,amount,number}=Object.fromEntries(new FormData(form));
@@ -256,6 +344,7 @@ const invoicePage=(()=>{
         const r=data.rows.find(i=>i.id===+id.split('-')[1]);
         if(r)return id.startsWith('edit-')?edit(r):preview(r);
       }
+      if(id==='upload')return upload();
       if(id==='settings')return settings();
       if(id==='mail')return mail();
       if(id==='prev'||id==='next')num+=id==='prev'?-1:1;
