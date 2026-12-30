@@ -33,13 +33,21 @@ class Inbox:
 
     def response(self, arg):
         assert arg == 'UIDVALIDITY'
-        return arg, [b'3']
+        return arg, [Path('epoch').read_bytes() if Path('epoch').exists() else b'3']
 
     def uid(self, command, uid, arg):
         if command == 'SEARCH':
-            assert arg == 'ALL'
-            return 'OK', [b'1 2 3 4 5']
+            assert arg.startswith('UID ') and arg.endswith(':*')
+            first=int(arg[4:-2])
+            last=int(Path('mail-tail').read_text()) if Path('mail-tail').exists() else 5
+            with open('search.log','a') as log:
+                log.write(str(first)+'\n')
+            # IMAP may still return the final UID for a reversed range.
+            return 'OK', [' '.join(str(n) for n in range(min(first,last),last+1)).encode()]
         assert command == 'FETCH'
+        if arg == '(BODYSTRUCTURE INTERNALDATE)':
+            with open('fetched.log','a') as log:
+                log.write(uid+'\n')
         if arg == '(BODYSTRUCTURE INTERNALDATE)':
             if uid!='3':
                 return 'NO', []
@@ -66,7 +74,7 @@ class Inbox:
         msg = EmailMessage()
         msg['From'] = 'issuer' + uid + '@example.test'
         msg.set_content('confidential body')
-        if uid == '4':
+        if uid in ('4','7'):
             png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/aRcAAAAASUVORK5CYII='
             msg.set_content('请查看 https://example.test/receipt?id=9。')
             msg.add_alternative('<a href="https://example.test/view?n=1&amp;a=2">下载</a>'
@@ -76,7 +84,13 @@ class Inbox:
                                 '<img width="1" src="https://example.test/pixel">', subtype='html')
             msg.get_payload()[-1].add_related(base64.b64decode(png)+b'\0', maintype='image', subtype='png', cid='<other>')
             return 'OK', [(b'MSG', msg.as_bytes())]
-        if uid == '5':
+        if uid in ('5','6'):
+            if uid == '6':
+                msg.set_content('访问 https://example.test/receipt?id=9。')
+                msg.add_attachment(b'<xml/>',maintype='application',subtype='xml',filename='renamed.xml')
+                msg.add_attachment(b'<new/>',maintype='application',subtype='xml',filename='invoice.xml')
+                msg.add_attachment(b'%PDF-1.7\n'+ '报销单.pdf'.encode()+b'\n%%EOF\n',maintype='application',subtype='pdf',filename='另一份报销单.pdf')
+                return 'OK', [(b'MSG',msg.as_bytes())]
             msg.set_content('访问 https://example.test/receipt?id=9。')
             msg.add_attachment(b'<xml/>', maintype='application', subtype='xml', filename='invoice.xml')
             for name in ['滴滴出行行程单.pdf', '报销单.pdf']:

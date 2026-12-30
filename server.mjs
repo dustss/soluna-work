@@ -365,7 +365,6 @@ const server=createServer(async(req,res)=>{
       if(p.action==='save')limit('mail-check:'+me.id,10);
       if(p.action==='send')limit('mail-send:'+me.id,15);
       if(p.action==='image')limit('mail-image:'+me.id,20);
-      if(p.action==='rescan')limit('mail-rescan:'+me.id,3);
       if(p.action==='collect')limit('mail-collect:'+me.id,12);
       return send(await invoices.change(p,sid,verify));
     }

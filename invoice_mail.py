@@ -67,14 +67,39 @@ def sync(client, db, account):
     if not validity or not validity.isdigit():
         raise imaplib.IMAP4.abort("uidvalidity")
     box = account.lower() + "/" + validity.decode("ascii")
-    code, rows = client.uid("SEARCH", None, "ALL")
+    # Never replay a mailbox. A UID belongs to one account and UIDVALIDITY.
+    # A changed namespace cannot safely be compared with the previous one.
+    row = db.execute("SELECT last_uid FROM mail_progress WHERE box=?", (box,)).fetchone()
+    if row is None:
+        prefix = account.lower() + "/"
+        if db.execute("SELECT 1 FROM mail_progress WHERE substr(box,1,?)=? LIMIT 1",
+                      (len(prefix), prefix)).fetchone():
+            return {"error": "mailboxReset"}
+        # Earlier releases recorded the newest messages first. Keep gaps open
+        # for unfinished batches while honoring both sets of completed UIDs.
+        summary = db.execute("""SELECT count(*),max(uid) FROM (
+            SELECT uid FROM scanned WHERE box=? UNION SELECT uid FROM mail_scans WHERE box=?)""",
+            (box, box)).fetchone()
+        if not summary[0]:
+            for table in ("mail_scans", "scanned"):
+                if db.execute("SELECT 1 FROM "+table+" WHERE substr(box,1,?)=? LIMIT 1",
+                              (len(prefix), prefix)).fetchone():
+                    return {"error": "mailboxReset"}
+        last = summary[0] if summary[0] == summary[1] else 0
+        with db:
+            db.execute("INSERT INTO mail_progress(box,last_uid) VALUES(?,?)", (box, last))
+    else:
+        last = row[0]
+    seen = {r[0] for r in db.execute("""SELECT uid FROM scanned WHERE box=? AND uid>?
+                  UNION SELECT uid FROM mail_scans WHERE box=? AND uid>?""", (box,last,box,last))}
+    code, rows = client.uid("SEARCH", None, "UID %d:*" % (last+1))
     if code != "OK" or not rows or not isinstance(rows[0], bytes):
         raise imaplib.IMAP4.abort("search")
-    seen = {row[0] for row in db.execute("SELECT uid FROM mail_scans WHERE box=?", (box,))}
-    pending = [int(uid) for uid in rows[0].split() if int(uid) not in seen]
-    count = added = duplicates = skipped = selective = 0
-    for uid in sorted(pending, reverse=True)[:BATCH]:
-        a, dup, bad = 0, 0, 1
+    # Some servers return the last UID for N:* even when N exceeds the tail.
+    pending = sorted(uid for uid in set(map(int, rows[0].split())) if uid > last and uid not in seen)
+    count = added = duplicates = skipped = selective = ignored = 0
+    for uid in pending[:BATCH]:
+        a, dup, bad, excluded = 0, 0, 1, 0
         try:
             candidate = pdf_parts(client, str(uid))
             result = None
@@ -86,17 +111,23 @@ def sync(client, db, account):
                 result = archive(db, msg, at, account)
             else:
                 selective += 1
-            a, dup, bad = result
+            a, dup, bad, excluded = result
         except (ValueError, TypeError, RecursionError, LookupError, IndexError):
             # A malformed MIME message must not prevent later mail being collected.
             bad = 1
         with db:
             db.execute("INSERT INTO mail_scans(box,uid,skipped) VALUES(?,?,?)", (box, uid, bad))
+            db.execute("UPDATE mail_progress SET last_uid=? WHERE box=?", (uid, box))
+        ignored += excluded
         added += a
         duplicates += dup
         skipped += bad
         count += 1
-    return dict(added=added, duplicates=duplicates, skipped=skipped, count=count, selective=selective, left=len(pending)-count)
+    if seen and len(pending) <= BATCH:
+        with db:
+            db.execute("UPDATE mail_progress SET last_uid=max(last_uid,?) WHERE box=?", (max(seen),box))
+    return dict(added=added, duplicates=duplicates, skipped=skipped, ignored=ignored,
+                count=count, selective=selective, left=len(pending)-count)
 
 
 def incoming(job, db):

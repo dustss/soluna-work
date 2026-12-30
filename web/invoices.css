@@ -132,3 +132,22 @@
  .ivResults .ivFoot .btn{padding:7px 9px}
  .ivQueue>div{padding:10px}
 }
+
+#invoiceDesk .ivDelete{color:#ab392b}
+#invoiceDesk .ivDelete.outline{border-color:#e4c7bf;background:white}
+#invoiceDesk .ivDelete:hover:not(:disabled){background:#fff1eb}
+.ivForm .btn.ivConfirmDelete{background:#b33d2a;border-color:#b33d2a;color:white}
+.ivForm .btn.ivConfirmDelete:hover{background:#952e1c}
+@media(min-width:851px){
+ .ivOtherFiles .ivRow{grid-template-columns:minmax(0,1fr) 146px 68px 224px}
+}
+@media(min-width:631px) and (max-width:850px){
+ .ivOtherFiles .ivRow{grid-template-columns:minmax(0,1fr) 120px 60px 196px}
+ .ivOtherFiles .ivRow .btn{padding-inline:7px}
+}
+@media(max-width:630px){
+ .ivOtherFiles .ivRow .ivControls{grid-column:1/-1;gap:8px}
+ .ivOtherFiles .ivRow .btn span,.ivOtherFiles .ivRow>small{display:inline}
+ .ivOtherFiles .ivRow .btn{padding:7px 10px}
+ .ivOtherFiles .ivRow time{max-width:none}
+}

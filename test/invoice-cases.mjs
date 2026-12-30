@@ -109,7 +109,7 @@ assert invoice_mail.fetch(Client(),"4")[0].get_content()=="body"
     const view=(await http('/api/state',null,admin)).data;
     assert(!view.invoiceAccess&&view.canSync);
     for(const path of ['','/download?ids=1','/download?ids=1,2&zip=1'])assert.equal((await call(null,path,admin)).code,403);
-    for(const action of ['save','send','prepare','collect','pause','remove','rescan','edit','image'])assert.equal((await call({action},'',admin)).code,403);
+    for(const action of ['save','send','prepare','collect','pause','remove','rescan','deleteOther','edit','image'])assert.equal((await call({action},'',admin)).code,403);
     assert.equal((await call({action:'save',asUser:4})).code,409);
     s.run("UPDATE wx_binding SET version='new' WHERE person=1");
     assert([401,403].includes((await call()).code));
@@ -193,6 +193,123 @@ assert invoice_mail.fetch(Client(),"4")[0].get_content()=="body"
     assert.equal((await call({action:'send',to,ticket:ready.data.ticket,confirmed:true})).code,200);
     assert.deepEqual(JSON.parse(readFileSync(sent,'utf8'))[1].sort(),[raw(2).toString(),raw(5).toString()]);
   });
+
+  test('发票归档 · 删除非电子发票后仅增量收取，换名重寄、重启和重新绑定不回填',async t=>{
+    const {call,login,list,directory,sent}=await inbox(t);
+    const events=name=>readFileSync(join(directory,name+'.log'),'utf8').trim().split('\n').map(Number);
+    const settle=async()=>{
+      for(let i=0;i<150;i++){
+        const data=await list('?kind=other');
+        if(!data.collecting)return data;
+        await wait(80);
+      }
+      assert.fail('收取超时');
+    };
+    const cycle=async (action='collect',revision=1)=>{
+      assert.equal((await call({action,revision,...(action==='save'?{email,secret}:{})})).code,200);
+      return settle();
+    };
+    const first=await cycle('save',0);
+    assert.deepEqual(first.counts,{all:15,invoice:5,other:10});
+    const find=(type,name)=>first.rows.find(r=>r.type===type&&(!name||r.name===name));
+    const pdf=find('pdf','报销单.pdf'),xml=find('file','invoice.xml'),other=find('pdf','滴滴出行行程单.pdf');
+    const remote=find('remote'),bill=(await list()).rows[0];
+    const action=rows=>({action:'deleteOther',confirmed:true,ids:rows.map(r=>r.id),revs:rows.map(r=>r.rev)});
+    const chosen=action([pdf,xml]);
+    assert.equal((await call(chosen,'',await login('new'))).code,403);
+    for(const params of [{confirmed:false},{revs:[]},{ids:[pdf.id,pdf.id]},action([pdf,bill])]){
+      assert.equal((await call({...chosen,...params})).code,400);
+    }
+    assert.equal((await call({...chosen,revs:[0,1]})).code,409);
+    assert.equal((await call({...chosen,revision:0})).code,409);
+    assert.equal((await call({action:'image',id:remote.id})).code,200);
+    assert.equal((await call(action([remote,xml]))).code,409);
+    const data=await list('?kind=other');
+    assert.equal(data.count,10);
+    const victims=data.rows.filter(r=>r.id!==other.id);
+    assert.equal((await call(action(victims))).data.deleted,9);
+    assert.equal((await call(action(victims))).code,409);
+    assert.equal((await call(null,'/download?ids='+pdf.id)).code,404);
+    assert.equal((await call(null,'/download?preview=1&ids='+remote.id)).code,404);
+    assert.equal((await call(null,'/download?ids='+bill.id+','+xml.id+'&zip=1')).code,404);
+    assert.equal((await call({action:'rescan'})).code,409);
+    assert.deepEqual((await cycle()).counts,{all:6,invoice:5,other:1});
+    assert.deepEqual(events('fetched'),[1,2,3,4,5]);
+    writeFileSync(join(directory,'mail-tail'),'7');
+    const next=await cycle();
+    assert.deepEqual(next.counts,{all:7,invoice:5,other:2});
+    assert.equal(next.skipped,0);assert.match(next.note,/已删除不再收取/);
+    assert.deepEqual(next.rows.map(r=>r.name).sort(),['invoice.xml','滴滴出行行程单.pdf'].sort());
+    assert.equal(next.rows.find(r=>r.name===xml.name).bytes,6);
+    assert.deepEqual(events('fetched'),[1,2,3,4,5,6,7]);
+    assert.deepEqual(events('search'),[1,6,6]);
+    assert.equal((await call({action:'pause'})).code,200);
+    await cycle('resume',2);
+    await cycle('pause',3);
+    assert.equal((await call({action:'remove',revision:4,confirmed:true})).code,200);
+    assert.deepEqual((await cycle('save',5)).counts,next.counts);
+    assert.deepEqual(events('search'),[1,6,6,8,8]);
+    writeFileSync(join(directory,'epoch'),'99');
+    assert.match((await cycle('collect',6)).failure,/邮件编号已重置/);
+    assert.deepEqual(events('fetched'),[1,2,3,4,5,6,7]);
+    assert(!existsSync(sent));
+    const db=new DatabaseSync(join(directory,'archive.sqlite'));
+    assert.equal(db.prepare('SELECT count(*) n FROM ignored_sources').get().n,10);
+    assert.equal(db.prepare('SELECT count(*) n FROM mail_scans').get().n,7);
+    db.close();
+  });
+  test('发票归档 · 旧 PDF 不会重建，文件回收保留共享内容，增量进度跨重启延续',async t=>{
+    const {s}=await armed(t);
+    const opts={live:()=>true,can:()=>true};
+    let archive=openInvoices(s.dir,opts);
+    const root=join(s.dir,'invoices'),db=new DatabaseSync(join(root,'archive.sqlite'));
+    const body=Buffer.from('%PDF-1.7\ntrip\n%%EOF'),sha=createHash('sha256').update(body).digest('hex');
+    const path=join(root,'pdf',sha+'.pdf');
+    writeFileSync(path,body);
+    db.prepare('INSERT INTO pdfs VALUES(?,?,?,?,?,?,?)').run(83,'2026-11-01T11:00:00','a','行程单.pdf',body.length,sha,email);
+    db.exec("INSERT INTO scanned VALUES('inbox@example.test/3',1,0); INSERT INTO mail_scans VALUES('inbox@example.test/3',3,0)");
+    archive.close();archive=openInvoices(s.dir,opts);
+    await archive.collect();
+    const pic=Buffer.from('shared'),hash=createHash('sha256').update(pic).digest('hex');
+    const image=join(root,'objects',hash);
+    writeFileSync(image,pic);
+    for(const url of ['a','b'])db.prepare("INSERT INTO entries(received,name,type,kind,rule,source,bytes,sha) VALUES('2026-12-01','图片','image','other','图片附件',?,6,?)").run(url,hash);
+    const id=db.prepare("SELECT id FROM entries WHERE source='a'").get().id;
+    await archive.change({action:'deleteOther',ids:[83,id],revs:[0,0],confirmed:true,revision:0});
+    assert(existsSync(path));
+    db.exec('UPDATE discarded_files SET expires=0');
+    archive.close();archive=openInvoices(s.dir,opts);
+    await archive.collect();
+    assert(!existsSync(path)&&existsSync(image));
+    assert.equal(db.prepare('SELECT count(*) n FROM pdfs').get().n,0);
+    assert.equal(db.prepare('SELECT count(*) n FROM entries').get().n,1);
+    assert.equal(db.prepare('SELECT count(*) n FROM ignored_sources').get().n,2);
+    archive.close();db.close();
+    execFileSync('python3',['-B','-c',String.raw`
+import os,sqlite3,sys
+from unittest.mock import patch
+import invoice_mail as m
+os.chdir(sys.argv[1])
+class Client:
+    def response(self,arg):return arg,[b'3']
+    def uid(self,op,a,q):
+        assert op=='SEARCH'
+        searches.append(q)
+        return 'OK',[b'1 2 3 4 5']
+seen=[]
+searches=[]
+def fake(client,uid):
+    seen.append(int(uid))
+    return (None,None)
+m.BATCH=1
+with patch.object(m,'pdf_parts',lambda *a:None),patch.object(m,'fetch',fake),patch.object(m,'archive',lambda *a:(0,0,0,0)):
+    for _ in range(4):
+        db=sqlite3.connect('archive.sqlite')
+        m.sync(Client(),db,'inbox@example.test')
+        db.close()
+assert seen==[2,4,5] and searches==['UID 1:*','UID 3:*','UID 5:*','UID 6:*'],(seen,searches)
+`,root]);
+  });
   test('发票归档 · 历史多附件、同名去重、私密配置、打包、单一收件人及一次性确认',async t=>{
     const {call,list,sent,directory,http,owner,s}=await inbox(t);
     const save={action:'save',revision:0,email,secret};
@@ -203,7 +320,9 @@ assert invoice_mail.fetch(Client(),"4")[0].get_content()=="body"
     for(let k=0;k<80;k++){data=await list();if(!data.collecting)break;await wait(100)}
     assert.equal(data.failure,null);assert.equal(data.count,5);
     assert.equal(data.skipped,0);assert.match(data.note,/重复 2/);assert.match(data.note,/仅取发票 1 封/);
-    assert.equal((await list('?kind=other&q=issuer5')).count,6);
+    // UID 4 now precedes UID 5, so the link common to both keeps sender 4.
+    assert.equal((await list('?kind=other&q=issuer5')).count,5);
+    assert.equal((await list('?kind=other&q=issuer4')).count,5);
     for(const value of ['skip','%PDF-1.7\n9\n%%EOF\n','GIF89a-skip','do-not-store']){
       const sha=createHash('sha256').update(value).digest('hex');
       assert(!existsSync(join(directory,'pdf',sha+'.pdf'))&&!existsSync(join(directory,'objects',sha)));
@@ -231,16 +350,19 @@ assert invoice_mail.fetch(Client(),"4")[0].get_content()=="body"
     const expired=await call({action:'prepare',to,ids:[pdf.id]});
     assert.equal((await call({...edit,rev:1,kind:'other'})).data.filename,pdf.name);
     assert.equal((await call({action:'send',ticket:expired.data.ticket,to,confirmed:true})).code,409);
-    assert.equal((await call({action:'rescan'})).code,200);
+    assert.equal((await call({action:'rescan'})).code,409);
+    assert.equal((await call({action:'collect'})).code,200);
     for(let k=0;k<80;k++){data=await list();if(!data.collecting)break;await wait(100)}
     assert.equal(data.counts.all,15);
     assert.equal((await list('?kind=other')).rows.find(r=>r.id===pdf.id).rule,'人工核对');
     assert.equal((await list('?month=2026-11')).count,2);
-    assert.equal((await list('?q=issuer3')).count,1);
+    // UID 3 repeats the last invoice from UID 2.
+    assert.equal((await list('?q=issuer2')).count,3);
+    assert.equal((await list('?q=issuer3')).count,0);
     assert(data.rows.every(i=>i.received.endsWith('02T02:30:00')&&!i.name.includes('/')));
     assert(!JSON.stringify(data).includes(secret));
     const state=JSON.stringify((await http('/api/state',null,owner)).data);
-    assert(!state.includes(email)&&!state.includes('issuer3')&&!state.includes('电子发票.PDF'));
+    assert(!state.includes(email)&&!state.includes('issuer2')&&!state.includes('电子发票.PDF'));
     for(const name of readdirSync(directory).filter(i=>i.startsWith('archive.sqlite')))assert(!readFileSync(join(directory,name)).includes(secret));
     const ids=data.rows.map(r=>r.id);
     assert.equal((await call(null,'/download?ids=1,1')).code,400);
@@ -325,6 +447,7 @@ assert invoice_mail.fetch(Client(),"4")[0].get_content()=="body"
       await loc('#ivMonth').selectOption('2026-11');
       await p.waitForFunction(()=>document.querySelectorAll('[data-pdf]').length===2);
       await loc('#ivAll').check();
+      assert.equal(await loc('[data-invoice^=delete-]').count(),0);
       await shot('files');
       if(width===1366){
         const read=sel=>loc(sel).first().evaluate(async a=>{
@@ -357,6 +480,16 @@ assert invoice_mail.fetch(Client(),"4")[0].get_content()=="body"
       await click('[data-invoice=tab-other]');
       await loc('.ivExternal').first().waitFor();await shot('other');
       assert.equal(await loc('[data-invoice=mail]').count(),0);
+      assert.equal(await loc('[data-invoice^=delete-row-]').count(),10);
+      assert(await loc('[data-invoice=delete-selected]').isDisabled());
+      await click('[data-invoice^=delete-row-]');
+      assert.match(await loc('.ivForm').innerText(),/即将删除 1 项资料/);
+      await click('dialog [data-a=close]');
+      await loc('#ivAll').check();
+      await click('[data-invoice=delete-selected]');
+      assert.equal(await loc('.ivForm .ivQueue>div').count(),10);
+      if(process.env.STATION_PREVIEW_DIR)await wait(260);
+      await shot('delete');await click('dialog [data-a=close]');
       assert.equal(await loc('.ivRow[data-type=link] a').first().getAttribute('rel'),'noopener noreferrer');
       await click('.ivRow[data-type=image] [data-invoice^=view-]');
       await p.waitForFunction(()=>document.querySelector('.ivPicture img')?.naturalWidth>0);
@@ -365,10 +498,28 @@ assert invoice_mail.fetch(Client(),"4")[0].get_content()=="body"
       await p.waitForFunction(()=>document.querySelectorAll('[data-pdf]').length===15);
       await loc('#ivAll').check();
       assert(await loc('[data-invoice=mail]').isDisabled());
+      assert.equal(await loc('[data-invoice^=delete-]').count(),0);
       if(width===1366){
         const path=join(s.dir,'all.zip'),download=p.waitForEvent('download');
         await click('#ivActions a');await (await download).saveAs(path);
         execFileSync('python3',['-c',"import sys,zipfile; z=zipfile.ZipFile(sys.argv[1]); assert len(z.namelist())==len(set(z.namelist()))==15; assert z.read('非电子发票/2026-12/invoice.xml')==b'<xml/>'; assert any(n.startswith('电子发票/2026-11/交通出行_') for n in z.namelist()); assert all(i.compress_type==zipfile.ZIP_DEFLATED for i in z.infolist()); assert z.testzip() is None",path]);
+      }
+      if(width===320){
+        await click('[data-invoice=tab-other]');
+        await click('.ivRow[data-type=link] [data-invoice^=delete-row-]');
+        await click('.ivConfirmDelete');
+        await p.waitForFunction(()=>document.querySelectorAll('[data-pdf]').length===9);
+        await loc('#ivAll').check();await click('[data-invoice=delete-selected]');
+        await click('.ivConfirmDelete');
+        await p.waitForFunction(()=>document.querySelector('[data-invoice=tab-other] span')?.textContent==='0');
+        assert.equal(await loc('[data-invoice=tab-invoice] span').innerText(),'5');
+        await click('[data-invoice=settings]');
+        assert.equal(await loc('[data-invoice=rescan]').count(),0);
+        assert.match(await loc('.ivForm').innerText(),/仅收取未处理/);
+        await click('dialog [data-a=close]');
+        await click('[data-invoice=collect]');
+        await p.waitForFunction(()=>document.querySelector('.ivMeta p')?.textContent.includes('检查 0 封'));
+        assert.equal(await loc('[data-invoice=tab-other] span').innerText(),'0');
       }
       await p.close();
     }

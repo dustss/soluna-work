@@ -138,8 +138,8 @@ def file_path(typ,digest):
     return Path("pdf")/(digest+".pdf") if typ=="pdf" else Path("objects")/digest
 
 
-def save_file(data,typ):
-    digest=hashlib.sha256(data).hexdigest()
+def save_file(data,typ,digest=None):
+    digest=digest or hashlib.sha256(data).hexdigest()
     dest=file_path(typ,digest)
     if dest.exists():
         if dest.stat().st_size != len(data) or hashlib.sha256(dest.read_bytes()).hexdigest()!=digest:
@@ -214,7 +214,7 @@ def cache_picture(db,key):
     name='邮件图片_'+str(key)+(mimetypes.guess_extension(mime) or '.png')
     with db:
         # A shared picture may have several source URLs. Retain each reference.
-        db.execute("""UPDATE entries SET type='image',mime=?,sha=?,name=?,filename=?,bytes=?,rule='邮件图片'
+        db.execute("""UPDATE entries SET type='image',mime=?,sha=?,name=?,filename=?,bytes=?,rule='邮件图片',rev=rev+1
                       WHERE id=? AND type='remote'""",(mime,digest,name,name,len(data),key))
     return {"id":key}
 
@@ -231,10 +231,18 @@ def is_pdf(data):
     return data[:1024].lstrip().startswith(b'%PDF-') and b'%%EOF' in data[-4096:]
 
 
+def ignored(db, source):
+    return db.execute("SELECT 1 FROM ignored_sources WHERE source=?", (source,)).fetchone() is not None
+
+
 def save_entry(db, data, name, typ, mime, rule, received, sender, account, subject='', href='', classification=None):
     """Mail and uploads share immutable blobs, classification and name assignment."""
-    digest=save_file(data,typ)
+    digest=hashlib.sha256(data).hexdigest()
     source=hashlib.sha256((('link:' if typ=='link' else 'remote:')+href).encode()).hexdigest() if href else digest
+    # Explicit uploads remain possible. Only automated imports are suppressed.
+    if account and (ignored(db,source) or (href and typ=="image" and ignored(db,digest))):
+        return None,False
+    save_file(data,typ,digest)
     name=safe_name(name) or "邮件附件"
     existing=db.execute("SELECT id,subject,received,sender FROM entries WHERE source=? OR (sha=? AND type=?) LIMIT 1",
                         (source,digest,typ)).fetchone()
@@ -279,13 +287,15 @@ def upload_pdf(db, data, job):
     return {"id":key,"duplicate":duplicate,"match":"content" if duplicate else "new"}
 
 
-def pdf_result(db, data, name):
+def pdf_result(db, data, name, from_mail=False):
     digest=hashlib.sha256(data).hexdigest()
     current=db.execute("SELECT kind,rule FROM entries WHERE sha=? AND type='pdf'", (digest,)).fetchone()
     if current:
         # A duplicate or a manually corrected invoice still takes priority
         # over all of the other attachments in this message.
         return dict(current)
+    if from_mail and ignored(db,digest):
+        return {"kind":"other"}
     with tempfile.NamedTemporaryFile(dir='pdf') as tmp:
         tmp.write(data)
         tmp.flush()
@@ -295,12 +305,14 @@ def pdf_result(db, data, name):
 def archive(db, msg, received, account, candidates_only=False):
     sender=clean(parseaddr(str(msg.get("From","")))[1]) or "未知发件人"
     subject=clean(msg.get("Subject",""))
-    added=duplicates=invalid=0
+    added=duplicates=invalid=excluded=0
     body=Body()
     def store(data,name,typ,mime,rule,href='',classification=None):
-        nonlocal added,duplicates
-        _,duplicate=save_entry(db,data,name,typ,mime,rule,received,sender,account,subject,href,classification)
-        if duplicate:
+        nonlocal added,duplicates,excluded
+        saved,duplicate=save_entry(db,data,name,typ,mime,rule,received,sender,account,subject,href,classification)
+        if saved is None:
+            excluded+=1
+        elif duplicate:
             duplicates+=1
         else:
             added+=1
@@ -315,7 +327,7 @@ def archive(db, msg, received, account, candidates_only=False):
             data=part.get_payload(decode=True)
             if data and is_pdf(data):
                 name=name or '邮件附件.pdf'
-                documents.append((data,name,pdf_result(db,data,name)))
+                documents.append((data,name,pdf_result(db,data,name,from_mail=True)))
                 continue
         rest.append(part)
     bills=[doc for doc in documents if doc[2]['kind']=='invoice']
@@ -324,7 +336,7 @@ def archive(db, msg, received, account, candidates_only=False):
     for data,name,result in bills or documents:
         store(data,name,'pdf','application/pdf','待分类',classification=result)
     if bills:
-        return added,duplicates,invalid
+        return added,duplicates,invalid,excluded
 
     for part in rest:
         mime=part.get_content_type()
@@ -368,6 +380,9 @@ def archive(db, msg, received, account, candidates_only=False):
                 invalid+=1
         elif public_url(src):
             key=hashlib.sha256(('remote:'+src).encode()).hexdigest()
+            if ignored(db,key):
+                excluded+=1
+                continue
             if db.execute('SELECT 1 FROM entries WHERE source=?',(key,)).fetchone():
                 continue
             # Avoid loading arbitrary tracking images. A clearly labelled
@@ -381,4 +396,4 @@ def archive(db, msg, received, account, candidates_only=False):
                     store(data,'邮件二维码'+(mimetypes.guess_extension(image_type(data)) or '.png'),'image',image_type(data),'邮件二维码',src)
                     continue
             store((src+'\n').encode(),'外部图片_'+urlsplit(src).hostname+'.txt','remote','text/plain','外部图片',src)
-    return added,duplicates,invalid
+    return added,duplicates,invalid,excluded

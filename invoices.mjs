@@ -1,7 +1,7 @@
-import {createCipheriv,createDecipheriv,randomBytes} from 'node:crypto';
+import {createHash,createCipheriv,createDecipheriv,randomBytes} from 'node:crypto';
 import {DatabaseSync} from 'node:sqlite';
 import {spawn} from 'node:child_process';
-import {createReadStream,lstatSync,mkdirSync,readFileSync,writeFileSync} from 'node:fs';
+import {createReadStream,lstatSync,mkdirSync,readFileSync,unlinkSync,writeFileSync} from 'node:fs';
 import {pipeline} from 'node:stream/promises';
 import {join} from 'node:path';
 import {check,InputError,requireThat} from './checks.mjs';
@@ -11,6 +11,7 @@ const limit=1000,partMax=12*1024**2,interval=600000;
 const errors={
   login:'邮箱登录失败，请检查邮箱地址、客户端专用授权码及 IMAP/SMTP 权限。',
   connection:'暂时无法连接腾讯企业邮箱，请稍后重试。',
+  mailboxReset:'邮箱的邮件编号已重置，为避免重复导入，本轮未收取。请联系管理员核对收取进度。',
   storage:'操作未完成，请检查网络、归档目录或剩余空间。',
   full:'归档服务器可用空间不足，无法写入文件。请联系管理员释放空间。',
   readOnly:'归档目录或数据库没有写入权限，请联系管理员。',
@@ -128,10 +129,12 @@ export function openInvoices(dir,{live,can,initial='',run=worker}){
     "CREATE INDEX IF NOT EXISTS received ON pdfs(received DESC,id DESC);"+
     "CREATE TABLE IF NOT EXISTS deliveries(id INTEGER PRIMARY KEY,at TEXT,recipient TEXT,ids TEXT,parts INTEGER,count INTEGER,done INTEGER DEFAULT 0,sent INTEGER DEFAULT 0,status TEXT);"+
     "UPDATE deliveries SET status='unknown' WHERE status='sending'");
-  // A separate cursor replays existing mail once. Keep legacy PDF IDs and the
-  // original scan history intact so the previous release can still run.
+  // Preserve both generations of scan history. Deleting an entry never resets a mailbox.
   db.exec(`
     CREATE TABLE IF NOT EXISTS mail_scans(box TEXT,uid INTEGER,skipped INTEGER,PRIMARY KEY(box,uid));
+    CREATE TABLE IF NOT EXISTS mail_progress(box TEXT PRIMARY KEY,last_uid INTEGER NOT NULL);
+    CREATE TABLE IF NOT EXISTS ignored_sources(source TEXT PRIMARY KEY,removed TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS discarded_files(sha TEXT,ispdf INTEGER,expires INTEGER NOT NULL,PRIMARY KEY(sha,ispdf));
     CREATE TABLE IF NOT EXISTS entries(
       id INTEGER PRIMARY KEY AUTOINCREMENT,received TEXT NOT NULL,sender TEXT,name TEXT,filename TEXT,bytes INTEGER,
       sha TEXT NOT NULL,account TEXT,type TEXT NOT NULL,mime TEXT,href TEXT DEFAULT '',subject TEXT DEFAULT '',
@@ -140,9 +143,11 @@ export function openInvoices(dir,{live,can,initial='',run=worker}){
     CREATE INDEX IF NOT EXISTS entry_received ON entries(received DESC,id DESC);
     CREATE INDEX IF NOT EXISTS entry_sha ON entries(sha,type);
     INSERT OR IGNORE INTO entries(id,received,sender,name,filename,bytes,sha,account,source,type,mime,kind,rule)
-      SELECT id,received,sender,name,name,bytes,sha,account,sha,'pdf','application/pdf','other','待分类' FROM pdfs;
+      SELECT id,received,sender,name,name,bytes,sha,account,sha,'pdf','application/pdf','other','待分类' FROM pdfs
+      WHERE NOT EXISTS(SELECT 1 FROM ignored_sources i WHERE i.source=pdfs.sha);
     INSERT OR IGNORE INTO entries(received,sender,name,filename,bytes,sha,account,source,type,mime,kind,rule)
-      SELECT received,sender,name,name,bytes,sha,account,sha,'pdf','application/pdf','other','待分类' FROM pdfs;
+      SELECT received,sender,name,name,bytes,sha,account,sha,'pdf','application/pdf','other','待分类' FROM pdfs
+      WHERE NOT EXISTS(SELECT 1 FROM ignored_sources i WHERE i.source=pdfs.sha);
   `);
   const query=sql=>db.prepare(sql);
   const config=()=>query('SELECT * FROM inbox').get();
@@ -155,17 +160,18 @@ export function openInvoices(dir,{live,can,initial='',run=worker}){
     if(collecting||updating||!allowed())return;
     const c=config();
     collecting=true;
-    let added=0,duplicates=0,skipped=0,count=0,selective=0;
+    let added=0,duplicates=0,skipped=0,count=0,selective=0,ignored=0;
     try{
+      if(!importing&&!loading&&!downloading&&!sending)expireDeleted();
       if(query("SELECT 1 FROM entries WHERE rule='待分类' LIMIT 1").get())await run(root,{action:'upgrade'});
       if(!c.enabled||!config().enabled||!allowed())return;
       let left;
       do{
         const batch=await run(root,{action:'sync',...auth(c)});
         added+=batch.added;duplicates+=batch.duplicates;skipped+=batch.skipped;count+=batch.count;left=batch.left;
-        selective+=batch.selective||0;
+        selective+=batch.selective||0;ignored+=batch.ignored||0;
         const note='检查 '+count+' 封，新增 '+added+' 份，重复 '+duplicates+' 份'+
-          (selective?'，仅取发票 '+selective+' 封':'')+(skipped?'，解析异常 '+skipped+' 项':'')+(left?'，剩余 '+left+' 封':'');
+          (ignored?'，已删除不再收取 '+ignored+' 项':'')+(selective?'，仅取发票 '+selective+' 封':'')+(skipped?'，解析异常 '+skipped+' 项':'')+(left?'，剩余 '+left+' 封':'');
         query('UPDATE inbox SET checked=?,note=?,failure=NULL WHERE id=1').run(stamp(),note);
       }while(left&&allowed()&&config().enabled);
     }catch(e){
@@ -252,7 +258,8 @@ export function openInvoices(dir,{live,can,initial='',run=worker}){
     const totals=query('SELECT count(*) count,coalesce(sum(bytes),0) bytes'+where).get(...args);
     const rows=query("SELECT "+publicFields+","+
       "CASE WHEN type IN ('link','remote') THEN href ELSE '' END href"+where+order+' LIMIT 50 OFFSET ?').all(...args,(page-1)*50);
-    const selection=totals.count<=limit?query('SELECT id,bytes,kind'+where+order).all(...args):null;
+    const selectedFields=kind==='other'?'id,bytes,kind,rev,filename':'id,bytes,kind';
+    const selection=totals.count<=limit?query('SELECT '+selectedFields+where+order).all(...args):null;
     const months=query('SELECT substr(received,1,7) month,count(*) count FROM entries GROUP BY month ORDER BY month DESC').all();
     const c=config();
     const deliveries=query('SELECT at,recipient,parts,count,done,sent,status,ids FROM deliveries ORDER BY id DESC LIMIT 10').all()
@@ -335,10 +342,65 @@ export function openInvoices(dir,{live,can,initial='',run=worker}){
     pending.clear();
     return {ok:true,filename};
   }
+  // Daily index snapshots live for 14 calendar days and share these files.
+  // Drop access immediately, reclaim only after the last old snapshot expires.
+  function expireDeleted(){
+    const due=query('SELECT sha,ispdf FROM discarded_files WHERE expires<=? LIMIT 250').all(Date.now());
+    if(!due.length)return;
+    const referenced=query("SELECT 1 FROM entries WHERE sha=? AND (type='pdf')=? LIMIT 1");
+    const forget=query('DELETE FROM discarded_files WHERE sha=? AND ispdf=?');
+    for(const {sha,ispdf} of due){
+      if(!/^[a-f0-9]{64}$/.test(sha))continue;
+      if(!referenced.get(sha,ispdf)&&!(ispdf&&query('SELECT 1 FROM pdfs WHERE sha=?').get(sha))){
+        try{unlinkSync(ispdf?join(pdf,sha+'.pdf'):join(objects,sha))}
+        catch(e){if(e.code!=='ENOENT'){console.warn('Invoice cleanup delayed',e.code);continue}}
+      }
+      forget.run(sha,ispdf);
+    }
+  }
+  function deleteOther({ids,revs,confirmed}){
+    check(confirmed===true,'请确认删除所选的非电子发票资料。');
+    check(Array.isArray(ids)&&ids.length>0&&ids.length<=limit&&ids.every(id=>Number.isSafeInteger(id)&&id>0)&&
+      new Set(ids).size===ids.length&&Array.isArray(revs)&&revs.length===ids.length&&
+      revs.every(rev=>Number.isSafeInteger(rev)&&rev>=0),'请重新选择要删除的资料。');
+    requireThat(!collecting&&!loading&&!importing&&!downloading&&!sending&&!updating,
+      '正在收取或使用归档文件，请稍后再删除。',409);
+    const at=stamp(),expires=Date.now()+15*86400000;
+    db.exec('BEGIN IMMEDIATE');
+    try{
+      const rows=query("SELECT e.id,e.kind,e.type,e.rule,e.rev,e.source,e.sha,e.href "+
+        "FROM json_each(?) s JOIN entries e ON e.id=s.value ORDER BY s.key").all(JSON.stringify(ids));
+      requireThat(rows.length===ids.length&&rows.every((r,i)=>r.id===ids[i]&&r.rev===revs[i]&&r.rule!=='待分类'),
+        '所选资料已更新或已删除，请刷新后重新选择。',409);
+      check(rows.every(r=>r.kind==='other'),'只允许删除非电子发票资料。');
+      const ignore=query('INSERT OR REPLACE INTO ignored_sources(source,removed) VALUES(?,?)');
+      const discard=query('INSERT OR REPLACE INTO discarded_files(sha,ispdf,expires) VALUES(?,?,?)');
+      const drop=query("DELETE FROM entries WHERE id=? AND kind='other'");
+      const legacy=query("DELETE FROM pdfs WHERE sha=? AND NOT EXISTS(SELECT 1 FROM entries WHERE type='pdf' AND sha=?)");
+      for(const r of rows){
+        ignore.run(r.source,at);
+        drop.run(r.id);
+        if(r.type==='pdf')legacy.run(r.sha,r.sha);
+        discard.run(r.sha,+(r.type==='pdf'),expires);
+        if(r.type==='image'&&r.href){
+          ignore.run(r.sha,at);
+          // A cached remote image may also have had a text URL placeholder.
+          discard.run(createHash('sha256').update(r.href+'\n').digest('hex'),0,expires);
+        }
+      }
+      db.exec('COMMIT');
+    }catch(e){
+      db.exec('ROLLBACK');
+      if(e instanceof InputError)throw e;
+      throw new InputError('归档数据库未能保存删除操作，本次没有删除任何资料。',503);
+    }
+    return {deleted:ids.length};
+  }
   let loading=false;
   async function change(p,sid,verify){
     const c=config();
     requireThat(c.revision===p.revision,'邮箱配置已变更，请刷新后重试。',409);
+    if(p.action==='deleteOther')return deleteOther(p);
     if(p.action==='edit')return edit(p);
     if(p.action==='image'){
       check(Number.isSafeInteger(p.id),'请选择一张图片');
@@ -384,12 +446,9 @@ export function openInvoices(dir,{live,can,initial='',run=worker}){
       verify();return {sent:ids.length,parts:parts.length};
     }
     requireThat(!updating,'正在验证邮箱，请稍候。',409);
-    if(p.action==='collect'||p.action==='rescan'){
+    if(p.action==='rescan')throw new InputError('已改为增量收取，不再重新处理历史邮件。请刷新页面。',409);
+    if(p.action==='collect'){
       requireThat(c.enabled,'请先启用自动收取。',409);
-      if(p.action==='rescan'){
-        requireThat(!collecting,'请等待本次收取完成。',409);
-        query("DELETE FROM mail_scans WHERE substr(box,1,instr(box,'/')-1)=lower(?)").run(c.email);
-      }
       kick();return {ok:true};
     }
     requireThat(!sending,'正在发送邮件，请稍候。',409);
