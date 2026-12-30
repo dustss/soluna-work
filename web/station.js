@@ -24,6 +24,7 @@ function stationShell(views){
     ['home','House','我的驿站'],['tasks','ListChecks','全部任务'],['issues','Headphones','售后问题单',pending],['goals','Target','经营目标'],
     ['outputs','FolderOpen',S.draftEnabled?'成果与知识':'成果库'],['team','Users','团队成员',S.applications?.length],
     ['hrm','UserRound','HRM'],
+    ...(S.invoiceAccess?[['invoices','Archive','发票归档']]:[]),
     ...(me.manager?[['minutes','NotebookPen','会议事项']]:[])
   ];
   const taskViews=me.manager?{tasks:'任务列表',gantt:'甘特图',workflows:'任务编排'}:{};

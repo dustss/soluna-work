@@ -396,10 +396,10 @@ test('管理员可同步，不能授权，读取企微期间被撤权时取消�
   assert.equal(person(id).manager,0);
   assert.equal(count(s,'wx_sync'),1);
 });
-async function serve(t,s,opts=two()){
+async function serve(t,s,opts=two(),path=process.env.PATH){
   const probe=createServer();probe.listen(0,'127.0.0.1');await once(probe,'listening');
   const port=probe.address().port;probe.close();await once(probe,'close');
-  const env={SITE_ORIGIN:site,PORT:port,WORK_DIR:s.dir,PATH:process.env.PATH,DIRECT_MOCK:JSON.stringify(opts),
+  const env={SITE_ORIGIN:site,PORT:port,WORK_DIR:s.dir,PATH:path,DIRECT_MOCK:JSON.stringify(opts),
     STATION_WECOM_CONFIG_FILE:join(s.dir,'fixture.json'),STATION_LOGIN_MODE:'wecom',STATION_ADMIN_PERSON_ID:'1'};
   writeFileSync(env.STATION_WECOM_CONFIG_FILE,JSON.stringify(config));
   const child=spawn(process.execPath,['--disable-warning=ExperimentalWarning','--input-type=module','-e',
@@ -470,12 +470,14 @@ test('Production-style startup and HTTP policy block legacy, ordinary, password 
 
 import {createRequire} from 'node:module';
 import {localResponse} from './wecom-browser.mjs';
+import {invoiceCases} from './invoice-cases.mjs';
+invoiceCases(armed,serve);
 test('直达入口只保留登录前选定的站内视图，回调参数不能决定去向',async t=>{
   const {s}=await armed(t),{http}=await serve(t,s);
   for(const [search,expected] of [
     ['entry=task-912','/?entry=task-912'],['entry=new&redirect=https://invalid.test','/?entry=new'],
     ['entry=work-7','/?entry=work-7'],['entry=finish-15','/?entry=finish-15'],
-    ['entry=issues','/?entry=issues'],['entry=issue-new','/?entry=issue-new'],
+    ['entry=issues','/?entry=issues'],['entry=issue-new','/?entry=issue-new'],['entry=invoices','/?entry=invoices'],
     ['entry=issue-18','/?entry=issue-18'],['entry=issue-0','/'],['entry=issue-12&entry=issues','/'],
     ['entry=work-0','/'],['entry=finish-02','/'],['entry=finish-9999999999999999','/'],
     ['entry=review','/?entry=review'],['entry=task-0','/'],['entry=task-9999999999999999','/'],

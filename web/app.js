@@ -85,7 +85,7 @@ async function refresh(quiet=false,followLink=false){
   const entry=route?currentEntry():'';
   const quickEntry=/^(work|finish)-(\d+)$/.exec(entry);
   const issueEntry=entry==='issues'||entry.startsWith('issue-');
-  const hash=entry?(issueEntry?'issues':entryViews[entry]||quickEntry?'tasks':'home'):location.hash.slice(1);
+  const hash=entry==='invoices'?entry:entry?(issueEntry?'issues':entryViews[entry]||quickEntry?'tasks':'home'):location.hash.slice(1);
   const target=route?hash:page;
   const flows=target==='workflows';
   const all=historyAll||!target||['home','tasks','goals','outputs','knowledge'].includes(target)||flows||entry.startsWith('task-');
@@ -106,15 +106,17 @@ async function refresh(quiet=false,followLink=false){
     if(hash==='employees')page='team';
     if(hash==='knowledge'&&r.draftEnabled)page='knowledge';
     if(hash==='minutes'&&r.meetings)page='minutes';
+    if(hash==='invoices'&&r.invoiceAccess)page='invoices';
     if(hash==='gantt'&&manager)page='gantt';
     if(hash==='workflows'&&r.workflows)page='workflows';
     if(followLink)window.scrollTo(0,0);
   }
-  if((S&&(S.me!==r.me||!!me.manager!==manager))||page==='minutes'&&!r.meetings){
+  if((S&&(S.me!==r.me||!!me.manager!==manager))||page==='minutes'&&!r.meetings||page==='invoices'&&!r.invoiceAccess){
     workflowPage.reset();
     close();page='home';mode='all';resetTaskFilters();historyAll=false;resetMinutes();resetBoard();
   }
   // Leave the keyboard and IME alone while a member is writing on the dashboard.
+  if(quiet&&page==='invoices'&&r.invoiceAccess&&S?.me===r.me)return;
   if(quiet&&document.activeElement?.matches('#wxLookup,#goalSearch,#fileSearch,#findEntry,.issueFilters input,.issueFilters select'))return;
   const writing=document.activeElement?.matches('#homeTalk textarea');
   if(quiet&&writing&&document.activeElement.value)return;
@@ -165,11 +167,12 @@ function render(){
   const log=$('#homeTalk .turns');
   if(log&&homeSession)homeSession.scrollTop=log.scrollTop;
   const restoreTable=rememberTaskTable(),ganttTop=$('.ganttScroll')?.scrollTop;
-  stationShell({home,hrm:hrmPage,minutes:minutesPage,tasks:taskList,team,goals,outputs,knowledge:knowledgeLibrary,workflows:workflowPage.view,issues:issuePage.view,
+  stationShell({home,hrm:hrmPage,invoices:invoicePage.view,minutes:minutesPage,tasks:taskList,team,goals,outputs,knowledge:knowledgeLibrary,workflows:workflowPage.view,issues:issuePage.view,
     gantt:typeof ganttPage!=='undefined'&&ganttPage.view});
   if(location.hash.slice(1)!==page&&(location.hash||page!=='home'))history.replaceState(null,'','#'+page);
   if(page==='gantt')ganttPage.mount(ganttTop);
   if(page==='outputs')mountLibrary();
+  if(page==='invoices')invoicePage.mount();
   if(page==='knowledge')mountKnowledge();
   mountHomeTalk();
   if(page==='workflows')workflowPage.mount();

@@ -18,6 +18,19 @@ const missing=db.prepare(tables.map(name=>'SELECT key FROM '+name).join(' UNION 
 db.close();
 if(missing)throw Error('Missing files');
 console.log('Backup verified',createHash('sha256').update(readFileSync(name)).digest('hex').slice(0,10));
+const invoice=join(dir,'invoices','archive.sqlite');
+if(existsSync(invoice)){
+ const source=new DatabaseSync(invoice,{readOnly:true});
+ const copy=join(backups,'invoice-'+name.split('/').at(-1));
+ await backup(source,copy);source.close();
+ const archive=new DatabaseSync(copy,{readOnly:true});
+ if(archive.prepare('PRAGMA integrity_check').get().integrity_check!=='ok')throw Error('Invoice snapshot error');
+ for(const {sha} of archive.prepare('SELECT sha FROM pdfs').iterate()){
+   if(!existsSync(join(dir,'invoices','pdf',sha+'.pdf')))throw Error('Missing invoice');
+ }
+ archive.close();
+}
 for await(const f of opendirSync(backups)){
- if(/^\d{4}-\d\d-\d\dT[\d.-]+Z\.sqlite$/.test(f.name)&&f.name.slice(0,10)<new Date(Date.now()-14*86400000).toISOString().slice(0,10))unlinkSync(join(backups,f.name));
+ const base=f.name.replace(/^invoice-/,'');
+ if(/^\d{4}-\d\d-\d\dT[\d.-]+Z\.sqlite$/.test(base)&&base.slice(0,10)<new Date(Date.now()-14*86400000).toISOString().slice(0,10))unlinkSync(join(backups,f.name));
 }

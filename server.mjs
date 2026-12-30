@@ -15,6 +15,7 @@ import {directInUse,directPhase} from './wecom/direct.mjs';
 import {clearLink} from './wecom/link.mjs';
 import {act,state,InputError,requireThat} from './work.mjs';
 import {downloadFile,manageFiles} from './library.mjs';
+import {stationInvoices} from './invoices.mjs';
 import {provisionIssueReviewer,changeIssuePolicy} from './issue-policy.mjs';
 import {setupIssues,issueDesk,issueDetail,issueAction,findIssues} from './issues.mjs';
 import {previewIssue} from './issue-draft.mjs';
@@ -96,6 +97,7 @@ if(wx?.identity?.armed){
   catch{throw Error('Guarded initial directory sync failed')}
 }
 if(stage&&!wx?.identity)throw Error('WeCom mode unavailable');
+const invoices=stationInvoices(dir,s,wx);
 setupIssues(s);
 if(demo){
   const sample=s.get("SELECT id FROM people WHERE login='chen' AND active=1 AND manager=1");
@@ -113,6 +115,7 @@ setInterval(staff.purge,60000).unref();
 const hasWecomSessions=!!s.get("SELECT 1 FROM sqlite_master WHERE type='table' AND name='wx_session'");
 const types={'/workbench.html':'text/html','/workbench.css':'text/css','/workbench.js':'text/javascript',
   '/upload-limits.js':'text/javascript','/attachments.js':'text/javascript',
+  '/invoices.js':'text/javascript','/invoices.css':'text/css',
   '/library.js':'text/javascript','/issues.js':'text/javascript','/issues.css':'text/css',
   '/directory.js':'text/javascript','/staff.js':'text/javascript','/staff.css':'text/css','/':'text/html','/station.js':'text/javascript','/minutes.js':'text/javascript','/forms.js':'text/javascript',
   '/entries.js':'text/javascript','/deadlines.js':'text/javascript','/task-table.js':'text/javascript','/task-table.css':'text/css',
@@ -321,6 +324,24 @@ const server=createServer(async(req,res)=>{
     if(!me)return send({error:'请登录后继续',demo,accepting:!demo&&!wx?.only&&accepting(s),
       ...(wx?.only?{wecomOnly:true,wecom:wx.ready(),direct}:{}),
       ...(adminId?{adminLogin:true,wecomPair:wx.links.read(req.headers.cookie||'')}:{})},401);
+    if(path==='/api/invoices'||path==='/api/invoices/download'){
+      const verify=()=>requireThat(invoices?.can(current(),sid),'无发票归档权限');
+      verify();
+      if(path==='/api/invoices/download'){
+        requireThat(!post,'请求方式不支持',405);
+        return await invoices.download(url.searchParams,res,req.method==='HEAD');
+      }
+      if(!post)return send(invoices.list(url.searchParams));
+      requireThat(req.headers['content-type']?.startsWith('application/json'),'请从发票归档页面提交。',400);
+      const [p]=await decode(req,32768);
+      verify();
+      requireThat(p?.asUser===me.id,'登录账号已更改，请重新登录。',409);
+      limit('invoice:'+me.id,80);
+      if(p.action==='save')limit('mail-check:'+me.id,10);
+      if(p.action==='send')limit('mail-send:'+me.id,15);
+      if(p.action==='collect')limit('mail-collect:'+me.id,12);
+      return send(await invoices.change(p,sid,verify));
+    }
     if(post&&path==='/api/wecom/check'){
       requireThat(wx?.check?.eligible({id:me.id,sid}),'未开放身份核对',403);
       limit('wecom-check:'+me.id,10);
@@ -426,6 +447,7 @@ const server=createServer(async(req,res)=>{
       const ver=[revision,me.id,me.manager,url.searchParams.get('history')==='all'?'all':'recent',+includeIssues].join('-')+'-'+new Date(Date.now()+28800000).toISOString().slice(0,16);
       if(url.searchParams.get('v')===ver)return send({same:true});
       const info={...(stage?{}:accountData(s,me,demo)),...wx?.identity?.view(me,sid)};
+      if(invoices?.can(me,sid))info.invoiceAccess=true;
       if(direct&&me.active&&hrmMenu?.id===me.id&&hrmMenu.team===me.team&&hrmMenu.name===me.name)info.hrmEntry=true;
       if(adminId&&me.manager&&!stage){
         info.accepting=false;
@@ -612,6 +634,7 @@ const server=createServer(async(req,res)=>{
   }finally{if(reserved){uploading--;uploadBytes-=reserved}}
 });
 server.listen(port,'127.0.0.1',()=>{
+  invoices?.start();
   runSchedules();
   setInterval(runSchedules,15000).unref();
   console.log('任务驿站',origin,demo?'local demo':'team',draftEnabled?'assistant=on':'assistant=off');
