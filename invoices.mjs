@@ -131,6 +131,14 @@ export function openInvoices(dir,{live,can,initial='',run=worker}){
     "UPDATE deliveries SET status='unknown' WHERE status='sending'");
   // Preserve both generations of scan history. Deleting an entry never resets a mailbox.
   db.exec(`
+    -- The SMTP worker records the accepted prefix of the ordered file IDs
+    -- after each message, even when a later part fails. Include all history.
+    CREATE TEMP VIEW invoice_delivery AS
+      SELECT item.value AS entry_id,
+        max(CASE WHEN item.key<d.sent THEN d.at END) AS sentAt,
+        max(CASE WHEN item.key>=d.sent AND d.status='unknown' THEN 1 ELSE 0 END) AS needsCheck,
+        max(CASE WHEN item.key>=d.sent AND d.status='sending' THEN 1 ELSE 0 END) AS inFlight
+      FROM deliveries d, json_each(d.ids) item GROUP BY item.value;
     CREATE TABLE IF NOT EXISTS mail_scans(box TEXT,uid INTEGER,skipped INTEGER,PRIMARY KEY(box,uid));
     CREATE TABLE IF NOT EXISTS mail_progress(box TEXT PRIMARY KEY,last_uid INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS ignored_sources(source TEXT PRIMARY KEY,removed TEXT NOT NULL);
@@ -245,18 +253,30 @@ export function openInvoices(dir,{live,can,initial='',run=worker}){
     }finally{importing--}
   }
   function list(params){
+    // Rows, counters and select-all share one snapshot while SMTP progresses.
+    db.exec('BEGIN');
+    try{return readList(params)}finally{db.exec('COMMIT')}
+  }
+  function readList(params){
     const month=params.get('month')||'',search=(params.get('q')||'').trim().toLowerCase();
     const page=Number(params.get('page')||1);
     check((!month||/^\d{4}-\d\d$/.test(month))&&search.length<=100&&Number.isSafeInteger(page)&&page>0&&page<=100000,'查询条件无效');
     const kind=params.get('kind')||'invoice';
     check(['all','invoice','other'].includes(kind),'文件分类无效');
-    const base=" FROM entries WHERE (?='' OR substr(received,1,7)=?) AND instr(lower(name||' '||filename||' '||sender||' '||subject),?)>0";
-    const where=base+" AND (?='all' OR kind=?)",order=' ORDER BY received DESC,id DESC';
+    const delivery=params.get('delivery')||'all';
+    check(delivery==='all'||(kind==='invoice'&&['sent','unsent'].includes(delivery)),'发送状态筛选无效');
+    const statusFilter=delivery==='sent'?' AND sentAt IS NOT NULL':delivery==='unsent'?' AND sentAt IS NULL':'';
+    const base=" FROM entries LEFT JOIN invoice_delivery ON entry_id=entries.id WHERE (?='' OR substr(received,1,7)=?) AND instr(lower(name||' '||filename||' '||sender||' '||subject),?)>0";
+    const where=base+" AND (?='all' OR kind=?)"+statusFilter,order=' ORDER BY received DESC,id DESC';
     const args=[month,month,search];
-    const counts=query("SELECT count(*) AS 'all',count(*) FILTER(WHERE kind='invoice') invoice,count(*) FILTER(WHERE kind='other') other"+base).get(...args);
+    const {sent,...counts}=query("SELECT count(*) AS 'all',count(*) FILTER(WHERE kind='invoice') invoice,"+
+      "count(*) FILTER(WHERE kind='other') other,count(*) FILTER(WHERE kind='invoice' AND sentAt IS NOT NULL) sent"+base).get(...args);
+    const deliveryCounts={all:counts.invoice,sent,unsent:counts.invoice-sent};
     args.push(kind,kind);
     const totals=query('SELECT count(*) count,coalesce(sum(bytes),0) bytes'+where).get(...args);
-    const rows=query("SELECT "+publicFields+","+
+    const rows=query("SELECT "+publicFields+",CASE WHEN kind='invoice' THEN sentAt END sentAt,"+
+      "CASE WHEN kind='invoice' AND sentAt IS NULL THEN needsCheck END needsCheck,"+
+      "CASE WHEN kind='invoice' AND sentAt IS NULL THEN inFlight END inFlight,"+
       "CASE WHEN type IN ('link','remote') THEN href ELSE '' END href"+where+order+' LIMIT 50 OFFSET ?').all(...args,(page-1)*50);
     const selectedFields=kind==='other'?'id,bytes,kind,rev,filename':'id,bytes,kind';
     const selection=totals.count<=limit?query('SELECT '+selectedFields+where+order).all(...args):null;
@@ -272,7 +292,7 @@ export function openInvoices(dir,{live,can,initial='',run=worker}){
         return log;
       });
     const skipped=query('SELECT coalesce(sum(skipped),0) n FROM mail_scans WHERE substr(box,1,instr(box,\'/\')-1)=lower(?)').get(c.email).n;
-    return {rows,selection,months,kind,counts,...totals,limit,skipped,deliveries,collecting,sending,configured:!!c.sealed,
+    return {rows,selection,months,kind,counts,delivery,deliveryCounts,...totals,limit,skipped,deliveries,collecting,sending,configured:!!c.sealed,
       enabled:!!c.enabled,email:c.email||initial,smtp:!!c.smtp,checked:c.checked,note:c.note,failure:c.failure,revision:c.revision};
   }
 
@@ -396,6 +416,12 @@ export function openInvoices(dir,{live,can,initial='',run=worker}){
     }
     return {deleted:ids.length};
   }
+  function priorDelivery(ids,onlyUnsent){
+    const counts=query("SELECT count(sentAt) sent,count(*) FILTER(WHERE sentAt IS NULL AND needsCheck=1) uncertain "+
+      "FROM invoice_delivery WHERE entry_id IN (SELECT value FROM json_each(?))").get(JSON.stringify(ids));
+    requireThat(!onlyUnsent||!counts.sent,'所选发票中已有文件刚刚发出，请刷新未发送列表后重新选择。',409);
+    return counts;
+  }
   let loading=false;
   async function change(p,sid,verify){
     const c=config();
@@ -416,11 +442,13 @@ export function openInvoices(dir,{live,can,initial='',run=worker}){
       const to=address(p.to),items=resolveItems(p.ids),packed=p.packed!==false;
       check(items.every(i=>i.type==='pdf'&&i.kind==='invoice'),'只可发送电子发票，请重新选择。');
       const parts=splitMail(items,packed);
+      const onlyUnsent=p.onlyUnsent===true;
+      const prior=priorDelivery(p.ids,onlyUnsent);
       for(const [key,data] of pending)if(data.expires<Date.now()||data.sid===sid)pending.delete(key);
       requireThat(pending.size<20,'请稍后重试。',429);
       const ticket=token();
-      pending.set(ticket,{sid,revision:c.revision,to,parts,packed,expires:Date.now()+300000});
-      return {ticket,to,from:c.email,packed,parts:parts.map(rows=>rows.map(r=>r.file)),bytes:items.reduce((n,i)=>n+i.bytes,0)};
+      pending.set(ticket,{sid,revision:c.revision,to,parts,packed,onlyUnsent,expires:Date.now()+300000});
+      return {ticket,to,from:c.email,prior,packed,parts:parts.map(rows=>rows.map(r=>r.file)),bytes:items.reduce((n,i)=>n+i.bytes,0)};
     }
     if(p.action==='send'){
       const ready=pending.get(p.ticket);
@@ -429,6 +457,7 @@ export function openInvoices(dir,{live,can,initial='',run=worker}){
       requireThat(!sending&&!updating,'正在发送或修改邮箱，请稍后再试。',409);
       pending.delete(p.ticket);
       const {parts,to}=ready,ids=parts.flat().map(r=>r.id);
+      if(ready.onlyUnsent)priorDelivery(ids,true);
       const credentials=auth(c);
       verify();
       const delivery=query("INSERT INTO deliveries(at,recipient,ids,parts,count,status) VALUES(?,?,?,?,?,'sending')")

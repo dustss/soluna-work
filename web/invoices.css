@@ -151,3 +151,22 @@
  .ivOtherFiles .ivRow .btn{padding:7px 10px}
  .ivOtherFiles .ivRow time{max-width:none}
 }
+
+.ivDelivery{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:15px 22px 0}
+.ivDelivery [role=group]{display:flex;gap:3px;padding:3px;border-radius:10px;background:#f1f5f2}
+.ivDelivery [role=group] button{border:0;background:transparent;border-radius:8px;color:var(--muted);font:inherit;font-size:14px;cursor:pointer;padding:7px 16px}
+.ivDelivery [role=group] button:hover{background:#e4ede6}
+.ivDelivery [role=group] button[aria-pressed=true]{background:white;color:var(--green);box-shadow:0 1px 4px #183f3026;font-weight:650}
+.ivDelivery b{font-size:13px;font-variant-numeric:tabular-nums;margin-left:3px}
+.ivDelivery .btn{font-size:13px}
+.ivDeliveryMark{display:inline-block;background:#f0f2f1;color:#52615c;border-radius:6px;font-size:12px;padding:2px 7px;margin-right:8px;font-weight:600}
+.ivDeliveryMark.sent{background:#e1f3e7;color:#126342}
+.ivDeliveryMark.review{background:#fff1d8;color:#855617}
+@media(max-width:630px){
+ .ivDelivery{padding:12px 12px 0;gap:3px}
+ .ivDelivery [role=group]{width:100%;gap:2px}
+ .ivDelivery [role=group] button{flex:1 1 auto;text-align:center;justify-content:center;padding:8px 2px;font-size:13px}
+ .ivDelivery b{font-size:12px;margin:0}
+ .ivDelivery .btn{padding:4px 0}
+ .ivDeliveryMark{font-size:11px;margin-right:5px;padding:2px 5px}
+}

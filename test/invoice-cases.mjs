@@ -381,8 +381,12 @@ assert seen==[2,4,5] and searches==['UID 1:*','UID 3:*','UID 5:*','UID 6:*'],(se
       assert.equal((await call({...send,...edit})).code,409);
     }
     assert(!existsSync(sent));
+    assert.deepEqual((await list()).deliveryCounts,{all:5,sent:0,unsent:5});
     assert.equal((await call(send)).code,200);
     assert.equal((await call(send)).code,409);
+    assert.deepEqual((await list('?delivery=sent')).deliveryCounts,{all:5,sent:5,unsent:0});
+    assert.equal((await list('?delivery=unsent')).count,0);
+    assert.equal((await call({action:'prepare',ids,to,onlyUnsent:true})).code,409);
     const values=JSON.parse(readFileSync(sent,'utf8').trim());
     assert.equal(values[0],to);assert.equal(new Set(values[1]).size,5);
     const db=new DatabaseSync(join(directory,'archive.sqlite'));
@@ -400,6 +404,23 @@ assert seen==[2,4,5] and searches==['UID 1:*','UID 3:*','UID 5:*','UID 6:*'],(se
     const log=(await list()).deliveries[0];
     assert.equal(log.sent,30);assert.equal(log.status,'unknown');
     assert.equal(log.check.length,8);
+    const confirmed=await list('?delivery=sent'),remaining=await list('?delivery=unsent');
+    assert.deepEqual(confirmed.deliveryCounts,{all:38,sent:30,unsent:8});
+    assert(confirmed.rows.every(r=>r.sentAt&&!r.needsCheck));
+    assert.equal(remaining.count,8);
+    assert(remaining.rows.every(r=>!r.sentAt&&r.needsCheck));
+    assert.deepEqual(remaining.rows.map(r=>'#'+r.id+' '+r.filename),log.check);
+    const resend=await call({action:'prepare',ids:[confirmed.rows[0].id,remaining.rows[0].id],to});
+    assert.deepEqual(resend.data.prior,{sent:1,uncertain:1});
+    const draft=await call({action:'prepare',ids:[remaining.rows[0].id],to,onlyUnsent:true});
+    assert.equal(draft.code,200);
+    // Another window submits the same invoice between preparation and confirmation.
+    const parallel=new DatabaseSync(join(directory,'archive.sqlite'));
+    parallel.prepare("INSERT INTO deliveries(at,recipient,ids,parts,count,done,sent,status) VALUES(?,?,?,1,1,1,1,'sent')")
+      .run('2026-12-30T19:00:00',to,JSON.stringify([remaining.rows[0].id]));
+    parallel.close();
+    assert.equal((await call({...send,ticket:draft.data.ticket})).code,409);
+    assert.equal((await list('?delivery=unsent')).count,7);
     assert.equal((await call({action:'pause'})).code,200);
     assert.equal((await call(save)).code,409);
     assert.equal((await call({action:'remove',revision:2,confirmed:true})).code,200);
@@ -407,6 +428,39 @@ assert seen==[2,4,5] and searches==['UID 1:*','UID 3:*','UID 5:*','UID 6:*'],(se
     execFileSync(process.execPath,['--disable-warning=ExperimentalWarning','ops/backup.mjs'],{env:{...process.env,WORK_DIR:s.dir}});
     assert(readdirSync(join(s.dir,'snapshot')).some(i=>i.startsWith('invoice-')));
     assert.deepEqual(splitMail([{bytes:12*1024**2},{bytes:1}]).map(r=>r.length),[1,1]);
+  });
+  test('发票归档 · 全量发送筛选跨页、跨最近十批，重复发送和更名仍按文件标记',async t=>{
+    const {directory,list,call}=await inbox(t);
+    const db=new DatabaseSync(join(directory,'archive.sqlite'));
+    const add=db.prepare("INSERT INTO entries(received,sender,name,filename,bytes,sha,source,type,kind,rule) VALUES(?,?,?,?,?,?,?,'pdf','invoice','人工核对')");
+    const log=db.prepare("INSERT INTO deliveries(at,recipient,ids,parts,count,done,sent,status) VALUES(?,?,?,1,?,1,?,'sent')");
+    const fileIds=[];
+    for(let i=0;i<83;i++){
+      const sha=createHash('sha256').update(String(i)).digest('hex');
+      const name='打车'+i+'.pdf',month=i<64?'11':'12';
+      fileIds.push(add.run('2026-'+month+'-09T09:00:00','测试',name,name,12,sha,sha).lastInsertRowid);
+    }
+    log.run('2026-12-01T10:22:00',to,JSON.stringify(fileIds.slice(0,57)),57,57);
+    for(let i=0;i<12;i++)log.run('2026-12-02T10:'+String(20+i)+':00',to,JSON.stringify([fileIds[0]]),1,1);
+    db.close();
+    const all=await list(),sentList=await list('?delivery=sent'),next=await list('?delivery=sent&page=2');
+    assert.equal(all.deliveries.length,10);
+    assert.deepEqual(all.deliveryCounts,{all:83,sent:57,unsent:26});
+    assert.equal(sentList.rows.length,50);assert.equal(next.rows.length,7);
+    assert.equal(sentList.selection.length,57);assert.equal(sentList.bytes,57*12);
+    assert.deepEqual(sentList.selection.map(x=>x.id),fileIds.slice(0,57).reverse());
+    assert.equal(next.rows.at(-1).sentAt,'2026-12-02T10:31:00');
+    assert.equal((await list('?delivery=unsent&month=2026-11')).count,7);
+    assert.equal((await list('?delivery=unsent&month=2026-12')).count,19);
+    assert.equal((await list('?delivery=sent&q='+encodeURIComponent('打车3.pdf'))).count,1);
+    assert.equal((await call(null,'?delivery=wrong')).code,400);
+    assert.equal((await call(null,'?kind=other&delivery=sent')).code,400);
+    const change={action:'edit',revision:0,id:fileIds[0],category:'餐饮',issued:'2026-12-09',amount:'80',number:'12345678'};
+    assert.equal((await call({...change,rev:0,kind:'other'})).code,200);
+    assert.equal((await list('?delivery=sent')).count,56);
+    assert.equal((await call({...change,rev:1,kind:'invoice'})).code,200);
+    const corrected=await list('?delivery=sent&q=12345678');
+    assert.equal(corrected.rows[0].sentAt,'2026-12-02T10:31:00');
   });
   if(process.env.STATION_TEST_PLAYWRIGHT)test('发票归档 · 电脑与手机验证配置、全选、ZIP 字节一致与发送确认',async t=>{
     const {port,owner,sent,s}=await inbox(t);
@@ -474,11 +528,27 @@ assert seen==[2,4,5] and searches==['UID 1:*','UID 3:*','UID 5:*','UID 6:*'],(se
       }else await click('dialog [data-a=close]');
       await loc('#ivMonth').selectOption('');
       await p.waitForFunction(()=>document.querySelectorAll('[data-pdf]').length===5);
+      if(width!==1366){
+        await click('[data-invoice=delivery-sent]');
+        await p.waitForFunction(()=>document.querySelectorAll('[data-pdf]').length===2);
+        assert.equal(await loc('.ivDeliveryMark.sent').count(),2);
+        assert.equal(await loc('[data-invoice=delivery-unsent] b').innerText(),'3');
+        await loc('#ivAll').check();await shot('sent');
+        await click('[data-invoice=delivery-unsent]');
+        await p.waitForFunction(()=>document.querySelectorAll('[data-pdf]').length===3);
+        assert.equal(await loc('[data-pdf]:checked').count(),0);
+        assert.equal(await loc('.ivDeliveryMark.sent').count(),0);
+        await loc('#ivAll').check();
+        assert.match(await loc('#ivCount').innerText(),/已选 3 份/);
+        await shot('unsent');await click('[data-invoice=delivery-all]');
+        await p.waitForFunction(()=>document.querySelectorAll('[data-pdf]').length===5);
+      }
       await click('[data-invoice^=edit-]');
       assert.equal(await loc('.ivForm [name=category]').inputValue(),'交通出行');
       await shot('edit');await click('dialog [data-a=close]');
       await click('[data-invoice=tab-other]');
       await loc('.ivExternal').first().waitFor();await shot('other');
+      assert.equal(await loc('.ivDelivery,.ivDeliveryMark').count(),0);
       assert.equal(await loc('[data-invoice=mail]').count(),0);
       assert.equal(await loc('[data-invoice^=delete-row-]').count(),10);
       assert(await loc('[data-invoice=delete-selected]').isDisabled());
@@ -533,7 +603,11 @@ assert seen==[2,4,5] and searches==['UID 1:*','UID 3:*','UID 5:*','UID 6:*'],(se
         assert.deepEqual(await p.evaluate(()=>[document.documentElement,...document.querySelectorAll('#invoiceDesk,dialog[open],.ivForm,.ivQueue,.ivPicker,.ivTools')].filter(e=>e.clientWidth&&e.scrollWidth>e.clientWidth+1).map(e=>e.className)),[]);
         if(process.env.STATION_PREVIEW_DIR)await p.screenshot({path:join(process.env.STATION_PREVIEW_DIR,'invoice-'+name+'-'+width+'.png')});
       };
-      await p.goto(origin+'/?entry=invoices');await loc('[data-invoice=upload]').click();
+      await p.goto(origin+'/?entry=invoices');await loc('[data-invoice=upload]').waitFor();
+      if(width===1366){
+        assert.equal(await loc('.ivDeliveryMark.sent').count(),2);await shot('delivery');
+      }
+      await loc('[data-invoice=upload]').click();
       const doc=(name,n)=>({name,mimeType:'application/pdf',buffer:Buffer.from('%PDF-1.7\n'+n+'\n%%EOF\n')});
       const files=[doc('十二月出差.pdf',i+5),doc('邮件已有发票.pdf',1),doc('滴滴行程单.pdf',8)];
       if(width===320)files.push({name:'错误文件.pdf',mimeType:'application/pdf',buffer:Buffer.from('abcd')});
