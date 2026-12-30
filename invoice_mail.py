@@ -2,33 +2,30 @@
 import datetime as dt
 import hashlib
 import imaplib
+import io
 import json
 import os
 from pathlib import Path
 import re
-import shutil
 import smtplib
 import sqlite3
 import ssl
 import sys
-import tempfile
 import time
 import zipfile
 from email import policy
 from email.message import EmailMessage
-from email.parser import BytesParser
-from email.utils import formatdate, make_msgid, parseaddr
+from email.parser import BytesFeedParser
+from email.utils import formatdate, make_msgid
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from invoice_content import archive, upgrade, cache_picture, file_path
 
 IMAP = "imap.exmail.qq.com"
 SMTP = "smtp.exmail.qq.com"
 TZ = dt.timezone(dt.timedelta(hours=8))
-MAX_MAIL = 40 * 1024 * 1024
-BATCH = 60
-
-
-def clean(name):
-    value = re.sub(r'[\x00-\x1f\x7f<>:"/\\|?*\u202a-\u202e\u2066-\u2069]', '_', str(name))
-    return value.strip(" .")[:100]
+CHUNK = 4 * 1024 * 1024
+BATCH = 40
 
 
 def received_at(info):
@@ -39,49 +36,6 @@ def received_at(info):
     return dt.datetime.fromtimestamp(time.mktime(stamp), TZ).isoformat(timespec="seconds")[:19]
 
 
-def save_pdf(data, digest):
-    dest = Path("pdf") / (digest + ".pdf")
-    if dest.exists():
-        if dest.stat().st_size != len(data) or hashlib.sha256(dest.read_bytes()).hexdigest() != digest:
-            raise OSError("file")
-        return
-    if shutil.disk_usage("pdf").free < 3 * 1024**3 + len(data):
-        raise OSError("space")
-    with tempfile.NamedTemporaryFile(dir="pdf", delete=False) as tmp:
-        try:
-            tmp.write(data)
-            tmp.flush()
-            os.fsync(tmp.fileno())
-            os.link(tmp.name, dest)
-        finally:
-            os.unlink(tmp.name)
-
-
-def archive(db, raw, received, account):
-    msg = BytesParser(policy=policy.default).parsebytes(raw)
-    sender = clean(parseaddr(str(msg.get("From", "")))[1]) or "未知发件人"
-    added = duplicates = invalid = 0
-    for part in msg.walk():
-        if part.is_multipart():
-            continue
-        name = str(part.get_filename() or "")
-        if not name.lower().endswith(".pdf") and part.get_content_type() != "application/pdf":
-            continue
-        data = part.get_payload(decode=True)
-        if not data or not data.lstrip().startswith(b"%PDF-") or b"%%EOF" not in data[-4096:]:
-            invalid += 1
-            continue
-        digest = hashlib.sha256(data).hexdigest()
-        name = (clean(re.sub(r"(?i)\.pdf$", "", name))[:58] or "电子发票") + ".pdf"
-        save_pdf(data, digest)
-        inserted = db.execute("""INSERT INTO pdfs(received,sender,name,bytes,sha,account)
-            VALUES (?,?,?,?,?,?) ON CONFLICT(sha) DO NOTHING""",
-                              (received, sender, name, len(data), digest, account)).rowcount
-        added += inserted
-        duplicates += 1 - inserted
-    return added, duplicates, invalid
-
-
 def fetch(client, uid):
     code, rows = client.uid("FETCH", uid, "(RFC822.SIZE INTERNALDATE)")
     if code != "OK" or not rows or not isinstance(rows[0], bytes):
@@ -89,13 +43,21 @@ def fetch(client, uid):
     match = re.search(rb"RFC822\.SIZE (\d+)", rows[0])
     if not match:
         raise imaplib.IMAP4.abort("size")
-    if int(match[1]) > MAX_MAIL:
-        return None, None
+    size = int(match[1])
     at = received_at(rows[0])
-    code, rows = client.uid("FETCH", uid, "(BODY.PEEK[])")
-    if code != "OK" or not rows or not isinstance(rows[0], tuple) or not rows[0][1]:
-        raise imaplib.IMAP4.abort("body")
-    return rows[0][1], at
+    parser = BytesFeedParser(policy=policy.default)
+    offset = 0
+    while offset < size:
+        arg = "(BODY.PEEK[]<%d.%d>)" % (offset, CHUNK) if size > CHUNK else "(BODY.PEEK[])"
+        code, rows = client.uid("FETCH", uid, arg)
+        if code != "OK" or not rows or not isinstance(rows[0], tuple) or not rows[0][1]:
+            raise imaplib.IMAP4.abort("body")
+        data = rows[0][1]
+        parser.feed(data)
+        offset += len(data)
+        if size <= CHUNK:
+            break
+    return parser.close(), at
 
 
 def sync(client, db, account):
@@ -106,20 +68,19 @@ def sync(client, db, account):
     code, rows = client.uid("SEARCH", None, "ALL")
     if code != "OK" or not rows or not isinstance(rows[0], bytes):
         raise imaplib.IMAP4.abort("search")
-    seen = {row[0] for row in db.execute("SELECT uid FROM scanned WHERE box=?", (box,))}
+    seen = {row[0] for row in db.execute("SELECT uid FROM mail_scans WHERE box=?", (box,))}
     pending = [int(uid) for uid in rows[0].split() if int(uid) not in seen]
     count = added = duplicates = skipped = 0
     for uid in sorted(pending, reverse=True)[:BATCH]:
-        raw, at = fetch(client, str(uid))
+        a, dup, bad = 0, 0, 1
+        try:
+            msg, at = fetch(client, str(uid))
+            a, dup, bad = archive(db, msg, at, account)
+        except (ValueError, TypeError, RecursionError, LookupError, IndexError):
+            # A malformed MIME message must not prevent later mail being collected.
+            bad = 1
         with db:
-            a, dup, bad = 0, 0, 1
-            if raw:
-                try:
-                    a, dup, bad = archive(db, raw, at, account)
-                except (ValueError, TypeError, RecursionError, LookupError, IndexError):
-                    # A malformed MIME message must not prevent later mail being collected.
-                    bad = 1
-            db.execute("INSERT INTO scanned(box,uid,skipped) VALUES(?,?,?)", (box, uid, bad))
+            db.execute("INSERT INTO mail_scans(box,uid,skipped) VALUES(?,?,?)", (box, uid, bad))
         added += a
         duplicates += dup
         skipped += bad
@@ -135,6 +96,22 @@ def incoming(job, db):
         return sync(client, db, job["address"]) if job["action"] == "sync" else {}
 
 
+def write_zip(output, items):
+    mixed = any(item["kind"] != "invoice" for item in items)
+    with zipfile.ZipFile(output, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6, allowZip64=True) as out:
+        for item in items:
+            folder = ("电子发票/" if item["kind"] == "invoice" else "非电子发票/") if mixed else ""
+            path = file_path(item["type"], item["sha"])
+            digest = hashlib.sha256()
+            with path.open("rb") as src, out.open(folder + item["month"] + "/" + item["file"], "w",
+                                                  force_zip64=item["bytes"] >= 2**31) as dest:
+                for chunk in iter(lambda: src.read(256 * 1024), b""):
+                    digest.update(chunk)
+                    dest.write(chunk)
+            if digest.hexdigest() != item["sha"]:
+                raise OSError("changed")
+
+
 def send_parts(client, job, db):
     parts = job["parts"]
     for index, part in enumerate(parts, 1):
@@ -146,11 +123,17 @@ def send_parts(client, job, db):
         msg["Date"] = formatdate(localtime=False, usegmt=True)
         msg["Message-ID"] = make_msgid(domain=job["address"].split("@")[1])
         msg.set_content("您好，随信附上本次选中的电子发票原件，请查收。")
-        for item in part:
-            data = (Path("pdf") / (item["sha"] + ".pdf")).read_bytes()
-            if hashlib.sha256(data).hexdigest() != item["sha"]:
-                raise OSError("changed")
-            msg.add_attachment(data, maintype="application", subtype="pdf", filename=item["file"])
+        if job["packed"]:
+            output = io.BytesIO()
+            write_zip(output, part)
+            title = "电子发票_%d份_%02d.zip" % (len(part), index)
+            msg.add_attachment(output.getvalue(), maintype="application", subtype="zip", filename=title)
+        else:
+            for item in part:
+                data = file_path("pdf", item["sha"]).read_bytes()
+                if hashlib.sha256(data).hexdigest() != item["sha"]:
+                    raise OSError("changed")
+                msg.add_attachment(data, maintype="application", subtype="pdf", filename=item["file"])
         client.send_message(msg, from_addr=job["address"], to_addrs=[job["to"]])
         # Count only accepted SMTP transactions. Never auto-retry ambiguous sends.
         with db:
@@ -173,11 +156,14 @@ def outgoing(job, db):
 
 def run(job):
     if job["action"] == "zip":
-        with zipfile.ZipFile(sys.stdout.buffer, "w", allowZip64=True) as out:
-            for item in job["items"]:
-                out.write(Path("pdf") / (item["sha"] + ".pdf"), item["month"] + "/" + item["file"])
+        write_zip(sys.stdout.buffer, job["items"])
         return
     with sqlite3.connect("archive.sqlite", timeout=5) as db:
+        db.row_factory = sqlite3.Row
+        if job["action"] == "upgrade":
+            return upgrade(db)
+        if job["action"] == "image":
+            return cache_picture(db, job["id"])
         if job["action"] == "send":
             return outgoing(job, db)
         result = incoming(job, db)

@@ -10,7 +10,7 @@ import {readFileSync,writeFileSync,existsSync,readdirSync} from 'node:fs';
 import {site} from '../wecom/suite.mjs';
 import {createServer,request} from 'node:http';
 import {once} from 'node:events';
-import {splitMail} from '../invoices.mjs';
+import {splitMail,openInvoices} from '../invoices.mjs';
 
 export function invoiceCases(armed,serve){
   const email='inbox@example.test',secret='offline-pass-value',to='dest@example.test';
@@ -26,6 +26,61 @@ export function invoiceCases(armed,serve){
     const list=async(path='')=>(await call(null,path)).data;
     return {...server,call,list,owner,s,directory,sent:join(directory,'sent.jsonl')};
   }
+  test('发票归档 · 票面字段、行程单、无文字附件、大邮件分块与图片访问边界',()=>{
+    execFileSync('python3',['-B','-c',String.raw`
+from invoice_pdf import fields, capitals
+from invoice_content import name_for, public_url, load_remote, image_type
+import invoice_mail, socket
+from unittest.mock import patch
+sample="电子发票（普通发票）\n发票号码：01234567890123456789\n开票日期：2026年12月30日\n*运输服务*网约车\n合计 ¥65.00 ¥3.50\n价税合计（大写）陆拾捌圆伍角整（小写）￥68.50"
+r=fields(sample,"1.pdf")
+assert name_for(r)=="交通出行_2026-12-30_68.50元_01234567890123456789.pdf"
+assert capitals("壹万零伍佰肆拾叁圆零壹分")=="10543.01"
+assert capitals("负贰佰圆整")=="-200.00"
+assert fields("", "电子发票.pdf")["kind"]=="other"
+assert fields("电子发票 开票日期：2026年12月30日","1.pdf")["kind"]=="other"
+for n in ["滴滴出行行程单.pdf", "发票报销单.pdf"]:
+    assert fields(sample,n)["kind"]=="other"
+r=fields("电子发票(普通发票) 发票号码：00000001 *餐饮服务*餐费 价税合计（小写）￥1,234.56", "1.pdf")
+assert name_for(r)=="餐饮_日期待核对_1234.56元_00000001.pdf"
+assert not public_url("https://user:password@example.test") and not public_url("javascript:alert(1)")
+assert not image_type(b"<svg></svg>")
+with patch.object(socket,"getaddrinfo",return_value=[(None,None,None,None,("127.0.0.1",443))]), patch.object(socket,"create_connection",side_effect=AssertionError):
+    assert load_remote("https://example.test/qr.png") is None
+    assert load_remote("https://example.test:8080/qr.png") is None
+class Client:
+    raw=b"Content-Type: text/plain\r\n\r\nbody"
+    def uid(self,action,uid,arg):
+        if "SIZE" in arg:
+            return "OK", [b'7 (RFC822.SIZE %d INTERNALDATE "01-Dec-2026 18:30:00 +0000")' % len(self.raw)]
+        assert arg.startswith("(BODY.PEEK[]<")
+        start,size=map(int,arg.split("<")[1].split(">")[0].split("."))
+        return "OK", [(b"MSG",self.raw[start:start+size])]
+invoice_mail.CHUNK=8
+assert invoice_mail.fetch(Client(),"4")[0].get_content()=="body"
+`]);
+  });
+  test('发票归档 · 升级保留旧编号与已扫描历史，暂停期间只分类，重启不覆盖人工核对',async t=>{
+    const {s}=await armed(t);
+    const opts={live:()=>true,can:()=>true};
+    openInvoices(s.dir,opts).close();
+    const folder=join(s.dir,'invoices'),db=new DatabaseSync(join(folder,'archive.sqlite'));
+    const body='%PDF-1.7\\n%%EOF',sha=createHash('sha256').update(body).digest('hex');
+    writeFileSync(join(folder,'pdf',sha+'.pdf'),body);
+    db.exec("DROP TABLE entries; DROP TABLE mail_scans; INSERT INTO scanned VALUES('old',22,0)");
+    db.prepare('INSERT INTO pdfs VALUES(?,?,?,?,?,?,?)').run(17,'2026-10-02T09:05:00','sender','行程单.pdf',body.length,sha,email);
+    let archive=openInvoices(s.dir,opts);
+    await archive.collect();
+    assert.equal(db.prepare("SELECT count(*) n FROM scanned").get().n,1);
+    assert.equal(db.prepare("SELECT count(*) n FROM mail_scans").get().n,0);
+    assert.equal(db.prepare("SELECT kind FROM entries WHERE id=17").get().kind,'other');
+    const edit={action:'edit',id:17,revision:0,rev:0,kind:'invoice',category:'餐饮',issued:'2026-10-02',amount:'5',number:''};
+    await archive.change(edit);
+    archive.close();archive=openInvoices(s.dir,opts);await archive.collect();
+    const {rows}=archive.list(new URLSearchParams());
+    assert.equal(rows.length,1);assert.equal(rows[0].filename,'餐饮_2026-10-02_5.00元_编号17.pdf');
+    archive.close();db.close();
+  });
   test('发票归档 · 精确绑定，读写和下载均隔离其他管理员，撤销绑定失效',async t=>{
     const {http,login,list,owner,call,s}=await inbox(t);
     const first=await list();
@@ -39,7 +94,7 @@ export function invoiceCases(armed,serve){
     const view=(await http('/api/state',null,admin)).data;
     assert(!view.invoiceAccess&&view.canSync);
     for(const path of ['','/download?ids=1','/download?ids=1,2&zip=1'])assert.equal((await call(null,path,admin)).code,403);
-    for(const action of ['save','send','prepare','collect','pause','remove'])assert.equal((await call({action},'',admin)).code,403);
+    for(const action of ['save','send','prepare','collect','pause','remove','rescan','edit','image'])assert.equal((await call({action},'',admin)).code,403);
     assert.equal((await call({action:'save',asUser:4})).code,409);
     s.run("UPDATE wx_binding SET version='new' WHERE person=1");
     assert([401,403].includes((await call()).code));
@@ -53,7 +108,34 @@ export function invoiceCases(armed,serve){
     let data;
     for(let k=0;k<80;k++){data=await list();if(!data.collecting)break;await wait(100)}
     assert.equal(data.failure,null);assert.equal(data.count,5);
-    assert.equal(data.skipped,4);assert.match(data.note,/重复 1/);
+    assert.equal(data.skipped,0);assert.match(data.note,/重复 5/);
+    assert.deepEqual(data.counts,{all:15,invoice:5,other:10});
+    assert(data.rows.every(i=>/^交通出行_2026-11-01_68\.50元_1234567\d\.pdf$/.test(i.filename)));
+    const other=await list('?kind=other');
+    assert.deepEqual(other.rows.filter(i=>i.type==='link').map(i=>i.href).sort(),
+      ['https://example.test/receipt?id=9','https://example.test/view?n=1&a=2']);
+    assert.deepEqual(other.rows.filter(i=>i.type==='pdf').map(i=>i.name).sort(),['报销单.pdf','滴滴出行行程单.pdf']);
+    assert.equal(other.rows.filter(i=>i.type==='image').length,2);
+    assert.equal(other.rows.filter(i=>i.type==='file').length,3);
+    assert.equal((await call({action:'prepare',to,ids:[data.rows[0].id,other.rows[0].id]})).code,400);
+    assert.equal((await call(null,'/download?preview=1&ids='+data.rows[0].id)).code,400);
+    const remote=other.rows.find(i=>i.type==='remote');
+    assert.equal((await call({action:'image',id:remote.id})).code,200);
+    assert.equal((await list('?kind=other')).rows.filter(i=>i.type==='image').length,3);
+    const pdf=other.rows.find(i=>i.type==='pdf');
+    const edit={action:'edit',id:pdf.id,rev:0,kind:'invoice',category:'住宿',amount:'105.1',issued:'2026-10-01',number:'01234567'};
+    for(const invalid of [{category:'../'}, {amount:'1.999'}, {issued:'2026-02-30'}, {id:remote.id}]){
+      assert([400,409].includes((await call({...edit,...invalid})).code));
+    }
+    assert.equal((await call(edit)).data.filename,'住宿_2026-10-01_105.10元_01234567.pdf');
+    assert.equal((await call(edit)).code,409);
+    const expired=await call({action:'prepare',to,ids:[pdf.id]});
+    assert.equal((await call({...edit,rev:1,kind:'other'})).data.filename,pdf.name);
+    assert.equal((await call({action:'send',ticket:expired.data.ticket,to,confirmed:true})).code,409);
+    assert.equal((await call({action:'rescan'})).code,200);
+    for(let k=0;k<80;k++){data=await list();if(!data.collecting)break;await wait(100)}
+    assert.equal(data.counts.all,15);
+    assert.equal((await list('?kind=other')).rows.find(r=>r.id===pdf.id).rule,'人工核对');
     assert.equal((await list('?month=2026-11')).count,2);
     assert.equal((await list('?q=issuer3')).count,1);
     assert(data.rows.every(i=>i.received.endsWith('02T02:30:00')&&!i.name.includes('/')));
@@ -72,7 +154,7 @@ export function invoiceCases(armed,serve){
       assert.equal((await call({action:'prepare',ids,to:dest})).code,400);
     }
     const ready=await call({action:'prepare',ids,to});
-    assert.equal(ready.data.parts[0].length,5);assert(!existsSync(sent));
+    assert(ready.data.packed);assert.equal(ready.data.parts[0].length,5);assert(!existsSync(sent));
     const send={action:'send',ticket:ready.data.ticket,to,confirmed:true};
     for(const edit of [{to:'other@example.test'},{confirmed:false}]){
       assert.equal((await call({...send,...edit})).code,409);
@@ -86,10 +168,11 @@ export function invoiceCases(armed,serve){
     for(let i=10;i<=42;i++){
       const body='%PDF-1.7\n'+i+'\n%%EOF\n',sha=createHash('sha256').update(body).digest('hex');
       writeFileSync(join(directory,'pdf',sha+'.pdf'),body);
-      db.prepare('INSERT INTO pdfs VALUES(?,?,?,?,?,?,?)').run(i,'2026-10-02T09:05:00','sender','发票.pdf',body.length,sha,email);
+      db.prepare("INSERT INTO entries(received,sender,name,bytes,sha,account,source,type,kind,filename,rule) VALUES(?,?,?,?,?,?,?,'pdf','invoice','发票.pdf','人工核对')")
+        .run('2026-10-02T09:05:00','sender','发票.pdf',body.length,sha,email,sha);
     }
     db.close();
-    const more=await call({action:'prepare',ids:(await list()).rows.map(r=>r.id),to:'partial@example.test'});
+    const more=await call({action:'prepare',packed:false,ids:(await list()).rows.map(r=>r.id),to:'partial@example.test'});
     assert.deepEqual(more.data.parts.map(a=>a.length),[30,8]);
     const part=await call({...send,to:more.data.to,ticket:more.data.ticket});
     assert.equal(part.code,502);assert.match(part.data.error,/已确认提交 1\/2/);
@@ -167,6 +250,27 @@ export function invoiceCases(armed,serve){
         assert(!existsSync(sent));await click('.ivForm [type=submit]');
         await loc('.ivHistory').waitFor();assert.equal(JSON.parse(readFileSync(sent,'utf8'))[1].length,2);
       }else await click('dialog [data-a=close]');
+      await loc('#ivMonth').selectOption('');
+      await p.waitForFunction(()=>document.querySelectorAll('[data-pdf]').length===5);
+      await click('[data-invoice^=edit-]');
+      assert.equal(await loc('.ivForm [name=category]').inputValue(),'交通出行');
+      await shot('edit');await click('dialog [data-a=close]');
+      await click('[data-invoice=tab-other]');
+      await loc('.ivExternal').first().waitFor();await shot('other');
+      assert.equal(await loc('[data-invoice=mail]').count(),0);
+      assert.equal(await loc('.ivRow[data-type=link] a').first().getAttribute('rel'),'noopener noreferrer');
+      await click('.ivRow[data-type=image] [data-invoice^=view-]');
+      await p.waitForFunction(()=>document.querySelector('.ivPicture img')?.naturalWidth>0);
+      await shot('preview');await click('dialog [data-a=close]');
+      await click('[data-invoice=tab-all]');
+      await p.waitForFunction(()=>document.querySelectorAll('[data-pdf]').length===15);
+      await loc('#ivAll').check();
+      assert(await loc('[data-invoice=mail]').isDisabled());
+      if(width===1366){
+        const path=join(s.dir,'all.zip'),download=p.waitForEvent('download');
+        await click('#ivActions a');await (await download).saveAs(path);
+        execFileSync('python3',['-c',"import sys,zipfile; z=zipfile.ZipFile(sys.argv[1]); assert len(z.namelist())==len(set(z.namelist()))==15; assert z.read('非电子发票/2026-12/invoice.xml')==b'<xml/>'; assert any(n.startswith('电子发票/2026-11/交通出行_') for n in z.namelist()); assert all(i.compress_type==zipfile.ZIP_DEFLATED for i in z.infolist()); assert z.testzip() is None",path]);
+      }
       await p.close();
     }
   });

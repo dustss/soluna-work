@@ -25,8 +25,11 @@ if(existsSync(invoice)){
  await backup(source,copy);source.close();
  const archive=new DatabaseSync(copy,{readOnly:true});
  if(archive.prepare('PRAGMA integrity_check').get().integrity_check!=='ok')throw Error('Invoice snapshot error');
- for(const {sha} of archive.prepare('SELECT sha FROM pdfs').iterate()){
-   if(!existsSync(join(dir,'invoices','pdf',sha+'.pdf')))throw Error('Missing invoice');
+ const current=archive.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='entries'").get();
+ const files=current?'SELECT sha,type FROM entries':"SELECT sha,'pdf' type FROM pdfs";
+ for(const {sha,type} of archive.prepare(files).iterate()){
+   const path=type==='pdf'?join('pdf',sha+'.pdf'):join('objects',sha);
+   if(!existsSync(join(dir,'invoices',path)))throw Error('Missing archived file');
  }
  archive.close();
 }

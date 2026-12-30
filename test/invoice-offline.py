@@ -1,5 +1,9 @@
 """Python mail worker adapter used exclusively by isolated, temporary test sites."""
 import imaplib
+import io
+import base64
+import zipfile
+from pathlib import Path
 import json
 import runpy
 import smtplib
@@ -37,13 +41,27 @@ class Inbox:
             return 'OK', [b'1 2 3 4']
         assert command == 'FETCH'
         if arg == '(RFC822.SIZE INTERNALDATE)':
-            size = b'50000000' if uid == '4' else b'100000'
+            size = b'100000'
             month = b'Nov' if uid == '1' else b'Dec'
             return 'OK', [b'7 (RFC822.SIZE ' + size + b' INTERNALDATE "01-' + month + b'-2026 18:30:00 +0000")']
         assert arg == '(BODY.PEEK[])'
         msg = EmailMessage()
         msg['From'] = 'issuer' + uid + '@example.test'
         msg.set_content('confidential body')
+        if uid == '4':
+            png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/aRcAAAAASUVORK5CYII='
+            msg.set_content('请查看 https://example.test/receipt?id=9。')
+            msg.add_alternative('<a href="https://example.test/view?n=1&amp;a=2">下载</a>'
+                                '<a href="javascript:alert(1)">拒绝</a>'
+                                '<img src="data:image/png;base64,' + png + '">'
+                                '<img src="cid:other"><img src="https://example.test/picture">'
+                                '<img width="1" src="https://example.test/pixel">', subtype='html')
+            msg.get_payload()[-1].add_related(base64.b64decode(png)+b'\0', maintype='image', subtype='png', cid='<other>')
+            return 'OK', [(b'MSG', msg.as_bytes())]
+        if uid == '2':
+            msg.add_attachment(b'<xml/>', maintype='application', subtype='xml', filename='invoice.xml')
+            for name in ['滴滴出行行程单.pdf', '报销单.pdf']:
+                msg.add_attachment(b'%PDF-1.7\n' + name.encode() + b'\n%%EOF\n', maintype='application', subtype='pdf', filename=name)
         msg.add_attachment(b'other', maintype='application', subtype='zip', filename='demo.zip')
         for i in ([0, 1] if uid == '1' else [2, 3, 4] if uid == '2' else [4]):
             msg.add_attachment(b'%PDF-1.7\n' + str(i).encode() + b'\n%%EOF\n',
@@ -64,19 +82,45 @@ class Outbox:
         assert to_addrs == [msg["To"]] and from_addr == 'inbox@example.test'
         assert msg['To'] in ('dest@example.test', 'partial@example.test')
         assert 'confidential' not in msg.get_body().get_content()
-        assert all(p.get_content_type() == 'application/pdf' for p in msg.iter_attachments())
-        assert all('/' not in p.get_filename() for p in msg.iter_attachments())
+        attachments = list(msg.iter_attachments())
+        assert all('/' not in p.get_filename() for p in attachments)
+        if msg['To'] == 'dest@example.test':
+            assert len(attachments) == 1 and attachments[0].get_content_type() == 'application/zip'
+            with zipfile.ZipFile(io.BytesIO(attachments[0].get_payload(decode=True))) as z:
+                assert all(i.compress_type == zipfile.ZIP_DEFLATED and i.filename.endswith('.pdf') for i in z.infolist())
+                assert all('68.50元_' in name for name in z.namelist())
+                payloads = [z.read(n).decode() for n in z.namelist()]
+        else:
+            assert all(p.get_content_type() == 'application/pdf' for p in attachments)
+            payloads = [p.get_payload(decode=True).decode() for p in attachments]
         self.calls += 1
         if self.calls == 2 and msg['To'] == 'partial@example.test':
             raise smtplib.SMTPDataError(552, b'denied')
         with open('sent.jsonl', 'a') as log:
-            log.write(json.dumps([msg["To"], [p.get_payload(decode=True).decode() for p in msg.iter_attachments()]]) + '\n')
+            log.write(json.dumps([msg["To"], payloads]) + '\n')
 
     def quit(self):
         pass
 
 
 assert sys.argv[-1].endswith('/invoice_mail.py')
-with patch.object(socket, 'create_connection', side_effect=AssertionError), \
+sys.path.insert(0, str(Path(sys.argv[-1]).parent))
+import invoice_content
+from invoice_pdf import fields
+
+
+def classify(path, name):
+    value = path.read_bytes().splitlines()[1].decode()
+    return fields("电子发票 发票号码：1234567" + value + " 开票日期：2026年11月1日\n"
+                  "*运输服务*网约车\n合计 ¥65.00 ¥3.50\n价税合计 （小写）￥68.50", name)
+
+
+def remote(url):
+    assert url == 'https://example.test/picture'
+    return b'GIF89a' + b'\x00' * 12
+
+
+with patch.object(invoice_content, 'classify', classify), patch.object(invoice_content, 'load_remote', remote), \
+        patch.object(socket, 'create_connection', side_effect=AssertionError), \
         patch.object(imaplib, 'IMAP4_SSL', Inbox), patch.object(smtplib, 'SMTP_SSL', Outbox):
     runpy.run_path(sys.argv[-1], run_name='__main__')
