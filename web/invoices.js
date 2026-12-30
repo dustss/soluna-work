@@ -155,26 +155,118 @@ const invoicePage=(()=>{
       if(nextKind)kind=nextKind;
       close();chosen.clear();await reload();notify(message);
     }
+    const hex=bytes=>Array.from(new Uint8Array(bytes),v=>v.toString(16).padStart(2,'0')).join('');
+    function fileError(e){
+      const causes={
+        NotFoundError:'原文件已移动或删除，请重新选择文件。',
+        NotReadableError:'浏览器读不到文件，文件可能已被修改、尚未下载完成或已失去读取权限。请保存到本机后重新选择。',
+        SecurityError:'浏览器阻止读取该文件，请检查文件访问权限。',
+        NotAllowedError:'没有读取文件的权限，请重新授权后选择文件。',
+        AbortError:'读取文件时被中断，请重新选择文件。'
+      };
+      return Error((causes[e.name]||'浏览器未能读取 PDF，请先保存到本机再重新选择。')+'（'+(e.name||'FileReader')+'）');
+    }
+    async function transfer(payload,attempt,query=false){
+      const path='/api/invoices/upload'+(query?'/status':'');
+      const controller=new AbortController(),timeout=setTimeout(()=>controller.abort(),query?6000:90000);
+      const statusText={401:'登录已过期，请重新登录。',403:'当前账号没有发票归档权限。',409:'登录状态或归档记录已变化，请刷新页面。',
+        413:'文件超过服务器接收上限。',429:'短时间内请求过多，请稍后重试。',500:'服务器内部处理出错。',
+        502:'网关没有收到归档服务的有效响应。',503:'归档服务暂时不可用。',504:'等待归档服务器响应超时。',507:'服务器可用空间不足。'};
+      let res;
+      try{
+        res=await fetch(path,{method:'POST',signal:controller.signal,body:query?JSON.stringify(payload):payload,
+          headers:{'X-Soluna':'1',...(query?{'Content-Type':'application/json'}:{'X-Invoice-Attempt':attempt})}});
+        const body=await res.json().catch(()=>null);
+        if(!res.ok){
+          const reason=typeof body?.error==='string'?body.error:statusText[res.status]||'服务器拒绝了此次请求。';
+          throw Object.assign(Error(reason+'（HTTP '+res.status+'）'),{status:res.status});
+        }
+        if(!(body?.row&&typeof body.duplicate==='boolean')&&!(query&&(body?.processing===true||body?.found===false))){
+          throw Error('服务器返回的上传回执格式错误（HTTP '+res.status+'）。');
+        }
+        return body;
+      }catch(e){
+        if(e.status)throw e;
+        if(controller.signal.aborted)throw Error(query?'查询归档超时。':'上传超过 90 秒，浏览器已中止请求。');
+        if(res)throw e;
+        if(navigator.onLine===false)throw Error('当前设备已离线，请恢复网络后重试。');
+        const detail=/^(Failed to fetch|Load failed|Network request failed|NetworkError when attempting to fetch resource\.?)$/i.test(e.message)?e.message:e.name;
+        throw Error('浏览器与归档服务器通信失败（'+(detail||'网络错误')+'），请检查网络连接。');
+      }finally{clearTimeout(timeout)}
+    }
+    async function uploadFile(file){
+      const attempt=hex(crypto.getRandomValues(new Uint8Array(16)));
+      const number=file.name.match(/(?:^|\D)(\d{20})(?!\d)/)?.[1];
+      let sha,submitted=false;
+      try{
+        if(!/\.pdf$/i.test(file.name))throw Error('文件格式不支持，请选择扩展名为 .pdf 的文件。');
+        if(!file.size)throw Error('文件大小为 0 字节，请重新下载 PDF 原件。');
+        if(file.size>25*1024**2)throw Error('文件大小为 '+size(file.size)+'，超过单份 25 MB 的上限。');
+        let bytes;
+        try{
+          bytes=typeof file.arrayBuffer==='function'?await file.arrayBuffer():await new Response(file).arrayBuffer();
+        }catch(e){throw fileError(e)}
+        if(bytes.byteLength!==file.size)throw Error('读取到的文件大小发生变化，请重新选择 PDF 原件。');
+        if(crypto.subtle){
+          try{sha=hex(await crypto.subtle.digest('SHA-256',bytes))}catch{}
+        }
+        const body=new FormData();
+        body.append('data',JSON.stringify({asUser:who}));
+        // Use the bytes we actually read, even if a temporary source changes.
+        body.append('files',new Blob([bytes],{type:'application/pdf'}),file.name);
+        submitted=true;
+        return await transfer(body,attempt);
+      }catch(e){
+        let reason=e.message, hint;
+        if(current()&&![401,403].includes(e.status)&&(submitted||number)){
+          try{
+            for(let i=0;i<7;i++){
+              const receipt=await transfer({attempt,sha,number,asUser:who},attempt,true);
+              if(receipt.row)return {...receipt,recovered:true};
+              if(!receipt.processing){
+                hint=receipt.hint;
+                if(receipt.error)reason=receipt.error+'（HTTP '+receipt.status+'）';
+                else if(submitted&&sha&&!hint)reason+=' 归档中未找到相同文件。';
+                break;
+              }
+              if(i===6){reason+=' 服务器仍在处理，请稍后重试以核对结果。';break}
+              await new Promise(resolve=>setTimeout(resolve,350*(i+1)));
+            }
+          }catch(checkError){reason+=' 查库失败，'+checkError.message}
+        }
+        return {error:reason,hint,trace:submitted?attempt.slice(0,12):'',status:e.status};
+      }
+    }
     function uploadResults(results){
       const rows=results.filter(r=>r.row),bills=new Map();
       for(const {row} of rows)if(row.kind==='invoice')bills.set(row.id,row);
       const added=rows.filter(r=>!r.duplicate).length;
-      const summary='新增 '+added+' 份 · 已存在 '+(rows.length-added)+' 份 · 失败 '+(results.length-rows.length)+' 份';
-      const items=results.map(({file,row,duplicate,error},index)=>{
+      const summary='新增 '+added+' 份 · 重复 '+(rows.length-added)+' 份 · 失败 '+(results.length-rows.length)+' 份';
+      const order=results.map((_,index)=>index).sort((a,b)=>Number(!!results[a].row)-Number(!!results[b].row));
+      const items=order.map(index=>{
+        const {file,row,duplicate,error,trace,hint,match,recovered}=results[index];
         const origin='<small>'+esc(file)+'</small>';
-        if(!row)return '<div>'+origin+'<b class="ivProblem">'+esc(error)+'</b></div>';
+        if(!row)return '<div>'+origin+'<b class="ivProblem">上传失败　'+esc(error)+'</b>'+
+          (hint?'<small>文件名中的票号已于 '+time(hint.received)+' 归档，可下载已有发票核对。</small>'+link([hint.id],false):'')+
+          (trace?'<small>请求编号　'+esc(trace)+'</small>':'')+'</div>';
+        const detail=match==='invoice'?'20 位发票号码、开票日期和价税合计相同':'PDF 内容完全相同';
         const bill=row.kind==='invoice',review=!bill||!row.category||!row.issued||!row.amount||!row.number;
-        return '<div>'+origin+'<b>'+esc(row.filename)+'</b><div class="ivLine"><span class="'+(review?'ivCheck':'')+'">'+
-          (duplicate?'已存在 · ':'')+(bill?'电子发票':'非电子发票')+(bill&&review?' · 待核对':'')+'</span>'+
+        return '<div>'+origin+'<b>'+esc(row.filename)+'</b>'+
+          (duplicate?'<small>'+detail+'，已有文件归档于 '+time(row.received)+'，保留原记录。</small>':'')+
+          (recovered?'<small>已自动查库核实</small>':'')+
+          '<div class="ivLine"><span class="'+(review?'ivCheck':'')+'">'+
+          (duplicate?'重复 · ':'新增 · ')+(bill?'电子发票':'非电子发票')+(bill&&review?' · 待核对':'')+'</span>'+
           '<button type="button" class="btn ghost" data-review="'+index+'">核对</button>'+link([row.id],false)+'</div></div>';
       }).join('');
       pop('上传结果','<div class="ivForm ivResults"><strong role="status">'+summary+'</strong>'+
         (rows.some(r=>r.row.kind==='other')?'<p>未识别为电子发票的 PDF 已放入「非电子发票」，可点「核对」修正。</p>':'')+
-        '<div class="ivQueue">'+items+'</div><div class="ivFoot">'+button('继续上传','more',null,'outline')+
+        '<div class="ivQueue">'+items+'</div><div class="ivFoot">'+
+        (rows.length<results.length?button('重试失败项','retry',null,'outline'):button('继续上传','more',null,'outline'))+
         '<div class="grow"></div>'+(bills.size?button('选中本批发票（'+bills.size+'）','choose',null,'primary'):btn('完成','close','','primary'))+
         '</div></div>');
       const box=dialog.querySelector('.ivResults');
-      box.querySelector('[data-invoice=more]').onclick=upload;
+      box.querySelector('[data-invoice=more]')?.addEventListener('click',()=>upload());
+      box.querySelector('[data-invoice=retry]')?.addEventListener('click',()=>upload(results.filter(r=>!r.row).map(r=>r.source)));
       box.querySelector('[data-invoice=choose]')?.addEventListener('click',()=>{
         if(!current())return;
         kind='invoice';month=q='';num=1;chosen=bills;close();reload();
@@ -183,8 +275,8 @@ const invoicePage=(()=>{
         b.onclick=()=>edit(results[+b.dataset.review].row,true);
       });
     }
-    function upload(){
-      let files=[],stopped=false;
+    function upload(initial=[]){
+      let files=[],stopped=false,blocked='';
       const f=modal('上传电子发票','<label class="ivPicker">'+ic('FileUp')+'<b>选择 PDF 或拖到这里</b>'+
         '<small>可多选，单份最大 25 MB</small><input type="file" accept=".pdf,application/pdf" multiple aria-label="选择发票 PDF"></label>'+
         '<p>按票面文字自动命名，保留 PDF 原件。与邮箱归档一起去重，不会发送邮件。</p>'+
@@ -197,21 +289,18 @@ const invoicePage=(()=>{
           stop.hidden=files.length<2;stop.onclick=()=>{stopped=true;stop.disabled=true;stop.textContent='正在停止…'};
           for(const file of files){
             if(!current())return;
-            if(stopped){results.push({file:file.name,error:'已停止，未上传'});continue}
+            if(stopped||blocked){
+              results.push({file:file.name,source:file,error:blocked||'你已停止后续上传，这份文件未提交。'});
+              continue;
+            }
             form.querySelector('.ivProgress').textContent='正在归档 '+(results.length+1)+' / '+files.length+'　'+file.name;
-            try{
-              if(!/\.pdf$/i.test(file.name)||!file.size)throw Error('请选择非空的 PDF 文件。');
-              if(file.size>25*1024**2)throw Error('单份发票最大 25 MB。');
-              const body=new FormData();
-              body.append('data',JSON.stringify({asUser:who}));body.append('files',file);
-              const result=await request('invoices/upload',body);
-              if(!current()||!result)return;
-              results.push({file:file.name,...result});
-            }catch(e){
-              if(!current())return;
-              if(e.status===403){close();await reload();return}
-              results.push({file:file.name,error:e.status?e.message:'上传结果未确认，可重新上传，重复文件会自动跳过。'});
-              if([409,429,507].includes(e.status))stopped=true;
+            let result;
+            try{result=await uploadFile(file)}
+            catch(e){result={error:'浏览器准备上传时出错（'+e.name+'），请重新选择文件。'}}
+            if(!current())return;
+            results.push({file:file.name,...result,...(result.error?{source:file}:{})});
+            if([401,403].includes(result.status)){
+              blocked='因登录或权限错误，未提交这份文件。请重新登录后上传。';
             }
           }
           const ok=results.filter(r=>r.row);
@@ -235,7 +324,7 @@ const invoicePage=(()=>{
         queue.hidden=tooMany||!files.length;
         queue.innerHTML=tooMany?'':files.map(file=>'<div>'+esc(file.name)+'</div>').join('');
       }
-      input.onchange=()=>select(input.files);select([]);
+      input.onchange=()=>select(input.files);select(initial);
       picker.ondragover=e=>{e.preventDefault();picker.classList.add('over')};
       picker.ondragleave=()=>picker.classList.remove('over');
       picker.ondrop=e=>{e.preventDefault();picker.classList.remove('over');select(e.dataTransfer.files)};

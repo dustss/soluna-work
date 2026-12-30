@@ -177,6 +177,8 @@ async function decode(req,jsonCap=req.url==='/api/workflows'?524288:65536,formCa
       const selected=form.getAll('files');
       requireThat(selected.every(f=>f instanceof File),'请选择文件',400);
       if(req.url.split('?')[0]==='/api/files')requireThat(selected.every(f=>f.size>0),'不能上传空文件',400);
+      if(req.url.split('?')[0]==='/api/invoices/upload')
+        requireThat(selected.every(f=>f.size>0),'文件大小为 0 字节，请重新下载原件。',400);
       const files=selected.filter(f=>f.size);
       requireThat(!uploadLimits.exceeded(files),'每批'+uploadLimits.summary,413);
       return [JSON.parse(data),files];
@@ -324,19 +326,31 @@ const server=createServer(async(req,res)=>{
     if(!me)return send({error:'请登录后继续',demo,accepting:!demo&&!wx?.only&&accepting(s),
       ...(wx?.only?{wecomOnly:true,wecom:wx.ready(),direct}:{}),
       ...(adminId?{adminLogin:true,wecomPair:wx.links.read(req.headers.cookie||'')}:{})},401);
-    if(path==='/api/invoices'||path==='/api/invoices/download'||path==='/api/invoices/upload'){
+    if(path==='/api/invoices'||path==='/api/invoices/download'||path==='/api/invoices/upload'||path==='/api/invoices/upload/status'){
       const verify=()=>requireThat(invoices?.can(current(),sid),'无发票归档权限');
       verify();
-      if(path==='/api/invoices/upload'){
+      if(path==='/api/invoices/upload/status'){
         requireThat(post,'请求方式不支持',405);
-        requireThat(req.headers['content-type']?.startsWith('multipart/form-data'),'请选择 PDF 文件。',400);
-        requireThat(+req.headers['content-length']<=25*1024**2+formOverhead,'单份发票最大 25 MB。',413);
-        limit('invoice-upload:'+me.id,1000);
-        const [p,files]=await decodeUpload();
+        limit('invoice-status:'+me.id,6000);
+        const [p]=await decode(req,4096);
         verify();
         requireThat(p?.asUser===me.id,'登录账号已更改，请重新登录。',409);
-        requireThat(files.length===1,'每次请求请提交一份 PDF。',400);
-        return send(await invoices.upload(files[0],verify));
+        return send(invoices.uploadStatus(p));
+      }
+      if(path==='/api/invoices/upload'){
+        requireThat(post,'请求方式不支持',405);
+        limit('invoice-upload:'+me.id,1000);
+        const result=await invoices.receive(req.headers['x-invoice-attempt'],async()=>{
+          requireThat(req.headers['content-type']?.startsWith('multipart/form-data'),'请选择 PDF 文件。',400);
+          requireThat(+req.headers['content-length']>0,'未收到上传文件的大小，请重新选择文件。',400);
+          requireThat(+req.headers['content-length']<=25*1024**2+formOverhead,'单份发票最大 25 MB。',413);
+          const [p,files]=await decodeUpload();
+          verify();
+          requireThat(p?.asUser===me.id,'登录账号已更改，请重新登录。',409);
+          requireThat(files.length===1,'每次请求请提交一份 PDF。',400);
+          return invoices.upload(files[0],verify);
+        });
+        return send(result);
       }
       if(path==='/api/invoices/download'){
         requireThat(!post,'请求方式不支持',405);

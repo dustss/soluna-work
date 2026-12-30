@@ -137,6 +137,10 @@ from invoice_pdf import fields
 
 def classify(path, name):
     value = path.read_bytes().splitlines()[1].decode()
+    if value.startswith("reissued"):
+        amount = "80.00" if value.endswith("conflict") else "68.50"
+        return fields("电子发票 发票号码：01234567890123456789 开票日期：2026年11月1日\n"
+                      "*运输服务*网约车\n价税合计 （小写）￥" + amount, name)
     return fields("电子发票 发票号码：1234567" + value + " 开票日期：2026年11月1日\n"
                   "*运输服务*网约车\n合计 ¥65.00 ¥3.50\n价税合计 （小写）￥68.50", name)
 

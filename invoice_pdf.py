@@ -93,12 +93,14 @@ def fields(text, filename):
         except ValueError:
             pass
     number = ""
+    printed = False
     for pattern, source in [(r"发票号码?[:：]?\s*(\d{20}|\d{8})(?!\d)", raw),
                             (r"(?<!\d)(\d{20})(?!\d)", raw),
                             (r"(?:^|[_-])(\d{20})(?!\d)",base)]:
         match = re.search(pattern, source)
         if match:
             number=match[1]
+            printed=source is raw
             break
     if not number:
         choices = re.findall(r"(?m)^(\d{8})\s*$",raw)
@@ -121,7 +123,7 @@ def fields(text, filename):
     if not category and titles:
         category = re.sub(r"[^\u4e00-\u9fffA-Za-z]","",titles[0][0])[:12]
     return dict(kind="invoice",rule="票面文字",category=category,
-                issued=issued,amount=total,number=number)
+                issued=issued,amount=total,number=number,printed=printed)
 
 
 def read_text(path):

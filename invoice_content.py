@@ -1,5 +1,6 @@
 """Mailbox archive: keep file bytes, never render mail HTML or execute an attachment."""
 import base64
+import errno
 import binascii
 import hashlib
 import http.client
@@ -142,10 +143,10 @@ def save_file(data,typ):
     dest=file_path(typ,digest)
     if dest.exists():
         if dest.stat().st_size != len(data) or hashlib.sha256(dest.read_bytes()).hexdigest()!=digest:
-            raise OSError("file")
+            raise OSError(errno.EIO,"file")
         return digest
     if shutil.disk_usage(dest.parent).free < 3 * 1024**3 + len(data):
-        raise OSError("space")
+        raise OSError(errno.ENOSPC,"space")
     with tempfile.NamedTemporaryFile(dir=dest.parent,delete=False) as tmp:
         try:
             tmp.write(data)
@@ -156,7 +157,7 @@ def save_file(data,typ):
             except FileExistsError:
                 # The mailbox worker and a manual upload may finish together.
                 if hashlib.sha256(dest.read_bytes()).hexdigest()!=digest:
-                    raise OSError("file")
+                    raise OSError(errno.EIO,"file")
         finally:
             os.unlink(tmp.name)
     return digest
@@ -259,8 +260,23 @@ def save_entry(db, data, name, typ, mime, rule, received, sender, account, subje
 def upload_pdf(db, data, job):
     if len(data)!=job["bytes"] or not is_pdf(data):
         return {"error":"invalidPdf"}
-    key,duplicate=save_entry(db,data,job["name"],"pdf","application/pdf","待分类",job["received"],"手动上传","")
-    return {"id":key,"duplicate":duplicate}
+    name=safe_name(job["name"])
+    result=pdf_result(db,data,name)
+    with db:
+        db.execute("BEGIN IMMEDIATE")
+        # A platform may issue two distinct PDF exports of one invoice. Never
+        # use the filename or an eight-digit number alone to suppress a file.
+        if result.get("printed") and len(result.get("number",""))==20:
+            rows=db.execute("""SELECT id,issued,amount FROM entries
+                               WHERE type='pdf' AND kind='invoice' AND number=?""",(result["number"],)).fetchall()
+            if rows:
+                for row in rows:
+                    if row["issued"] and row["amount"] and (row["issued"],row["amount"])==(result["issued"],result["amount"]):
+                        return {"id":row["id"],"duplicate":True,"match":"invoice"}
+                return {"error":"invoiceConflict"}
+        key,duplicate=save_entry(db,data,name,"pdf","application/pdf","待分类",job["received"],"手动上传","",
+                                 classification=result)
+    return {"id":key,"duplicate":duplicate,"match":"content" if duplicate else "new"}
 
 
 def pdf_result(db, data, name):

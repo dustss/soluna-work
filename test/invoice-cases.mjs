@@ -114,6 +114,40 @@ assert invoice_mail.fetch(Client(),"4")[0].get_content()=="body"
     s.run("UPDATE wx_binding SET version='new' WHERE person=1");
     assert([401,403].includes((await call()).code));
   });
+  test('发票归档 · 回执丢失后核对内容、同票异版、票面冲突和失败原因',async t=>{
+    const {upload,call,list,login,directory}=await inbox(t);
+    const token=i=>String(i).padStart(32,'0');
+    const attempt=i=>({headers:{'X-Invoice-Attempt':token(i)}});
+    const status=(i,extra={},user)=>call({attempt:token(i),...extra},'/upload/status',user);
+    const data=name=>Buffer.from('%PDF-1.7\nreissued-'+name+'\n%%EOF\n');
+    const a=await upload('原始文件.pdf',data('a'),attempt(1));
+    assert.equal(a.code,200);assert.equal(a.data.match,'new');
+    assert.deepEqual((await status(1)).data,a.data);
+    assert.equal((await status(1,{},await login('new'))).code,403);
+    assert.equal((await status(1,{asUser:3})).code,409);
+    assert.equal((await status(1,{attempt:'invalid'})).code,400);
+    assert.equal((await status(2)).data.found,false);
+    const b=await upload('改名.pdf',data('a'),attempt(2));
+    assert(b.data.duplicate);assert.equal(b.data.match,'content');
+    const c=await upload('重新导出.pdf',data('b'),attempt(3));
+    assert(c.data.duplicate);assert.equal(c.data.match,'invoice');
+    assert.equal(c.data.row.id,a.data.row.id);
+    assert.equal((await status(3)).data.match,'invoice');
+    const wrong=await upload('冲突.pdf',data('conflict'),attempt(4));
+    assert.equal(wrong.code,409);assert.match(wrong.data.error,/金额/);
+    assert.match((await status(4)).data.error,/金额/);
+    const hint=(await status(8,{number:'01234567890123456789'})).data;
+    assert(hint.hint.id===a.data.row.id&&!hint.row);
+    const digest=createHash('sha256').update(data('a')).digest('hex');
+    assert.equal((await status(9,{sha:digest})).data.match,'content');
+    assert.equal((await list()).count,1);
+    assert.equal(readdirSync(join(directory,'pdf')).length,1);
+    assert.equal((await upload('空.pdf',Buffer.alloc(0),attempt(5))).code,400);
+    assert.match((await status(5)).data.error,/0 字节/);
+    assert.equal((await upload('坏.pdf','missing',attempt(6))).code,400);
+    assert.match((await status(6)).data.error,/完整的 PDF/);
+    assert.equal((await upload('坏.pdf','missing',attempt(6))).code,409);
+  });
   test('发票归档 · 上传无需配置邮箱，复用邮件分类命名，重复导入保留核对结果并支持打包发送',async t=>{
     const {upload,list,call,login,http,owner,sent,directory}=await inbox(t);
     const raw=n=>Buffer.from('%PDF-1.7\n'+n+'\n%%EOF\n');
@@ -363,7 +397,7 @@ assert invoice_mail.fetch(Client(),"4")[0].get_content()=="body"
       await loc('.ivResults').waitFor();await shot('uploaded');
       const result=await loc('.ivResults').innerText();
       assert(result.includes('交通出行_2026-11-01_68.50元_1234567'+(i+5)+'.pdf'));
-      assert(result.includes('非电子发票')&&result.includes('已存在'));
+      assert(result.includes('非电子发票')&&result.includes('重复')&&result.includes('PDF 内容完全相同'));
       if(width===320){
         assert(result.includes('失败 1 份'));
         await loc('.ivResults [data-review="2"]').click();
@@ -383,6 +417,44 @@ assert invoice_mail.fetch(Client(),"4")[0].get_content()=="body"
         const path=join(s.dir,'uploads-'+width+'.zip');await (await download).saveAs(path);
         execFileSync('python3',['-c',"import sys,zipfile; z=zipfile.ZipFile(sys.argv[1]); assert len(z.namelist())==2 and all('交通出行_' in n for n in z.namelist()); assert z.testzip() is None",path]);
         await shot('selected');
+      }
+      if(width===390){
+        const send=async files=>{
+          await loc('[data-invoice=upload]').click();
+          await loc('.ivPicker input').setInputFiles(files);
+          await loc('.ivForm [type=submit]').click();await loc('.ivResults').waitFor();
+          return loc('.ivResults').innerText();
+        };
+        let dropped=false;
+        await p.route('**/api/invoices/upload',async route=>{
+          if(dropped)return route.continue();
+          dropped=true;
+          const response=await route.fetch();
+          assert.equal(response.status(),200);
+          await route.abort('failed');
+        });
+        const lost=await send([doc('回执丢失.pdf',9)]);
+        assert.match(lost,/新增 1 份/);assert.match(lost,/已自动查库核实/);
+        await shot('receipt');await loc('dialog [data-a=close]').first().click();
+        await p.unroute('**/api/invoices/upload');
+        let bad=true;
+        await p.route('**/api/invoices/upload',route=>{
+          if(bad){bad=false;return route.fulfill({status:502,contentType:'text/html',body:'<b>gateway</b>'})}
+          return route.continue();
+        });
+        const fail=await send([doc('传输中断.pdf',0.1),doc('同一张票.pdf',1)]);
+        assert.match(fail,/HTTP 502/);assert.match(fail,/重复 1 份/);
+        assert(!fail.includes('gateway')&&!fail.includes('结果未确认'));
+        await shot('bad-gateway');
+        await loc('.ivResults [data-invoice=retry]').click();
+        assert.equal(await loc('.ivQueue>div').count(),1);
+        await loc('.ivForm [type=submit]').click();await loc('.ivResults').waitFor();
+        assert.match(await loc('.ivResults').innerText(),/新增 1 份/);
+        await loc('dialog [data-a=close]').first().click();
+        const empty=await send([{name:'空文件.pdf',mimeType:'application/pdf',buffer:Buffer.alloc(0)},
+          {name:'损坏.pdf',mimeType:'application/pdf',buffer:Buffer.from('wrong')}]);
+        assert.match(empty,/0 字节/);assert.match(empty,/完整的 PDF/);
+        await shot('reasons');
       }
       await p.close();
     }

@@ -1,5 +1,6 @@
 """Short-lived mail worker. Confidential inputs arrive on stdin only."""
 import datetime as dt
+import errno
 import hashlib
 import imaplib
 import io
@@ -200,10 +201,16 @@ if __name__ == "__main__":
         reply = {"error": "login"}
     except smtplib.SMTPException:
         reply = {"error": "smtp"}
-    except (OSError, sqlite3.Error):
-        reply = {"error": "storage"}
+    except OSError as e:
+        code = {errno.ENOSPC: "full", errno.EACCES: "readOnly", errno.EROFS: "readOnly",
+                errno.EPERM: "readOnly", errno.EIO: "integrity"}.get(e.errno, "write")
+        reply = {"error": code if job["action"] == "upload" else "storage"}
+    except sqlite3.Error as e:
+        code = {"SQLITE_FULL": "full", "SQLITE_READONLY": "readOnly", "SQLITE_BUSY": "busy",
+                "SQLITE_LOCKED": "busy"}.get(getattr(e, "sqlite_errorname", ""), "index")
+        reply = {"error": code if job["action"] == "upload" else "storage"}
     except Exception:
-        reply = {"error": "worker"}
+        reply = {"error": "pdfProcess" if job["action"] == "upload" else "worker"}
     if job["action"] == "zip":
         sys.exit(0 if reply is None else 1)
     print(json.dumps(reply))

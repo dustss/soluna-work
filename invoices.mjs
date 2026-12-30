@@ -12,6 +12,14 @@ const errors={
   login:'邮箱登录失败，请检查邮箱地址、客户端专用授权码及 IMAP/SMTP 权限。',
   connection:'暂时无法连接腾讯企业邮箱，请稍后重试。',
   storage:'操作未完成，请检查网络、归档目录或剩余空间。',
+  full:'归档服务器可用空间不足，无法写入文件。请联系管理员释放空间。',
+  readOnly:'归档目录或数据库没有写入权限，请联系管理员。',
+  integrity:'服务器上的原件与归档记录不一致，请联系管理员核对文件。',
+  write:'服务器写入 PDF 时发生文件系统错误，请稍后重试。',
+  busy:'归档数据库正在写入其他记录，请稍后重试。',
+  index:'服务器写入归档记录失败，请联系管理员检查数据库。',
+  pdfProcess:'服务器处理 PDF 时发生异常，请检查文件能否正常打开。',
+  invoiceConflict:'已有相同的 20 位发票号码，但开票日期或金额不同或不完整。请先在归档中搜索票号并核对。',
   invalidPdf:'文件不是完整的 PDF，请选择原始电子发票 PDF。',
   image:'图片暂时无法保存，请核对来源或在原邮件中查看。',
   smtp:'发件服务器未接受邮件，请核对收件地址或发信限制。',
@@ -74,7 +82,8 @@ function worker(root,job,res,file){
   }else child.stdin.end(JSON.stringify(job));
   return new Promise((resolve,reject)=>{
     let output='';
-    const fail=()=>reject(new InputError(errors.worker,502));
+    const fail=()=>reject(new InputError(job.action==='upload'?
+      (child.killed?'服务器处理上传超时或被中断。':'服务器未能完成 PDF 归档进程。'):errors.worker,502));
     child.once('error',fail);
     if(res){
       res.once('close',()=>{if(child.exitCode===null)child.kill()});
@@ -85,7 +94,7 @@ function worker(root,job,res,file){
       if(res){res.end();resolve();return}
       try{
         const r=JSON.parse(output);
-        if(r.error)reject(new InputError(errors[r.error]||errors.worker,r.error==='invalidPdf'?400:502));else resolve(r);
+        if(r.error)reject(new InputError(errors[r.error]||errors.worker,({invalidPdf:400,invoiceConflict:409,full:507,busy:503})[r.error]||502));else resolve(r);
       }catch{fail()}
     });
   });
@@ -170,6 +179,52 @@ export function openInvoices(dir,{live,can,initial='',run=worker}){
     timer.unref();kick();
   }
   const publicFields="id,received,sender,name,filename,bytes,kind,type,rule,subject,category,issued,amount,number,rev";
+  // A short-lived receipt lets the owner recover the result if the proxy or
+  // browser loses the response. Never log filenames, digests or document data.
+  const receipts=new Map();
+  function receiptKey(attempt){
+    check(typeof attempt==='string'&&/^[a-f0-9]{32}$/.test(attempt),'上传请求编号无效，请重新选择文件。');
+    const now=Date.now();
+    for(const [id,r] of receipts)if(r.until<now)receipts.delete(id);
+    return attempt;
+  }
+  function entry(id){
+    const row=query("SELECT "+publicFields+" FROM entries WHERE id=? AND type='pdf'").get(id);
+    requireThat(row,'服务器没有找到已写入的归档记录。',409);
+    resolveItems([id]);
+    return row;
+  }
+  function uploadStatus({attempt,sha,number}){
+    const record=receipts.get(receiptKey(attempt));
+    if(record?.id)return {row:entry(record.id),duplicate:record.duplicate,match:record.match};
+    if(record?.processing)return {processing:true};
+    if(sha&&!record?.error){
+      check(typeof sha==='string'&&/^[a-f0-9]{64}$/.test(sha),'文件摘要格式不正确。');
+      const row=query("SELECT id FROM entries WHERE type='pdf' AND sha=?").get(sha);
+      if(row)return {row:entry(row.id),duplicate:true,match:'content'};
+    }
+    const hint=typeof number==='string'&&/^\d{20}$/.test(number)?
+      query("SELECT id,received FROM entries WHERE kind='invoice' AND number=? ORDER BY id LIMIT 1").get(number):null;
+    return {found:false,hint,error:record?.error,status:record?.status};
+  }
+  async function receive(attempt,processFile){
+    if(attempt===undefined)return processFile(); // existing clients
+    const key=receiptKey(attempt);
+    requireThat(!receipts.has(key),'同一上传请求已经提交，请查看归档结果。',409);
+    const record={processing:true,until:Date.now()+30*60000};
+    receipts.set(key,record);
+    try{
+      const result=await processFile();
+      Object.assign(record,{id:result.row.id,duplicate:result.duplicate,match:result.match});
+      console.info('invoice.upload',key.slice(0,12),result.match);
+      return result;
+    }catch(e){
+      record.status=e instanceof InputError?e.status:500;
+      record.error=e instanceof InputError?e.message:'服务器处理上传请求时出错。';
+      console.warn('invoice.upload',key.slice(0,12),record.status,e instanceof InputError?record.error:'internal');
+      throw e;
+    }finally{record.processing=false}
+  }
   let importing=0;
   async function upload(file,verify){
     check(file?.size>0&&/\.pdf$/i.test(file.name),'请选择非空的 PDF 文件。');
@@ -178,11 +233,9 @@ export function openInvoices(dir,{live,can,initial='',run=worker}){
     importing++;
     try{
       verify();
-      const {id,duplicate}=await run(root,{action:'upload',name:file.name,bytes:file.size,received:stamp()},null,file);
+      const {id,duplicate,match}=await run(root,{action:'upload',name:file.name,bytes:file.size,received:stamp()},null,file);
       verify();
-      const row=query("SELECT "+publicFields+" FROM entries WHERE id=? AND type='pdf'").get(id);
-      requireThat(row,'归档未完成，请重新上传。',409);
-      return {row,duplicate};
+      return {row:entry(id),duplicate,match};
     }finally{importing--}
   }
   function list(params){
@@ -364,7 +417,7 @@ export function openInvoices(dir,{live,can,initial='',run=worker}){
     if(p.action==='save'||p.action==='resume')kick();
     return {ok:true,smtp:!!config().smtp};
   }
-  return {start,can,list,download,upload,change,collect,close(){clearInterval(timer);db.close()}};
+  return {start,can,list,download,upload,uploadStatus,receive,change,collect,close(){clearInterval(timer);db.close()}};
 }
 
 export function stationInvoices(dir,s,wx){
