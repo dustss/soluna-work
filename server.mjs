@@ -25,7 +25,7 @@ import {setupMinutes,prepareImport,readMinutes,meetingState,maxMeetingText,trans
 import {seed} from './demo.mjs';
 import {knowledge,saveKnowledge} from './knowledge.mjs';
 import {officeFile} from './assistant/ledger.mjs';
-import {modelConfig} from './draft-model.mjs';
+import {modelConfig,queryStructuredModel} from './draft-model.mjs';
 import {WorkQueue} from './assistant/capacity.mjs';
 import {converse,applyProposal,history} from './conversation.mjs';
 import {staffImports,readStaff} from './staff.mjs';
@@ -97,7 +97,9 @@ if(wx?.identity?.armed){
   catch{throw Error('Guarded initial directory sync failed')}
 }
 if(stage&&!wx?.identity)throw Error('WeCom mode unavailable');
-const invoices=stationInvoices(dir,s,wx);
+const invoices=stationInvoices(dir,s,wx,draftEnabled&&modelConfig()?.key?input=>drafting.run('invoice-advice',null,()=>
+  queryStructuredModel(modelConfig(),'你是企业报销材料整理助手。只根据枚举场景、费用类型和风险提示，列出应核对的真实凭证及业务问题，限120字。禁止编造用途、建议变更真实品名、认定合规或给出税务结论。仅输出 JSON 对象 {"advice":"核对建议"}。',
+    input,null,{maxTokens:500,timeoutMs:20000})):null);
 setupIssues(s);
 if(demo){
   const sample=s.get("SELECT id FROM people WHERE login='chen' AND active=1 AND manager=1");
@@ -366,6 +368,7 @@ const server=createServer(async(req,res)=>{
       if(p.action==='send')limit('mail-send:'+me.id,15);
       if(p.action==='image')limit('mail-image:'+me.id,20);
       if(p.action==='collect')limit('mail-collect:'+me.id,12);
+      if(p.action==='auditAdvice'||p.action==='retryAudit')limit('invoice-review:'+me.id,10);
       if(['preferences','storePreferences','processSources','form','issue'].includes(p.action))limit('invoice-sites:'+me.id,18);
       return send(await invoices.change(p,sid,verify));
     }

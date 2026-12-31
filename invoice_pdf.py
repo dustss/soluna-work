@@ -64,6 +64,23 @@ def capitals(text):
     return amount_value(("-" if found[1] else "") + str(Decimal(total)/100))
 
 
+def item_category(text):
+    # PDF content streams sometimes put the rest of 客运服务费 below the
+    # quantity/price. Identify the line item before checking seller/packaging.
+    compact = re.sub(r"\s+", "", unicodedata.normalize("NFKC", text[:80000]))
+    for label, pattern in (
+        ("交通出行", r"\*[^*]{0,16}(?:交通运输|运输服务|旅客运输)[^*]{0,10}\*(?:客运|旅客|网约车|出租车)|\*客运服务\*"),
+        ("美容护肤", r"\*(?:美容护肤品|化妆品|护肤品|美容化妆品)\*"),
+        ("机票退改", r"\*[^*]{1,25}\*(?:机票)?(?:退票费|改签费)"),
+        ("机票", r"\*(?:代收转付境内机票费|航空运输)\*|\*[^*]{1,25}\*(?:代订机票|机票费)|航空运输电子客票行程单"),
+        ("餐饮", r"\*[^*]{1,25}\*(?:餐饮|餐费|工作餐)"),
+        ("配送服务", r"\*[^*]{1,25}\*配送服务"),
+    ):
+        if re.search(pattern, compact):
+            return label
+    return ""
+
+
 def fields(text, filename):
     norm = unicodedata.normalize("NFKC", text[:80000])
     t = re.sub(r"\s+", "", norm)
@@ -119,7 +136,7 @@ def fields(text, filename):
         total=values[0]
     titles = re.findall(r"\*([^*＊\n]{1,25})\*([^\n*]{0,36})",raw)[:12]
     detail = " ".join(a+b for a,b in titles) or t
-    category = next((label for label,pat in CATEGORIES if re.search(pat,detail)), "")
+    category = item_category(norm) or next((label for label,pat in CATEGORIES if re.search(pat,detail)), "")
     if not category and titles:
         category = re.sub(r"[^\u4e00-\u9fffA-Za-z]","",titles[0][0])[:12]
     return dict(kind="invoice",rule="票面文字",category=category,

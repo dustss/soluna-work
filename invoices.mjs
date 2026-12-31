@@ -6,6 +6,7 @@ import {pipeline} from 'node:stream/promises';
 import {join} from 'node:path';
 import {check,InputError,requireThat} from './checks.mjs';
 import {stamp,token} from './db.mjs';
+import {openReview,invoiceName} from './invoice-review.mjs';
 
 const limit=1000,partMax=12*1024**2,interval=600000;
 const errors={
@@ -75,7 +76,7 @@ function vault(path){
 function worker(root,job,res,file){
   const child=spawn('python3',['-I','-B',join(import.meta.dirname,'invoice_mail.py')],{
     cwd:root,env:{PATH:process.env.PATH,LANG:'C.UTF-8'},stdio:['pipe','pipe','ignore'],
-    timeout:job.action==='verify'?55000:job.action==='image'?35000:['zip','upgrade','sync'].includes(job.action)?600000:180000
+    timeout:job.action==='audit'?15000:job.action==='verify'?55000:job.action==='image'?35000:['zip','upgrade','sync'].includes(job.action)?600000:180000
   });
   child.stdin.on('error',()=>{});
   if(file){
@@ -116,7 +117,7 @@ export function splitMail(items,packed=false){
   return parts;
 }
 
-export function openInvoices(dir,{live,can,initial='',run=worker}){
+export function openInvoices(dir,{live,can,initial='',run=worker,advise}){
   const root=join(dir,'invoices'),pdf=join(root,'pdf'),box=vault(join(dir,'invoice.key'));
   mkdirSync(pdf,{recursive:true,mode:0o700});
   const objects=join(root,'objects');
@@ -185,6 +186,10 @@ export function openInvoices(dir,{live,can,initial='',run=worker}){
     return {account,sites:account?JSON.parse(preference(account).sites):[]};
   };
   const openBuyer=(pref,account)=>pref.buyer?JSON.parse(box.open({email:'buyer:'+account,sealed:pref.buyer})):null;
+  const review=openReview(db,{live,advise,inspect:job=>run(root,job),profile(){
+    const account=accountFor(config());
+    return {account,buyer:openBuyer(preference(account),account)};
+  }});
   let processing=false,sourceError='';
   function sitesFor(account){
     const available=query("SELECT site,count(*) n FROM invoice_work w JOIN entries e ON item=e.id WHERE e.kind='other' "+
@@ -206,7 +211,7 @@ export function openInvoices(dir,{live,can,initial='',run=worker}){
         if(!batch.more||!allowed()||!config().enabled||c.revision!==config().revision)break;
       }
     }catch(e){sourceError='来源处理未完成。'+safeError(e)}
-    finally{processing=false}
+    finally{processing=false;await review.refresh()}
   }
   const backgroundSources=(c,ids,local)=>processSources(c,ids,local).catch(()=>{sourceError='归档暂时无法读取，请稍后再试。'});
   let collecting=false,updating=false,sending=false,next=0,timer;
@@ -234,6 +239,7 @@ export function openInvoices(dir,{live,can,initial='',run=worker}){
       query('UPDATE inbox SET checked=?,failure=? WHERE id=1').run(stamp(),safeError(e));
     }finally{
       if(allowed())await backgroundSources(c,[],!c.enabled||!config().enabled||config().revision!==c.revision);
+      await review.refresh();
       collecting=false;next=Date.now()+interval;
     }
   }
@@ -241,7 +247,7 @@ export function openInvoices(dir,{live,can,initial='',run=worker}){
   function start(){
     if(timer)return;
     timer=setInterval(()=>{if(Date.now()>=next)kick()},30000);
-    timer.unref();kick();
+    timer.unref();review.refresh();kick();
   }
   const publicFields="id,received,sender,name,filename,bytes,kind,type,rule,subject,category,issued,amount,number,rev";
   // A short-lived receipt lets the owner recover the result if the proxy or
@@ -299,7 +305,7 @@ export function openInvoices(dir,{live,can,initial='',run=worker}){
     try{
       verify();
       const {id,duplicate,match}=await run(root,{action:'upload',name:file.name,bytes:file.size,received:stamp()},null,file);
-      verify();
+      await review.refresh();verify();
       return {row:entry(id),duplicate,match};
     }finally{importing--}
   }
@@ -319,15 +325,18 @@ export function openInvoices(dir,{live,can,initial='',run=worker}){
     const state=params.get('state')||'all';
     check(state==='all'||(kind==='other'&&['new','get','apply','pending','review','done','misc'].includes(state)),'办理进度无效');
     const statusFilter=delivery==='sent'?' AND sentAt IS NOT NULL':delivery==='unsent'?' AND sentAt IS NULL':'';
-    const base=" FROM entries LEFT JOIN invoice_work w ON w.item=entries.id LEFT JOIN invoice_delivery ON entry_id=entries.id WHERE (?='' OR substr(received,1,7)=?) AND instr(lower(name||' '||filename||' '||sender||' '||subject),?)>0";
-    const where=base+" AND (?='all' OR kind=?)"+statusFilter+(state==='all'?'':" AND coalesce(w.state,'new')=?"),order=' ORDER BY received DESC,id DESC';
+    const base=" FROM entries LEFT JOIN invoice_work w ON w.item=entries.id LEFT JOIN invoice_delivery ON entry_id=entries.id WHERE (?='' OR substr(received,1,7)=?) AND instr(lower(name||' '||filename||' '||coalesce(sender,'')||' '||coalesce(subject,'')),?)>0";
+    let where=base+" AND (?='all' OR kind=?)"+statusFilter+(state==='all'?'':" AND coalesce(w.state,'new')=?"),order=' ORDER BY received DESC,id DESC';
     const args=[month,month,search];
     const {sent,...counts}=query("SELECT count(*) AS 'all',count(*) FILTER(WHERE kind='invoice') invoice,"+
       "count(*) FILTER(WHERE kind='other') other,count(*) FILTER(WHERE kind='invoice' AND sentAt IS NOT NULL) sent"+base).get(...args);
     const deliveryCounts={all:counts.invoice,sent,unsent:counts.invoice-sent};
     const states=kind==='other'?Object.fromEntries(query("SELECT coalesce(w.state,'new') stage,count(*) n"+base+
       " AND kind='other' GROUP BY stage").all(...args).map(x=>[x.stage,x.n])):{};
+    const audit=review.filters(params,kind);
+    const matched=kind==='invoice'?audit.scope(query('SELECT id'+base+" AND kind='invoice'"+statusFilter).all(...args)):null;
     args.push(kind,kind);
+    if(matched){where+=' AND id IN (SELECT value FROM json_each(?))';args.push(matched)}
     if(state!=='all')args.push(state);
     const totals=query('SELECT count(*) count,coalesce(sum(bytes),0) bytes'+where).get(...args);
     const rows=query("SELECT "+publicFields+",CASE WHEN kind='invoice' THEN sentAt END sentAt,"+
@@ -350,7 +359,7 @@ export function openInvoices(dir,{live,can,initial='',run=worker}){
         return log;
       });
     const skipped=query('SELECT coalesce(sum(skipped),0) n FROM mail_scans WHERE substr(box,1,instr(box,\'/\')-1)=lower(?)').get(c.email).n;
-    return {rows,selection,months,kind,counts,delivery,deliveryCounts,...totals,limit,skipped,deliveries,collecting,sending,configured:!!c.sealed,
+    return {...audit.attach(rows),rows,selection,months,kind,counts,delivery,deliveryCounts,...totals,limit,skipped,deliveries,collecting,sending,configured:!!c.sealed,
       states,state,processing,sourceError,sites:kind==='other'?sourceOptions(c).sites:[],
       enabled:!!c.enabled,email:c.email||initial,smtp:!!c.smtp,checked:c.checked,note:c.note,failure:c.failure,revision:c.revision};
   }
@@ -414,7 +423,7 @@ export function openInvoices(dir,{live,can,initial='',run=worker}){
         const [whole,cents='']=amount.split('.');
         amount=whole.replace(/^(-?)0+(?=\d)/,'$1')+'.'+cents.padEnd(2,'0');
       }
-      filename=[category||'类目待核对',issued||'日期待核对',amount?amount+'元':'金额待核对',number||'编号'+id].join('_')+'.pdf';
+      filename=invoiceName({category,issued,amount,number,id});
     }
     query("UPDATE entries SET kind=?,filename=?,category=?,issued=?,amount=?,number=?,rule='人工核对',rev=rev+1 WHERE id=?")
       .run(kind,filename,category,issued,amount,number,id);
@@ -510,7 +519,7 @@ export function openInvoices(dir,{live,can,initial='',run=worker}){
       }
       query("INSERT INTO invoice_preferences(account,buyer,sites,version) VALUES(?,?,?,1) ON CONFLICT(account) "+
         "DO UPDATE SET buyer=excluded.buyer,sites=excluded.sites,version=version+1").run(account,buyer,JSON.stringify([...new Set(p.sites)]));
-      forms.clear();
+      forms.clear();review.refresh();
       if(c.enabled)backgroundSources(c);
       return {ok:true};
     }
@@ -559,7 +568,7 @@ export function openInvoices(dir,{live,can,initial='',run=worker}){
       verify();
       if(result.refused)throw new InputError(result.refused,409);
       return result;
-    }finally{processing=false}
+    }finally{processing=false;if(p.action==='issue')await review.refresh()}
   }
   let loading=false;
   async function change(p,sid,verify){
@@ -569,7 +578,8 @@ export function openInvoices(dir,{live,can,initial='',run=worker}){
        p.action==='issue'||p.action==='associate')return sourceAction(p,c,sid,verify);
     if(processing&&['edit','save','remove','image','pause','resume'].includes(p.action))throw new InputError('正在处理取票来源，请稍后再试。',409);
     if(p.action==='deleteOther')return deleteOther(p);
-    if(p.action==='edit')return edit(p);
+    if(['auditDecision','auditHistory','auditAdvice','retryAudit'].includes(p.action))return review.change(p,verify);
+    if(p.action==='edit'){const result=edit(p);review.refresh();return result}
     if(p.action==='image'){
       check(Number.isSafeInteger(p.id),'请选择一张图片');
       requireThat(!loading,'正在保存另一张图片，请稍候。',409);
@@ -591,16 +601,21 @@ export function openInvoices(dir,{live,can,initial='',run=worker}){
       for(const [key,data] of pending)if(data.expires<Date.now()||data.sid===sid)pending.delete(key);
       requireThat(pending.size<20,'请稍后重试。',429);
       const ticket=token();
-      pending.set(ticket,{sid,revision:c.revision,to,parts,packed,onlyUnsent,expires:Date.now()+300000});
-      return {ticket,to,from:c.email,prior,packed,parts:parts.map(rows=>rows.map(r=>r.file)),bytes:items.reduce((n,i)=>n+i.bytes,0)};
+      const {warnings,attention,digest}=review.selection(items.map(i=>i.id));
+      const files=new Map(items.map(i=>[i.id,i.file]));
+      for(const w of warnings)w.filename=files.get(w.id);
+      pending.set(ticket,{sid,revision:c.revision,to,parts,packed,onlyUnsent,digest,attention,expires:Date.now()+300000});
+      return {ticket,to,from:c.email,prior,packed,warnings,attention,parts:parts.map(rows=>rows.map(r=>r.file)),bytes:items.reduce((n,i)=>n+i.bytes,0)};
     }
     if(p.action==='send'){
       const ready=pending.get(p.ticket);
       requireThat(ready&&ready.sid===sid&&ready.expires>Date.now()&&ready.revision===c.revision&&
         p.confirmed===true&&ready.to===p.to,'发送确认已失效，请重新核对收件邮箱。',409);
       requireThat(!sending&&!updating,'正在发送或修改邮箱，请稍后再试。',409);
+      requireThat(!ready.attention||p.risksConfirmed===true,'请核对报销风险后再发送。',409);
       pending.delete(p.ticket);
       const {parts,to}=ready,ids=parts.flat().map(r=>r.id);
+      requireThat(ready.digest===review.selection(ids).digest,'报销审核结果已变化，请重新核对后发送。',409);
       if(ready.onlyUnsent)priorDelivery(ids,true);
       const credentials=auth(c);
       verify();
@@ -645,20 +660,20 @@ export function openInvoices(dir,{live,can,initial='',run=worker}){
           .run(email,box.seal(email,p.secret),+smtp);
       }finally{updating=false}
     }
-    pending.clear();forms.clear();
+    pending.clear();forms.clear();review.refresh();
     if(p.action==='save'||p.action==='resume')kick();
     return {ok:true,smtp:!!config().smtp};
   }
-  return {start,can,list,download,upload,uploadStatus,receive,change,collect,close(){clearInterval(timer);db.close()}};
+  return {start,can,list,download,upload,uploadStatus,receive,change,collect,audit:review.refresh,close(){clearInterval(timer);review.close();db.close()}};
 }
 
-export function stationInvoices(dir,s,wx){
+export function stationInvoices(dir,s,wx,advise){
   if(!wx?.identity?.direct)return;
   try{
     const pin=JSON.parse(readFileSync(join(dir,'invoice-owner.json'),'utf8'));
     const access=ownerAccess(s,wx,pin);
     if(!access.live())throw Error();
-    return openInvoices(dir,{...access,initial:address(pin.initial)});
+    return openInvoices(dir,{...access,advise,initial:address(pin.initial)});
   }catch(e){
     if(e.code!=='ENOENT')console.warn('Private invoice service unavailable');
   }

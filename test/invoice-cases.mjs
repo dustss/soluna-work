@@ -109,7 +109,7 @@ assert invoice_mail.fetch(Client(),"4")[0].get_content()=="body"
     const view=(await http('/api/state',null,admin)).data;
     assert(!view.invoiceAccess&&view.canSync);
     for(const path of ['','/download?ids=1','/download?ids=1,2&zip=1'])assert.equal((await call(null,path,admin)).code,403);
-    for(const action of ['save','send','prepare','collect','pause','remove','rescan','deleteOther','edit','image'])assert.equal((await call({action},'',admin)).code,403);
+    for(const action of ['save','send','prepare','collect','pause','remove','rescan','deleteOther','edit','image','auditAdvice','auditDecision','auditHistory','retryAudit'])assert.equal((await call({action},'',admin)).code,403);
     assert.equal((await call({action:'save',asUser:4})).code,409);
     s.run("UPDATE wx_binding SET version='new' WHERE person=1");
     assert([401,403].includes((await call()).code));
@@ -613,6 +613,131 @@ for changed in [form.replace('/invoice/issue','https://x.test/invoice/issue'), f
     assert.equal((await call({action:'associate',...action('order2'),invoiceId,confirmed:true})).code,200);
     assert.equal((await list('?kind=other&state=pending')).count,0);
   });
+  const buyer={title:'测试企业有限公司',tax:'91'+'0'.repeat(15)+'A'};
+  function doc(index,line,amount='68.50',name=buyer.title){
+    return Buffer.from(['%PDF-1.7','audit','电子发票（普通发票）','发票号码：'+String(index).padStart(20,'7'),
+      '开票日期：2026年11月1日','购买方信息 名称：'+name+' 统一社会信用代码/纳税人识别号：'+(name===buyer.title?buyer.tax:''),
+      '销售方信息 名称：虚构商户有限公司 统一社会信用代码/纳税人识别号：91'+'0'.repeat(15)+'B',
+      line,'价税合计（小写）￥'+amount,'%%EOF'].join('\n'));
+  }
+  const auditUpload=async(box,index,...args)=>{
+    const v=await box.upload('审核样例'+index+'.pdf',doc(index,...args));
+    assert.equal(v.code,200);return v.data.row;
+  };
+  const buyerSet=async(box,revision=0)=>{
+    assert.equal((await box.call({action:'storePreferences',version:0,revision,sites:[],confirmed:true,...buyer})).code,200);
+  };
+  test('发票归档 · 税务风险看购方与票面，抵扣提示独立于报销结论，修复混合类目',()=>{
+    execFileSync('python3',['-IB','-c',String.raw`
+import sys
+from pathlib import Path
+sys.path.insert(0,str(Path.cwd()))
+from invoice_review import evidence
+from invoice_pdf import fields
+buyer=dict(title='测试企业有限公司',tax='91'+'0'*15+'A')
+def case(item,kind=None,head='测试企业有限公司',tax=buyer['tax'],suffix=''):
+    text='电子发票 发票号码：12345678 开票日期：2026年12月20日\n购买方信息 名称：'+head+' 纳税人识别号：'+tax+'\n销售方信息 名称：商家有限公司 纳税人识别号：91'+'0'*15+'B\n'+item+'\n价税合计（小写）￥72.20\n'+suffix
+    f=fields(text,'餐饮.pdf')
+    if kind:assert f['category']==kind,f
+    return evidence(text,dict(f,received='2026-12-25'),buyer)
+assert case('*交通运输服务*客运服\n务费\n快递','交通出行')['level']==0
+assert case('*物流服务*快递','物流快递')['level']==0
+assert case('*纸制品*纸袋\n*美容护肤品*防晒','美容护肤')['level']==2
+assert case('*生产生活服务*代订机票','机票')['level']==0
+assert case('*生产生活服务*配送服务','配送服务')['level']==0
+assert case('*生产生活服务*住宿费','住宿')['level']==0
+food=case('*生产生活服务*餐饮','餐饮')
+assert food['level']==0 and any('不得抵扣' in tip for tip in food['tips'])
+assert case('*电信服务*话费',suffix='账期 202512-202609')['level']==1
+assert case('*服装*羽绒服')['level']==2
+assert case('*水果*水果\n*肉及肉制品*肉类')['level']==2
+assert case('*生活服务*餐费',head='其他单位有限公司')['level']==3
+assert case('*生活服务*餐费',tax='9'*18)['level']==3
+assert case('*生活服务*餐费',head='顾客(个人)',tax='')['level']==3
+assert case('*软件*开发',suffix='已作废')['level']==3
+`]);
+  });
+  test('发票归档 · 全量审核、追加、确认失效、重复线索、风险与发送联动',async t=>{
+    const box=await inbox(t),{list,call,directory,sent}=box;
+    assert.equal((await call({action:'save',revision:0,email,secret})).code,200);
+    for(let k=0;k<100;k++){const r=await list();if(!r.collecting&&!r.processing)break;await wait(100)}
+    await buyerSet(box,1);
+    const first=await auditUpload(box,1,'*餐饮服务*餐费');
+    const item=async id=>(await list()).rows.find(r=>r.id===id);
+    const decide=(r,decision,note='')=>({action:'auditDecision',confirmed:true,id:r.id,auditRevision:r.audit.revision,decision,note});
+    const r=await item(first.id);
+    assert.equal(r.audit.risk,'normal');
+    assert((await list('?decision=eligible')).rows.some(v=>v.id===first.id));
+    const accept=decide(r,'approved');
+    assert.equal((await call({...accept,confirmed:false})).code,400);
+    assert.equal((await call(accept)).code,200);
+    assert.equal((await call(accept)).code,409);
+    assert.equal((await list('?decision=approved&risk=normal&delivery=unsent')).count,1);
+    const second=await auditUpload(box,2,'*餐饮服务*餐费');
+    const similar=await item(first.id);
+    assert.equal(similar.audit.risk,'high');assert.equal(similar.audit.state,'pending');assert(similar.audit.stale);
+    assert.deepEqual(similar.audit.peers,[second.id]);
+    assert(!(await list('?decision=eligible')).rows.some(v=>v.id===first.id));
+    assert((await list('?decision=attention')).rows.some(v=>v.id===first.id));
+    assert.match(similar.audit.reasons[0],/同一销方/);
+    const blocked=await auditUpload(box,3,'*美容护肤品*面霜\n*纸制品*包装','58.00','顾客(个人)');
+    const b=await item(blocked.id);
+    assert.equal(b.audit.risk,'block');assert.equal(b.category,'美容护肤');
+    assert.equal((await call(decide(b,'approved'))).code,400);
+    const mail=await call({action:'prepare',to,ids:[first.id,blocked.id]});
+    assert.equal(mail.data.attention,true);assert.equal(mail.data.warnings.length,2);
+    const send={action:'send',to,ticket:mail.data.ticket,confirmed:true};
+    assert.equal((await call(send)).code,409);
+    assert.equal((await call(decide(b,'excluded','个人消费'))).code,200);
+    assert.equal((await call({...send,risksConfirmed:true})).code,409);assert(!existsSync(sent));
+    const selected=await list('?risk=block&decision=excluded&delivery=unsent');
+    assert.equal(selected.count,1);assert.equal(selected.riskCounts.block,1);assert.equal(selected.selection[0].amount,'58.00');
+    const latest=selected.rows[0];
+    const log=await call({action:'auditHistory',id:latest.id,auditRevision:latest.audit.revision});
+    assert.equal(log.data.rows[0].actor,1);assert.equal(log.data.rows[0].note,'个人消费');
+    assert.equal((await call(decide(latest,'pending','重新核实'))).code,200);
+    assert.equal((await call({action:'edit',id:second.id,rev:second.rev,kind:'other'})).code,200);
+    assert.equal((await item(first.id)).audit.risk,'normal');
+    assert.equal((await call(null,'?risk=untrusted')).code,400);
+    assert.equal((await call(null,'?kind=other&decision=approved')).code,400);
+    const db=new DatabaseSync(join(directory,'archive.sqlite'));
+    assert.equal(db.prepare("SELECT count(*) AS n FROM invoice_decisions").get().n,3);
+    assert(!JSON.stringify(db.prepare("SELECT * FROM invoice_evidence").all()).includes(buyer.tax));
+    db.close();
+  });
+  test('发票归档 · 历史全量、跨页筛选、脱敏建议和确认历史跨重启保留',async t=>{
+    const {s}=await armed(t);
+    let asked,reads=0;
+    const opts={live:()=>true,can:()=>true,advise:async v=>{asked=v;return {advice:'查看审批单'}},
+      run:async(root,job)=>{
+        assert.equal(job.action,'audit');reads+=job.items.length;
+        return {results:job.items.map(i=>({category:'交通出行',level:2,reasons:['模拟核对'],tags:['交通出行'],tips:[]}))};
+      }};
+    const open=()=>openInvoices(s.dir,opts);
+    let archive=open();
+    const db=new DatabaseSync(join(s.dir,'invoices','archive.sqlite'));
+    const add=db.prepare("INSERT INTO entries(received,sha,source,name,filename,amount,type,kind,category,rule) VALUES('2026-12-01',?,?,'a.pdf','a.pdf','1.20','pdf','invoice','物流快递',?)");
+    for(let i=0;i<58;i++)add.run(String(i).padStart(64,'0'),'item'+i,i===0?'人工核对':'票面文字');
+    await archive.audit();assert.equal(reads,58);
+    const list=()=>archive.list(new URLSearchParams('risk=high&decision=pending'));
+    assert.equal(list().selection.length,58);assert.equal(list().rows.length,50);
+    assert.equal(db.prepare('SELECT category FROM entries WHERE id=1').get().category,'物流快递');
+    assert.equal(db.prepare('SELECT count(*) n FROM entries WHERE category=?').get('交通出行').n,57);
+    const target=list().rows[0];
+    const call=p=>archive.change({asUser:1,revision:0,id:target.id,auditRevision:target.audit.revision,...p},'sid',()=>{});
+    await assert.rejects(call({action:'auditAdvice',scene:'客户接待'}));
+    await assert.rejects(call({action:'auditAdvice',scene:'任意资料',consent:true}));
+    assert.equal(asked,undefined);
+    await call({action:'auditAdvice',scene:'日常办公',consent:true,note:'切勿传送这段文字'});
+    assert.deepEqual(asked,{场景:'日常办公',费用类型:['交通出行'],风险等级:'high',存在相近票据:false});
+    await call({action:'auditDecision',confirmed:true,decision:'hold',note:'缺少订单'});
+    archive.close();archive=open();await archive.audit();assert.equal(reads,58);
+    assert.equal(list().count,57);
+    const held=archive.list(new URLSearchParams('decision=hold')).rows[0];
+    assert.equal(held.audit.note,'缺少订单');assert.equal(held.audit.risk,'high');
+    archive.close();db.close();
+  });
+
   async function browserInbox(t){
     const box=await inbox(t);
     const {port,owner}=box;
@@ -632,6 +757,56 @@ for changed in [form.replace('/invoice/issue','https://x.test/invoice/issue'), f
     const origin='http://127.0.0.1:'+local.address().port;
     return {...box,browser,origin};
   }
+  if(process.env.STATION_TEST_PLAYWRIGHT)test('发票归档 · 电脑手机税务风险筛选、人工确认、复核和撤回',async t=>{
+    const box=await browserInbox(t),{browser,origin}=box;
+    await buyerSet(box);
+    const blocked=await auditUpload(box,1,'*美容护肤品*面霜','88.00','个人(个人)');
+    await auditUpload(box,2,'*餐饮服务*餐费','25.00');
+    await auditUpload(box,3,'*服装*外套','126.00');
+    await auditUpload(box,4,'*电信服务*话费\n账期202512-202609','155.00');
+    const errors=[];
+    for(const width of [1366,390,320]){
+      const p=await browser.newPage({viewport:{width,height:900},isMobile:width<640,hasTouch:width<640,serviceWorkers:'block'});
+      p.on('pageerror',e=>errors.push(e.message));p.setDefaultTimeout(12000);
+      await p.route('**/*',route=>new URL(route.request().url()).origin===origin?route.continue():route.abort());
+      const loc=x=>p.locator(x),click=x=>loc(x).first().click();
+      const btn='[data-invoice="audit-'+blocked.id+'"]';
+      const shot=async name=>{
+        assert.deepEqual(errors,[]);
+        assert.deepEqual(await p.evaluate(()=>[document.documentElement,...document.querySelectorAll('#invoiceDesk,.ivRow,.ivAuditBar,.ivAuditRow,dialog[open],.ivForm')].
+          filter(e=>e.clientWidth&&e.scrollWidth>e.clientWidth+1).map(e=>e.className)),[]);
+        if(process.env.STATION_PREVIEW_DIR)await p.screenshot({path:join(process.env.STATION_PREVIEW_DIR,'invoice-'+name+'-'+width+'.png')});
+      };
+      await p.goto(origin+'/?entry=invoices');
+      await loc(btn).waitFor();
+      await shot('tax-overview');
+      await loc('#ivRisk').selectOption('normal');
+      await p.waitForFunction(()=>document.querySelectorAll('[data-pdf]').length===1&&document.querySelector('.ivRisk.normal'));
+      await click('[data-invoice^=audit-]');
+      await loc('.ivTaxTips').waitFor();assert.match(await loc('.ivTaxTips').innerText(),/不得抵扣/);
+      await shot('tax-tips');await click('dialog [data-a=close]');
+      await loc('#ivRisk').selectOption('block');
+      await loc(btn).waitFor();await loc('#ivAll').check();
+      assert.equal(await loc('#ivCount .ivAmount').innerText(),'合计 ¥88.00');
+      await click(btn);await loc('.ivAuditEvidence').waitFor();
+      assert.match(await loc('.ivAuditEvidence').innerText(),/个人购方/);
+      await loc('dialog [name=decision]').selectOption('excluded');
+      await click('dialog [type=submit]');
+      await p.getByText('请填写实际用途或本次审核依据。',{exact:true}).waitFor();
+      await loc('dialog [name=note]').fill('个人消费，排除本次报销');
+      await shot('tax-check');await click('dialog [type=submit]');
+      await loc('.ivVerdict.excluded').waitFor();
+      await Promise.all([p.waitForResponse(r=>r.url().includes('decision=excluded')),loc('#ivDecision').selectOption('excluded')]);
+      await click(btn);await loc('.ivTrail summary').click();assert.match(await loc('.ivTrail').innerText(),/个人消费/);
+      await shot('tax-history');
+      await loc('dialog [name=decision]').selectOption('pending');
+      await loc('dialog [name=note]').fill('等待复核');
+      await click('dialog [type=submit]');
+      await loc('#invoiceDesk [data-pdf]').waitFor({state:'detached'});
+      await p.close();
+    }
+  });
+
   if(process.env.STATION_TEST_PLAYWRIGHT)test('发票归档 · 自动取票设置、办理进度、预填核对和来源回链',async t=>{
     const box=await browserInbox(t),{browser,origin,directory}=box;
     await newSources(box,['invoice/apply/order1','invoice/view','invoice/verify']);

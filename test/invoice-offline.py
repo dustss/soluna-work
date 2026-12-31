@@ -148,9 +148,27 @@ sys.path.insert(0, str(Path(sys.argv[-1]).parent))
 import invoice_content
 from invoice_pdf import fields
 import invoice_sources
+import invoice_review
+
+original_inspect = invoice_review.inspect_batch
+
+def audit_document(path):
+    raw = path.read_bytes()
+    return raw.split(b"\n",2)[2].decode().split("%%EOF")[0] if raw.startswith(b'%PDF-1.7\naudit\n') else ''
+
+
+def test_inspect(job):
+    results = original_inspect(job)['results']
+    for i, row in enumerate(job['items']):
+        path = invoice_content.file_path('pdf', row['sha'])
+        if path.exists() and (text := audit_document(path)):
+            results[i] = invoice_review.evidence(text,row,job['buyer'])
+    return {'results':results}
 
 
 def classify(path, name):
+    if text := audit_document(path):
+        return fields(text,name)
     value = path.read_bytes().splitlines()[1].decode()
     if value.startswith("reissued"):
         amount = "80.00" if value.endswith("conflict") else "68.50"
@@ -190,7 +208,7 @@ def remote(url):
     return b'GIF89a' + b'\x00' * 12
 
 
-with patch.object(invoice_sources, 'request', portal), patch.object(invoice_content, 'classify', classify), patch.object(invoice_content, 'load_remote', remote), \
+with patch.object(invoice_review,'inspect_batch',test_inspect), patch.object(invoice_sources, 'request', portal), patch.object(invoice_content, 'classify', classify), patch.object(invoice_content, 'load_remote', remote), \
         patch.object(socket, 'create_connection', side_effect=AssertionError), \
         patch.object(imaplib, 'IMAP4_SSL', Inbox), patch.object(smtplib, 'SMTP_SSL', Outbox):
     runpy.run_path(sys.argv[-1], run_name='__main__')

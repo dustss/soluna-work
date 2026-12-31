@@ -198,6 +198,9 @@ def outgoing(job, db):
 
 
 def run(job):
+    if job["action"] == "audit":
+        from invoice_review import inspect_batch
+        return inspect_batch(job)
     if job["action"] == "zip":
         write_zip(sys.stdout.buffer, job["items"])
         return

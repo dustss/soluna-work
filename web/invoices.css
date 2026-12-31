@@ -216,3 +216,49 @@
  .ivSource small{font-size:12px}
  .ivSource .ivFlag{padding:2px 6px}
 }
+
+.ivAuditBar,.ivAuditRow,.ivAuditEvidence,.ivAuditWarn,.ivAuditHead,.ivTrail,.ivAdvice{min-width:0}
+.ivAuditBar{padding:4px 22px 8px;display:flex;flex-wrap:wrap;align-items:center;gap:9px}
+.ivAuditBar b,.ivAuditBar small{font-size:13px}
+.ivAuditBar select,.ivAdvice select{width:auto;max-width:100%;margin:0;border-radius:9px;padding:6px 10px;font:inherit;font-size:13px;height:36px;min-width:0}
+.ivAuditRow{display:flex;align-items:center;gap:8px;grid-column:1/-1;padding-left:28px;margin-top:-5px}
+.ivRisk,.ivVerdict{font-size:12px;line-height:1.5;white-space:nowrap;flex:none;font-weight:600}
+.ivRisk{display:inline-block;padding:3px 9px;border-radius:6px;background:#eef1ef;color:#466656}
+.ivRisk.normal{color:#146040;background:#e4f3ea}
+.ivRisk.explain{color:#875300;background:#fff2d9}
+.ivRisk.high{color:#a04412;background:#ffead9}
+.ivRisk.block{color:#a12e21;background:#fce1de}
+.ivReason,.ivVerdict,.ivAuditBar small,.ivTrail small,.ivAuditEvidence small{color:var(--muted)}
+.ivReason{font-size:13px;line-height:1.55;flex:1;overflow-wrap:anywhere}
+.ivReason b{white-space:nowrap}
+.ivVerdict.approved,.ivAuditLink{color:var(--green)}
+.ivVerdict.excluded{color:#b13c2a}
+.ivVerdict.hold{color:#875300}
+.ivAuditRow .btn{font-size:13px;min-height:30px;padding:4px 12px}
+.ivAuditHead,.ivAuditLink,.ivTrail,.ivAuditEvidence,.ivAdvice,.ivAuditWarn{overflow-wrap:anywhere}
+.ivAuditHead{font-weight:600}
+.ivAuditLink{text-underline-offset:3px}
+.ivAuditEvidence,.ivAuditWarn{border-radius:12px;background:#f3f7f4;padding:14px;line-height:1.65;font-size:14px}
+.ivAuditEvidence small{margin-left:8px}
+.ivAuditEvidence ul{margin:10px 0;padding-left:20px}
+.ivAuditEvidence li+li,.ivAdvice .ivLine,.ivAuditWarn label.ivOpt{margin-top:8px}
+.ivAuditWarn{background:#fff4e3}
+.ivAuditWarn summary,.ivAdvice summary,.ivTrail summary,.ivAuditEvidence summary{font-weight:600;cursor:pointer}
+.ivTrail div{border-left:3px solid var(--line);padding:6px 12px;margin-top:10px;font-size:14px}
+.ivTrail small{display:block}
+.ivForm textarea{resize:vertical;width:100%;min-width:0}
+@media(max-width:630px){
+ .ivAuditBar{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));padding:6px 12px;gap:7px}
+ .ivAuditBar b{grid-column:1/-1}
+ .ivAuditBar select{width:100%;padding:5px 6px}
+ .ivAuditRow{display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:5px 8px;padding:0;margin:0}
+ .ivAuditRow .ivReason{grid-column:1/-1;grid-row:2;font-size:12px}
+ .ivAuditRow .btn{grid-column:3;grid-row:1}
+ .ivRow .ivAuditRow .btn span{display:inline}
+ .ivForm textarea{font-size:16px}
+}
+.ivTaxTips{margin:12px 0;border-top:1px solid #dce4df;padding-top:10px}
+@media(min-width:880px){
+ .ivAuditTools{display:flex;align-items:center;flex-wrap:wrap;padding:14px 22px 0;gap:10px 16px;justify-content:space-between}
+ .ivAuditTools .ivDelivery,.ivAuditBar{padding:0}
+}
