@@ -100,6 +100,8 @@ class Body(HTMLParser):
     def __init__(self):
         super().__init__(convert_charrefs=True)
         self.links={}
+        self.intent={}
+        self.anchor=''
         self.images=[]
         self.blocked=0
 
@@ -111,18 +113,35 @@ class Body(HTMLParser):
             return
         if tag in ('a','area') and a.get('href'):
             self.add(a['href'])
+            self.anchor=public_url(a['href'])
+            self.hint(a.get('title') or '')
         if tag=='img' and a.get('src'):
             if str(a.get("width")) in ("0","1","1px") or str(a.get("height")) in ("0","1","1px"):
                 return
             label=' '.join(a.get(k) or '' for k in ('alt','id','title','class'))
+            self.hint(label)
             self.images.append((a['src'].strip(),label))
 
+    def hint(self,label):
+        if not self.anchor:
+            return
+        if re.search('退订|取消订阅|营销|广告|unsubscribe',label,re.I):
+            self.intent[self.anchor]='ignore'
+        elif self.intent.get(self.anchor)!='ignore':
+            if re.search('申请开票|去开票|填写抬头|自助开票|立即开票',label):
+                self.intent[self.anchor]='apply'
+            elif re.search('PDF|下载发票|领取发票|查看发票|取票|下载电子票',label,re.I):
+                self.intent[self.anchor]='get'
+
     def handle_endtag(self,tag):
+        if tag in ('a','area'):
+            self.anchor=''
         if tag in ('script','style','head'):
             self.blocked=max(0,self.blocked-1)
 
     def handle_data(self,text):
         if not self.blocked:
+            self.hint(text)
             for hit in re.findall(r'https?://[^\s<>"\u3000\u3001\u3002\uff0c\uff09\uff1b]+',text,re.I):
                 self.add(hit.rstrip(').,;!'))
 
@@ -265,11 +284,13 @@ def save_entry(db, data, name, typ, mime, rule, received, sender, account, subje
     return key,False
 
 
-def upload_pdf(db, data, job):
+def upload_pdf(db, data, job, origin=None):
     if len(data)!=job["bytes"] or not is_pdf(data):
         return {"error":"invalidPdf"}
     name=safe_name(job["name"])
-    result=pdf_result(db,data,name)
+    result=pdf_result(db,data,name,from_mail=origin is not None)
+    if origin is not None and result.get("kind")!="invoice":
+        return {"error":"notInvoice"}
     with db:
         db.execute("BEGIN IMMEDIATE")
         # A platform may issue two distinct PDF exports of one invoice. Never
@@ -282,8 +303,14 @@ def upload_pdf(db, data, job):
                     if row["issued"] and row["amount"] and (row["issued"],row["amount"])==(result["issued"],result["amount"]):
                         return {"id":row["id"],"duplicate":True,"match":"invoice"}
                 return {"error":"invoiceConflict"}
-        key,duplicate=save_entry(db,data,name,"pdf","application/pdf","待分类",job["received"],"手动上传","",
-                                 classification=result)
+        if origin is not None:
+            key,duplicate=save_entry(db,data,name,"pdf","application/pdf","待分类",origin["received"],origin["sender"],
+                                     origin["account"],origin["subject"],classification=result)
+            if not key:
+                return {"error":"ignored"}
+        else:
+            key,duplicate=save_entry(db,data,name,"pdf","application/pdf","待分类",job["received"],"手动上传","",
+                                     classification=result)
     return {"id":key,"duplicate":duplicate,"match":"content" if duplicate else "new"}
 
 
@@ -302,7 +329,7 @@ def pdf_result(db, data, name, from_mail=False):
         return classify(Path(tmp.name),name)
 
 
-def archive(db, msg, received, account, candidates_only=False):
+def archive(db, msg, received, account, candidates_only=False, mail_key=""):
     sender=clean(parseaddr(str(msg.get("From","")))[1]) or "未知发件人"
     subject=clean(msg.get("Subject",""))
     added=duplicates=invalid=excluded=0
@@ -316,6 +343,10 @@ def archive(db, msg, received, account, candidates_only=False):
             duplicates+=1
         else:
             added+=1
+            if not bills and mail_key:
+                with db:
+                    db.execute("INSERT OR IGNORE INTO invoice_work(item,mail_key,intent) VALUES(?,?,?)",
+                               (saved,mail_key,body.intent.get(href,'')))
 
     # Determine the policy for the whole message first, irrespective of
     # attachment order. Never store a companion file before seeing its PDF.

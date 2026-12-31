@@ -108,7 +108,8 @@ def sync(client, db, account):
                 result = archive(db, msg, received_at(info), account, candidates_only=True)
             if result is None:
                 msg, at = fetch(client, str(uid))
-                result = archive(db, msg, at, account)
+                mail_key = hashlib.sha256((box + "/" + str(uid)).encode()).hexdigest()
+                result = archive(db, msg, at, account, mail_key=mail_key)
             else:
                 selective += 1
             a, dup, bad, excluded = result
@@ -202,6 +203,9 @@ def run(job):
         return
     with sqlite3.connect("archive.sqlite", timeout=5) as db:
         db.row_factory = sqlite3.Row
+        if job["action"] in ("sources", "buyer", "form", "issue"):
+            from invoice_sources import process
+            return process(db, job)
         if job["action"] == "upload":
             return upload_pdf(db, sys.stdin.buffer.read(job["bytes"] + 1), job)
         if job["action"] == "upgrade":

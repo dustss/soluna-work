@@ -147,6 +147,7 @@ assert sys.argv[-1].endswith('/invoice_mail.py')
 sys.path.insert(0, str(Path(sys.argv[-1]).parent))
 import invoice_content
 from invoice_pdf import fields
+import invoice_sources
 
 
 def classify(path, name):
@@ -159,12 +160,37 @@ def classify(path, name):
                   "*运输服务*网约车\n合计 ¥65.00 ¥3.50\n价税合计 （小写）￥68.50", name)
 
 
+def portal(link, site, method="GET", body=None):
+    assert site == 'merchant.example.test' and link.startswith('https://merchant.example.test/')
+    path = link.split('.test/', 1)[1]
+    with open('portal.log', 'a') as f:
+        f.write(method + " " + path + "\n")
+    if path.startswith('download/'):
+        return '', b'%PDF-1.7\n8\n%%EOF\n'
+    if path == 'invoice/view':
+        return '', b'<a href="/download/one.pdf">PDF</a>'
+    if path == 'invoice/verify':
+        return '', '请填写验证码'.encode()
+    if method == 'GET' and path.startswith('invoice/apply'):
+        order = path.split('/')[-1]
+        return '', ('<form action="/invoice/issue" method="post">申请开票<input name="orderId" type="hidden" value="'+
+                     order+'"><input name="buyerName"><input name="taxId"><input name="email"></form>').encode()
+    assert method == "POST" and path == "invoice/issue"
+    from urllib.parse import parse_qs
+    posted = parse_qs(body.decode())
+    assert posted['buyerName'] == ['测试购方有限公司'] and posted['taxId'] == ['T'*18]
+    assert posted['email'] == ['inbox@example.test']
+    if posted['orderId'] == ['order2']:
+        raise TimeoutError()
+    return '', b'%PDF-1.7\n9\n%%EOF\n'
+
+
 def remote(url):
     assert url == 'https://example.test/picture'
     return b'GIF89a' + b'\x00' * 12
 
 
-with patch.object(invoice_content, 'classify', classify), patch.object(invoice_content, 'load_remote', remote), \
+with patch.object(invoice_sources, 'request', portal), patch.object(invoice_content, 'classify', classify), patch.object(invoice_content, 'load_remote', remote), \
         patch.object(socket, 'create_connection', side_effect=AssertionError), \
         patch.object(imaplib, 'IMAP4_SSL', Inbox), patch.object(smtplib, 'SMTP_SSL', Outbox):
     runpy.run_path(sys.argv[-1], run_name='__main__')

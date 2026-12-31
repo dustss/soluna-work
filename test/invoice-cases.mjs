@@ -464,6 +464,130 @@ assert seen==[2,4,5] and searches==['UID 1:*','UID 3:*','UID 5:*','UID 6:*'],(se
     assert.equal(corrected.rows[0].sentAt,'2026-12-02T10:31:00');
     assert.equal(corrected.selection[0].amount,'80.00');
   });
+  test('发票归档 · 链接和二维码分流、跨站限制、购方候选和验证码边界',()=>{
+    execFileSync('python3',['-IB','-c',String.raw`
+from pathlib import Path
+import sys, socket
+sys.path.insert(0,str(Path.cwd()))
+from unittest.mock import patch
+from invoice_content import Body
+from invoice_sources import classify, host_of, route, request, Stop, Page, fetch, STORE
+from invoice_decode import buyer
+tax='T'*18
+sample='购买方信息 名称：测试购方有限公司 统一社会信用代码/纳税人识别号：'+tax+' 销售方信息 名称：销售公司'
+assert buyer(sample)==('测试购方有限公司',tax)
+assert buyer(sample.replace('购买方','销售方')) is None
+site='merchant.example.test'
+url='https://'+site+'/invoice/view'
+for bad in ['http://merchant.example.test/','https://a:b@example.test/', 'https://127.0.0.1/',
+            'https://example.test:8080/', 'https://example.test/unsubscribe', 'https://example.test/%E9%80%80%E8%AE%A2']:
+    assert host_of(bad)==''
+assert host_of('https://dppt.jiangsu.chinatax.gov.cn:8443/v/x')=='dppt.jiangsu.chinatax.gov.cn'
+assert host_of('https://dppt.jiangsu.chinatax.gov.cn.example.test:8443/v/x')==''
+assert route('https://example.test/offer')[0]=='misc'
+assert route('https://example.test/invoice/scan/k.do?s=abc')[0]=='apply'
+body=Body()
+body.feed('<a href="https://example.test/one">申请开票</a><a href="https://example.test/two">下载 PDF</a><a href="https://example.test/three">退订</a>')
+assert list(body.intent.values())==['apply','get','ignore']
+for value,stage in [({'codes':[url]},'get'),({'codes':['01,10,123']},'review'),({'codes':['javascript:x']},'review'),
+                    ({'codes':[url,url+'extra']},'review'),({'error':'failed'},'review'),({'codes':['http://weixin.qq.com/x']},'misc')]:
+    with patch('invoice_sources.inspect_file',return_value=value):
+        assert classify(dict(type='image',rule='图片',bytes=3000,sha='a'*64))[0]==stage
+def denied(action):
+    try: action()
+    except Stop: return
+    raise AssertionError('allowed unexpectedly')
+with patch.object(socket,'getaddrinfo',return_value=[(None,None,None,None,('169.254.169.254',443))]),patch.object(socket,'create_connection',side_effect=AssertionError):
+    denied(lambda:request(url,site))
+with patch('invoice_sources.request',return_value=('https://another.example.test/abc',b'')) as req:
+    denied(lambda:fetch(url,site))
+    assert req.call_count==1
+denied(lambda:Page(url,'输入验证码'.encode()))
+denied(lambda:Page(url,b'<a href="a.pdf">PDF</a><a href="b.pdf">PDF</a>').pdf(site))
+form='<form method=post action="/invoice/issue">申请开票<input type=hidden name=orderId value=1234><input name=buyerName><input name=taxId></form>'
+assert Page(url,form.encode()).fields(site)['order']=='1234'
+for changed in [form.replace('/invoice/issue','https://x.test/invoice/issue'), form.replace('taxId','unknown'),
+                form.replace('orderId','password'),form.replace('method=post','method=get'),form.replace('申请开票','申请开票 同意条款')]:
+    assert not Page(url,changed.encode()).fields(site)
+`]);
+  });
+  const merchant='merchant.example.test';
+  async function newSources(box,paths){
+    const {directory,call,list}=box;
+    const db=new DatabaseSync(join(directory,'archive.sqlite'));
+    const add=db.prepare("INSERT INTO entries(received,sender,name,filename,bytes,sha,account,source,type,kind,rule,href) "+
+      "VALUES('2026-12-25T09:01:00','测试商户',?,?,?,?,?,?,'link','other','正文链接',?)");
+    for(const path of paths){
+      const url='https://'+merchant+'/'+path,bytes=Buffer.from(url+'\n'),name=path.replaceAll('/','_')+'.txt';
+      const sha=createHash('sha256').update(bytes).digest('hex');
+      writeFileSync(join(directory,'objects',sha),bytes);
+      add.run(name,name,bytes.length,sha,email,sha,url);
+    }
+    db.close();
+    assert.equal((await call({action:'save',revision:0,email,secret})).code,200);
+    for(let i=0;i<120;i++){
+      const result=await list('?kind=other');
+      if(!result.processing&&!result.collecting)return result;
+      await wait(100);
+    }
+    assert.fail('来源初始化超时');
+  }
+  test('发票归档 · 指定网站只读取票、来源关联、加密抬头、一次确认和提交中断不重发',async t=>{
+    const box=await inbox(t);
+    const {directory,call,list,login}=box;
+    const states=await newSources(box,['invoice/view','download/two.pdf','invoice/apply/order1','invoice/apply/order2','invoice/verify','news']);
+    const log=join(directory,'portal.log'),requests=()=>readFileSync(log,'utf8').trim().split('\n');
+    assert(!existsSync(log));assert.equal(states.states.apply,2);
+    const apply=await list('?kind=other&state=apply');
+    assert.equal(apply.count,2);assert.equal(apply.selection.length,2);
+    const source=n=>apply.rows.find(x=>x.sourceUrl.endsWith(n));
+    const action=n=>({id:source(n).id,rev:source(n).rev});
+    assert.equal((await call({action:'form',...action('order1')})).code,409);
+    const pref={action:'storePreferences',title:'测试购方有限公司',tax:'T'.repeat(18),sites:[merchant],approved:true,confirmed:true,version:0};
+    assert.equal((await call({...pref,sites:['unrelated.example.test']})).code,400);
+    assert.equal((await call({...pref,confirmed:false})).code,400);
+    assert.equal((await call(pref,'',await login('new'))).code,403);
+    assert.equal((await call(pref)).code,200);
+    async function settle(){
+      for(let i=0;i<100;i++){
+        const a=await list('?kind=other');
+        if(!a.processing&&!a.collecting)return a;
+        await wait(80);
+      }
+      assert.fail('取票未结束');
+    }
+    const results=await settle();
+    assert(!results.sourceError);assert.equal(results.states.done,2);
+    assert(!JSON.stringify(results).includes(pref.tax));
+    const done=await list('?kind=other&state=done');
+    assert.equal(done.rows[0].resultId,done.rows[1].resultId);
+    assert.equal((await list()).count,6);
+    assert(!requests().some(x=>x.includes('news')||x.startsWith('POST')));
+    assert.match(results.rows.find(x=>x.sourceUrl?.endsWith('verify')).detail,/验证码/);
+    const before=requests().length;
+    await call({action:'collect'});await settle();
+    assert.equal(requests().length,before);
+    assert.equal((await call({action:'preferences'})).data.buyer.tax,pref.tax);
+    assert(!readFileSync(join(directory,'archive.sqlite')).includes(pref.tax));
+    assert.equal((await call({action:'storePreferences',...pref})).code,409);
+    for(const n of ['order1','order2']){
+      const preview=await call({action:'form',...action(n)});
+      assert.equal(preview.data.order,n);
+      assert.equal(preview.data.values.title,pref.title);
+      const submit={action:'issue',...action(n),ticket:preview.data.ticket,confirmed:true};
+      assert.equal((await call({...submit,confirmed:false})).code,409);
+      const issued=await call(submit);
+      assert.equal(issued.data.state,n==='order1'?'done':'pending');
+      assert.equal((await call(submit)).code,409);
+    }
+    await call({action:'collect'});await settle();
+    assert.equal(requests().filter(s=>s.startsWith('POST')).length,2);
+    assert.equal((await list('?kind=other&state=pending')).count,1);
+    assert.equal((await list()).count,7);
+    const invoiceId=(await list()).rows[0].id;
+    assert.equal((await call({action:'associate',...action('order2'),invoiceId,confirmed:true})).code,200);
+    assert.equal((await list('?kind=other&state=pending')).count,0);
+  });
   async function browserInbox(t){
     const box=await inbox(t);
     const {port,owner}=box;
@@ -483,6 +607,59 @@ assert seen==[2,4,5] and searches==['UID 1:*','UID 3:*','UID 5:*','UID 6:*'],(se
     const origin='http://127.0.0.1:'+local.address().port;
     return {...box,browser,origin};
   }
+  if(process.env.STATION_TEST_PLAYWRIGHT)test('发票归档 · 自动取票设置、办理进度、预填核对和来源回链',async t=>{
+    const box=await browserInbox(t),{browser,origin,directory}=box;
+    await newSources(box,['invoice/apply/order1','invoice/view','invoice/verify']);
+    const errors=[];
+    for(const width of [1366,390,320]){
+      const p=await browser.newPage({viewport:{width,height:880},isMobile:width<640,hasTouch:width<640,serviceWorkers:'block'});
+      p.on('pageerror',e=>errors.push(e.message));p.setDefaultTimeout(12000);
+      await p.route('**/*',route=>new URL(route.request().url()).origin===origin?route.continue():route.abort());
+      const loc=x=>p.locator(x),click=x=>loc(x).first().click();
+      async function shot(label){
+        assert.deepEqual(errors,[]);
+        assert.deepEqual(await p.evaluate(()=>[document.documentElement,...document.querySelectorAll('#invoiceDesk,.ivSource,.ivOriginTools,dialog[open],.ivForm,.ivSites')].
+          filter(e=>e.clientWidth&&e.scrollWidth>e.clientWidth+1).map(e=>e.className)),[]);
+        if(process.env.STATION_PREVIEW_DIR)await p.screenshot({path:join(process.env.STATION_PREVIEW_DIR,'invoice-'+label+'-'+width+'.png')});
+      }
+      await p.goto(origin+'/?entry=invoices');
+      await click('[data-invoice=tab-other]');
+      await click('[data-invoice=preferences]');
+      await loc('.ivSites').waitFor();
+      if(width===1366){
+        await loc('input[name=site][value="merchant.example.test"]').check();
+        await click('.ivBuyer summary');
+        await loc('input[name=title]').fill('测试购方有限公司');
+        await loc('input[name=tax]').fill('T'.repeat(18));
+        await loc('input[name=approvedBuyer]').check();
+        await shot('auto');
+        await click('.ivForm [type=submit]');
+        await loc('[data-invoice=state-done]').waitFor();
+      }else{
+        assert.equal(await loc('input[name=title]').inputValue(),'测试购方有限公司');
+        await shot('auto');await click('dialog [data-a=close]');
+      }
+      await click('[data-invoice=state-done]');
+      await loc('.ivSource a[download]').waitFor();
+      await shot('retrieved');
+      await click('[data-invoice=state-apply]');
+      await loc('.ivSource [data-invoice^=source-]').waitFor();
+      await shot('work');
+      await click('[data-invoice^=source-]');
+      await shot('handling');
+      await click('[data-invoice=fill]');
+      await loc('.ivSummary').waitFor();
+      assert.match(await loc('.ivSummary').innerText(),/测试购方有限公司/);
+      assert(!readFileSync(join(directory,'portal.log'),'utf8').includes('POST'));
+      await shot('form');
+      if(width===320){
+        await loc('.ivOpt input').check();await click('.ivForm [type=submit]');
+        await p.waitForFunction(()=>document.querySelector('[data-invoice=state-done] b')?.textContent==='2');
+        assert.equal(readFileSync(join(directory,'portal.log'),'utf8').split('POST').length,2);
+      }
+      await p.close();
+    }
+  });
   if(process.env.STATION_TEST_PLAYWRIGHT)test('发票归档 · 勾选合计精确到分，跨页、负数、缺金额和补填后实时更新',async t=>{
     const {directory,browser,origin}=await browserInbox(t);
     const db=new DatabaseSync(join(directory,'archive.sqlite'));

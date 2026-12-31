@@ -24,6 +24,7 @@ const errors={
   invalidPdf:'文件不是完整的 PDF，请选择原始电子发票 PDF。',
   image:'图片暂时无法保存，请核对来源或在原邮件中查看。',
   smtp:'发件服务器未接受邮件，请核对收件地址或发信限制。',
+  sourceChanged:'该入口、网站授权或办理进度已变化，请刷新后重试。',
   worker:'处理未完成，请稍后查看记录。'
 };
 const address=value=>{
@@ -148,6 +149,22 @@ export function openInvoices(dir,{live,can,initial='',run=worker}){
       sha TEXT NOT NULL,account TEXT,type TEXT NOT NULL,mime TEXT,href TEXT DEFAULT '',subject TEXT DEFAULT '',
       kind TEXT NOT NULL,rule TEXT NOT NULL,source TEXT UNIQUE NOT NULL,category TEXT DEFAULT '',issued TEXT DEFAULT '',
       amount TEXT DEFAULT '',number TEXT DEFAULT '',rev INTEGER DEFAULT 0);
+    CREATE TABLE IF NOT EXISTS invoice_work(
+      item INTEGER PRIMARY KEY,mail_key TEXT DEFAULT '',intent TEXT DEFAULT '',state TEXT NOT NULL DEFAULT 'new',
+      detail TEXT DEFAULT '',link TEXT DEFAULT '',site TEXT DEFAULT '',checked INTEGER DEFAULT 0,result_id INTEGER);
+    CREATE INDEX IF NOT EXISTS invoice_work_state ON invoice_work(state,checked);
+    CREATE INDEX IF NOT EXISTS invoice_work_result ON invoice_work(result_id);
+    CREATE TABLE IF NOT EXISTS invoice_requests(fingerprint TEXT PRIMARY KEY,item INTEGER UNIQUE);
+    CREATE TABLE IF NOT EXISTS invoice_preferences(
+      account TEXT PRIMARY KEY,buyer BLOB,sites TEXT NOT NULL DEFAULT '[]',version INTEGER NOT NULL DEFAULT 0);
+    CREATE TRIGGER IF NOT EXISTS invoice_work_drop AFTER DELETE ON entries BEGIN
+      DELETE FROM invoice_work WHERE item=OLD.id;
+    END;
+    CREATE TRIGGER IF NOT EXISTS invoice_work_kind AFTER UPDATE OF kind ON entries WHEN OLD.kind<>NEW.kind BEGIN
+      DELETE FROM invoice_work WHERE item=OLD.id;
+      UPDATE invoice_work SET result_id=NULL,state='review',detail='关联的原件分类已更改，请重新核对。'
+        WHERE result_id=OLD.id;
+    END;
     CREATE INDEX IF NOT EXISTS entry_received ON entries(received DESC,id DESC);
     CREATE INDEX IF NOT EXISTS entry_sha ON entries(sha,type);
     INSERT OR IGNORE INTO entries(id,received,sender,name,filename,bytes,sha,account,source,type,mime,kind,rule)
@@ -160,12 +177,43 @@ export function openInvoices(dir,{live,can,initial='',run=worker}){
   const query=sql=>db.prepare(sql);
   const config=()=>query('SELECT * FROM inbox').get();
   const auth=c=>({address:c.email,secret:box.open(c)});
-  const pending=new Map();
+  const pending=new Map(),forms=new Map();
+  const preference=account=>query('SELECT * FROM invoice_preferences WHERE account=?').get(account)||{sites:'[]',version:0};
+  function accountFor(c){return (c.email||'').toLowerCase()}
+  const sourceOptions=c=>{
+    const account=accountFor(c);
+    return {account,sites:account?JSON.parse(preference(account).sites):[]};
+  };
+  const openBuyer=(pref,account)=>pref.buyer?JSON.parse(box.open({email:'buyer:'+account,sealed:pref.buyer})):null;
+  let processing=false,sourceError='';
+  function sitesFor(account){
+    const available=query("SELECT site,count(*) n FROM invoice_work w JOIN entries e ON item=e.id WHERE e.kind='other' "+
+      "AND lower(e.account)=? AND site<>'' GROUP BY site ORDER BY n DESC,site LIMIT 100").all(account);
+    const store='aliyun-finance-invoice-prd.oss-cn-shanghai.aliyuncs.com';
+    if(available.some(x=>x.site==='t.aliyun.com')&&!available.some(x=>x.site===store))available.push({site:store,n:0});
+    return available;
+  }
+  async function processSources(c,ids=[],local=false){
+    if(processing||!allowed())return;
+    const options=sourceOptions(c);
+    if(local)options.sites=[];
+    if(!ids.length&&!options.sites.length&&!query("SELECT 1 FROM entries e LEFT JOIN invoice_work w ON w.item=e.id "+
+      "WHERE kind='other' AND rule<>'待分类' AND coalesce(w.state,'new')='new' LIMIT 1").get())return;
+    processing=true;sourceError='';
+    try{
+      for(let i=0;i<4;i++){
+        const batch=await run(root,{action:'sources',...options,ids});
+        if(!batch.more||!allowed()||!config().enabled||c.revision!==config().revision)break;
+      }
+    }catch(e){sourceError='来源处理未完成。'+safeError(e)}
+    finally{processing=false}
+  }
+  const backgroundSources=(c,ids,local)=>processSources(c,ids,local).catch(()=>{sourceError='归档暂时无法读取，请稍后再试。'});
   let collecting=false,updating=false,sending=false,next=0,timer;
   const allowed=()=>{try{return live()}catch{return false}};
   const safeError=e=>e instanceof InputError?e.message:errors.worker;
   async function collect(){
-    if(collecting||updating||!allowed())return;
+    if(collecting||updating||processing||!allowed())return;
     const c=config();
     collecting=true;
     let added=0,duplicates=0,skipped=0,count=0,selective=0,ignored=0;
@@ -184,7 +232,10 @@ export function openInvoices(dir,{live,can,initial='',run=worker}){
       }while(left&&allowed()&&config().enabled);
     }catch(e){
       query('UPDATE inbox SET checked=?,failure=? WHERE id=1').run(stamp(),safeError(e));
-    }finally{collecting=false;next=Date.now()+interval}
+    }finally{
+      if(allowed())await backgroundSources(c,[],!c.enabled||!config().enabled||config().revision!==c.revision);
+      collecting=false;next=Date.now()+interval;
+    }
   }
   const kick=()=>collect().catch(()=>{next=Date.now()+interval;console.error('Invoice sync unavailable')});
   function start(){
@@ -265,19 +316,26 @@ export function openInvoices(dir,{live,can,initial='',run=worker}){
     check(['all','invoice','other'].includes(kind),'文件分类无效');
     const delivery=params.get('delivery')||'all';
     check(delivery==='all'||(kind==='invoice'&&['sent','unsent'].includes(delivery)),'发送状态筛选无效');
+    const state=params.get('state')||'all';
+    check(state==='all'||(kind==='other'&&['new','get','apply','pending','review','done','misc'].includes(state)),'办理进度无效');
     const statusFilter=delivery==='sent'?' AND sentAt IS NOT NULL':delivery==='unsent'?' AND sentAt IS NULL':'';
-    const base=" FROM entries LEFT JOIN invoice_delivery ON entry_id=entries.id WHERE (?='' OR substr(received,1,7)=?) AND instr(lower(name||' '||filename||' '||sender||' '||subject),?)>0";
-    const where=base+" AND (?='all' OR kind=?)"+statusFilter,order=' ORDER BY received DESC,id DESC';
+    const base=" FROM entries LEFT JOIN invoice_work w ON w.item=entries.id LEFT JOIN invoice_delivery ON entry_id=entries.id WHERE (?='' OR substr(received,1,7)=?) AND instr(lower(name||' '||filename||' '||sender||' '||subject),?)>0";
+    const where=base+" AND (?='all' OR kind=?)"+statusFilter+(state==='all'?'':" AND coalesce(w.state,'new')=?"),order=' ORDER BY received DESC,id DESC';
     const args=[month,month,search];
     const {sent,...counts}=query("SELECT count(*) AS 'all',count(*) FILTER(WHERE kind='invoice') invoice,"+
       "count(*) FILTER(WHERE kind='other') other,count(*) FILTER(WHERE kind='invoice' AND sentAt IS NOT NULL) sent"+base).get(...args);
     const deliveryCounts={all:counts.invoice,sent,unsent:counts.invoice-sent};
+    const states=kind==='other'?Object.fromEntries(query("SELECT coalesce(w.state,'new') stage,count(*) n"+base+
+      " AND kind='other' GROUP BY stage").all(...args).map(x=>[x.stage,x.n])):{};
     args.push(kind,kind);
+    if(state!=='all')args.push(state);
     const totals=query('SELECT count(*) count,coalesce(sum(bytes),0) bytes'+where).get(...args);
     const rows=query("SELECT "+publicFields+",CASE WHEN kind='invoice' THEN sentAt END sentAt,"+
       "CASE WHEN kind='invoice' AND sentAt IS NULL THEN needsCheck END needsCheck,"+
       "CASE WHEN kind='invoice' AND sentAt IS NULL THEN inFlight END inFlight,"+
-      "CASE WHEN type IN ('link','remote') THEN href ELSE '' END href"+where+order+' LIMIT 50 OFFSET ?').all(...args,(page-1)*50);
+      "CASE WHEN type IN ('link','remote') THEN href ELSE '' END href,coalesce(w.state,'new') stage,"+
+      "w.site,w.detail,w.link sourceUrl,w.result_id resultId,coalesce(w.checked,0) attempted,"+
+      "CASE WHEN lower(account)=lower((SELECT email FROM inbox)) THEN 1 ELSE 0 END currentAccount"+where+order+' LIMIT 50 OFFSET ?').all(...args,(page-1)*50);
     const selectedFields=kind==='other'?'id,bytes,kind,rev,filename':'id,bytes,kind,amount';
     const selection=totals.count<=limit?query('SELECT '+selectedFields+where+order).all(...args):null;
     const months=query('SELECT substr(received,1,7) month,count(*) count FROM entries GROUP BY month ORDER BY month DESC').all();
@@ -293,6 +351,7 @@ export function openInvoices(dir,{live,can,initial='',run=worker}){
       });
     const skipped=query('SELECT coalesce(sum(skipped),0) n FROM mail_scans WHERE substr(box,1,instr(box,\'/\')-1)=lower(?)').get(c.email).n;
     return {rows,selection,months,kind,counts,delivery,deliveryCounts,...totals,limit,skipped,deliveries,collecting,sending,configured:!!c.sealed,
+      states,state,processing,sourceError,sites:kind==='other'?sourceOptions(c).sites:[],
       enabled:!!c.enabled,email:c.email||initial,smtp:!!c.smtp,checked:c.checked,note:c.note,failure:c.failure,revision:c.revision};
   }
 
@@ -383,7 +442,7 @@ export function openInvoices(dir,{live,can,initial='',run=worker}){
     check(Array.isArray(ids)&&ids.length>0&&ids.length<=limit&&ids.every(id=>Number.isSafeInteger(id)&&id>0)&&
       new Set(ids).size===ids.length&&Array.isArray(revs)&&revs.length===ids.length&&
       revs.every(rev=>Number.isSafeInteger(rev)&&rev>=0),'请重新选择要删除的资料。');
-    requireThat(!collecting&&!loading&&!importing&&!downloading&&!sending&&!updating,
+    requireThat(!collecting&&!loading&&!importing&&!downloading&&!sending&&!updating&&!processing,
       '正在收取或使用归档文件，请稍后再删除。',409);
     const at=stamp(),expires=Date.now()+15*86400000;
     db.exec('BEGIN IMMEDIATE');
@@ -422,10 +481,93 @@ export function openInvoices(dir,{live,can,initial='',run=worker}){
     requireThat(!onlyUnsent||!counts.sent,'所选发票中已有文件刚刚发出，请刷新未发送列表后重新选择。',409);
     return counts;
   }
+  async function sourceAction(p,c,sid,verify){
+    const options=sourceOptions(c),{account,sites}=options,pref=preference(account);
+    verify();
+    if(p.action==='buyerCopy'){
+      const buyer=openBuyer(pref,account);
+      requireThat(buyer,'请在自动取票中确认并保存购方资料。',409);
+      return {...buyer,email:c.email||''};
+    }
+    if(p.action==='preferences'){
+      const saved=openBuyer(pref,account);
+      const buyer=saved||await run(root,{action:'buyer'});
+      verify();
+      return {buyer,saved:!!saved,version:pref.version,sites,available:sitesFor(account)};
+    }
+    requireThat(!processing&&!collecting&&!updating&&!loading,'正在收取或处理文件，请稍后重试。',409);
+    if(p.action==='storePreferences'){
+      requireThat(pref.version===p.version,'开票资料已修改，请重新打开。',409);
+      const allowed=new Set([...sites,...sitesFor(account).map(x=>x.site)]);
+      check(Array.isArray(p.sites)&&p.sites.length<=100&&p.sites.every(x=>allowed.has(x)),'请选择已识别的取票网站');
+      check(!p.sites.length||(account&&p.approved===true),'请确认允许访问所选取票网站');
+      const title=String(p.title||'').trim(),tax=String(p.tax||'').trim().toUpperCase();
+      let buyer=null;
+      if(title||tax){
+        check(p.confirmed===true&&/^[\p{L}\p{N}（）()·& .-]{2,90}$/u.test(title)&&/^(?:[A-Z0-9]{15}|[A-Z0-9]{18}|[A-Z0-9]{20})$/.test(tax),
+          '请核实完整抬头和纳税人识别号，并确认购方信息。');
+        buyer=box.seal('buyer:'+account,JSON.stringify({title,tax}));
+      }
+      query("INSERT INTO invoice_preferences(account,buyer,sites,version) VALUES(?,?,?,1) ON CONFLICT(account) "+
+        "DO UPDATE SET buyer=excluded.buyer,sites=excluded.sites,version=version+1").run(account,buyer,JSON.stringify([...new Set(p.sites)]));
+      forms.clear();
+      if(c.enabled)backgroundSources(c);
+      return {ok:true};
+    }
+    if(p.action==='processSources'){
+      check(Array.isArray(p.ids)&&p.ids.length<=25&&p.ids.every(id=>Number.isSafeInteger(id)&&id>0),'一次最多重试 25 项');
+      if(p.ids.length){
+        const {n}=query("SELECT count(*) n FROM invoice_work w JOIN entries e ON e.id=w.item WHERE e.kind='other' "+
+          "AND lower(e.account)=? AND w.site IN (SELECT value FROM json_each(?)) AND item IN (SELECT value FROM json_each(?)) "+
+          "AND w.state IN ('get','apply','review')").get(account,JSON.stringify(sites),JSON.stringify(p.ids));
+        check(n===p.ids.length,'请在「自动取票」中授权对应的网站。');
+      }
+      backgroundSources(c,p.ids);
+      return {ok:true};
+    }
+    const source=Number.isSafeInteger(p.id)&&query("SELECT e.id,e.rev,e.account,w.state,w.site,w.link FROM entries e "+
+      "JOIN invoice_work w ON w.item=e.id WHERE e.kind='other' AND e.id=?").get(p.id);
+    requireThat(source&&source.rev===p.rev&&source.state!=='done',errors.sourceChanged,409);
+    if(p.action==='associate'){
+      check(p.confirmed===true&&Number.isSafeInteger(p.invoiceId),'请确认对应的电子发票');
+      const invoice=entry(p.invoiceId);
+      check(invoice.kind==='invoice','请关联已确认为电子发票的 PDF');
+      query("UPDATE invoice_work SET state='done',result_id=?,checked=1,site='',detail='已手动关联归档发票。' WHERE item=?")
+        .run(invoice.id,source.id);
+      return {ok:true};
+    }
+    requireThat(source.state==='apply'&&source.site&&sites.includes(source.site)&&account===source.account?.toLowerCase(),
+      '请先核对该入口并授权对应的开票网站。',409);
+    const values=openBuyer(pref,account);
+    requireThat(values,'请先在「自动取票」中核对并保存购方抬头和税号。',409);
+    const job={action:p.action,...options,id:p.id,link:source.link};
+    processing=true;
+    try{
+      if(p.action==='form'){
+        const {proposal,refused}=await run(root,job);verify();
+        if(refused)throw new InputError(refused,409);
+        const ticket=token(),email=proposal.fields.email?c.email:'';
+        for(const [key,f] of forms)if(f.sid===sid||f.until<Date.now())forms.delete(key);
+        forms.set(ticket,{sid,id:p.id,rev:p.rev,version:pref.version,revision:c.revision,proposal,until:Date.now()+300000});
+        return {ticket,site:source.site,order:proposal.order,values:{...values,email}};
+      }
+      const f=forms.get(p.ticket);
+      requireThat(p.confirmed===true&&f&&f.id===p.id&&f.rev===p.rev&&f.sid===sid&&
+        f.until>Date.now()&&pref.version===f.version&&c.revision===f.revision,'开票确认已失效，请重新核对。',409);
+      forms.delete(p.ticket);
+      const result=await run(root,{...job,proposal:f.proposal,values:{...values,email:c.email}});
+      verify();
+      if(result.refused)throw new InputError(result.refused,409);
+      return result;
+    }finally{processing=false}
+  }
   let loading=false;
   async function change(p,sid,verify){
     const c=config();
     requireThat(c.revision===p.revision,'邮箱配置已变更，请刷新后重试。',409);
+    if(p.action==='buyerCopy'||p.action==='preferences'||p.action==='storePreferences'||p.action==='processSources'||p.action==='form'||
+       p.action==='issue'||p.action==='associate')return sourceAction(p,c,sid,verify);
+    if(processing&&['edit','save','remove','image','pause','resume'].includes(p.action))throw new InputError('正在处理取票来源，请稍后再试。',409);
     if(p.action==='deleteOther')return deleteOther(p);
     if(p.action==='edit')return edit(p);
     if(p.action==='image'){
@@ -434,7 +576,9 @@ export function openInvoices(dir,{live,can,initial='',run=worker}){
       loading=true;
       try{
         const result=await run(root,{action:'image',id:p.id});
-        verify();return result;
+        verify();
+        query('DELETE FROM invoice_work WHERE item=?').run(p.id);
+        await backgroundSources(c,[],true);return result;
       }finally{loading=false}
     }
     if(p.action==='prepare'){
@@ -501,7 +645,7 @@ export function openInvoices(dir,{live,can,initial='',run=worker}){
           .run(email,box.seal(email,p.secret),+smtp);
       }finally{updating=false}
     }
-    pending.clear();
+    pending.clear();forms.clear();
     if(p.action==='save'||p.action==='resume')kick();
     return {ok:true,smtp:!!config().smtp};
   }

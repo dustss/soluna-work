@@ -366,6 +366,7 @@ const server=createServer(async(req,res)=>{
       if(p.action==='send')limit('mail-send:'+me.id,15);
       if(p.action==='image')limit('mail-image:'+me.id,20);
       if(p.action==='collect')limit('mail-collect:'+me.id,12);
+      if(['preferences','storePreferences','processSources','form','issue'].includes(p.action))limit('invoice-sites:'+me.id,18);
       return send(await invoices.change(p,sid,verify));
     }
     if(post&&path==='/api/wecom/check'){
