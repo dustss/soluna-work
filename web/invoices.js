@@ -30,7 +30,7 @@ const invoicePage=(()=>{
     const root=$('#invoiceDesk'),who=me.id;
     const current=()=>root.isConnected&&S?.invoiceAccess&&me?.id===who;
     const stages={all:'全部',new:'待识别',get:'待取票',apply:'待开票',pending:'待回票',review:'待核对',done:'已归档',misc:'其他资料'};
-    let chosen=new Map(),month='',q='',kind='invoice',delivery='all',state='all',risk='all',decision='all',num=1,data,timer,serial=0;
+    let chosen=new Map(),month='',q='',kind='invoice',delivery='all',state='all',risk='all',decision='all',verification='all',num=1,data,timer,serial=0;
     const post=(action,values={})=>request('invoices',{asUser:who,revision:data.revision,action,...values});
     const mark=(row,on)=>on?chosen.set(row.id,row):chosen.delete(row.id);
     function totals(){
@@ -60,6 +60,43 @@ const invoicePage=(()=>{
     const statusFilters={all:'全部审核状态',eligible:'可报销',attention:'待人工复核',manual:'已人工调整',approved:'已确认可报销',hold:'待补材料',excluded:'不予报销'};
     const classifications={approved:'未见异常 · 可报销',explain:'待核实',high:'高风险',block:'建议拦截',hold:'待补材料',excluded:'不予报销'};
     const badge=r=>'<span class="ivRisk '+r+'">'+risks[r]+'</span>';
+    const verdicts={all:'全部查验状态',normal:'查验正常',red:'已红冲',void:'已作废',mismatch:'信息不一致',absent:'查无此票',
+      failed:'查验失败',incomplete:'待补票面',pending:'待查验',running:'查验中'};
+    function checkBar(v){
+      if(!v)return '';
+      const options=Object.entries(verdicts).map(([k,label])=>'<option value="'+k+'"'+(k===verification?' selected':'')+'>'+
+        label+' · '+(v.counts[k]||0)+'</option>').join('');
+      const usage=v.limit?'本站本月已用 '+v.used.toLocaleString('zh-CN')+' / '+v.limit.toLocaleString('zh-CN')+' 次':'';
+      return '<div class="ivAuditBar ivVerifyBar"><b>柠檬云查验</b><select id="ivVerification" aria-label="发票查验状态">'+options+
+        '</select><small>'+(usage?usage+' · ':'')+'仅用免费额度</small>'+(v.pause?'<span class="ivProblem" role="status">'+esc(v.pause)+'</span>':
+          v.running?'<span role="status">正在查验…</span>':'')+'</div>';
+    }
+    function checkBadge(v){
+      const color=v.state==='normal'?'normal':['red','void','mismatch'].includes(v.state)?'block':
+        ['pending','running'].includes(v.state)?'waiting':'explain';
+      return '<span class="ivRisk '+color+'">'+verdicts[v.state]+'</span>';
+    }
+    async function checkDialog(r){
+      saving=true;
+      try{
+        const result=await post('checkHistory',{id:r.id});
+        if(!current()||!result)return;
+        const v=r.verification,b=data.verification;
+        const history=result.history.map(x=>'<div>'+checkBadge(x)+' <small>'+time(x.at)+(x.current?'':' · 修改票面前')+'</small>'+esc(x.note)+'</div>').join('');
+        const info='<div class="ivAuditHead">'+esc(r.filename)+'</div><div class="ivAuditEvidence">'+checkBadge(v)+
+          (v.at?'<small>'+time(v.at)+'</small>':'')+'<p>'+esc(v.note)+'</p>'+
+          (b.pause?'<p class="ivProblem">'+esc(b.pause)+'</p>':v.next?'<p>计划复查　'+time(v.next)+'</p>':'')+'</div>'+
+          '<p>只将 20 位票号、开票日期和价税合计提交至柠檬云。查验结果反映当时的发票状态，报销合规分类另行保留。</p>'+
+          (history?'<details class="ivTrail"><summary>最近查验记录 · '+result.history.length+' 次</summary>'+history+'</details>':'')+
+          '<small>仅用免费额度。本站按请求计数，包含失败和重试。'+(b.expires?'授权到期日 '+esc(b.expires)+'。':'')+'</small>';
+        if(b.pause||['running','incomplete'].includes(v.state)){
+          pop('发票查验','<div class="ivForm">'+info+'<div class="ivFoot">'+btn('关闭','close','','outline')+'</div></div>');return;
+        }
+        modal('发票查验',info,v.at?'重新查验':'立即查验',async()=>{
+          await post('checkNow',{id:r.id,rev:r.rev,version:v.version});close();await reload();notify('已加入查验队列');
+        });
+      }catch(e){notify(e.message)}finally{saving=false}
+    }
     function auditBar(d){
       if(kind!=='invoice')return '';
       const options=(items,counts,now)=>Object.entries(items).filter(([k])=>k!=='waiting'||counts?.waiting||now===k)
@@ -73,11 +110,15 @@ const invoicePage=(()=>{
     function auditRow(r){
       const a=r.audit;
       if(!a)return '';
-      const status=a.state!=='pending'?decisions[a.state]:a.risk==='normal'?'可正常报销':a.risk==='waiting'?'':'待人工复核';
+      const v=r.verification,problem=v&&!['normal','pending','running'].includes(v.state);
+      const check=v?'<button type="button" class="ivCheckResult" data-invoice="check-'+r.id+'" aria-label="查看查验详情 · '+verdicts[v.state]+'">'+
+        checkBadge(v)+'<span aria-hidden="true">›</span></button>':'';
+      const status=a.state!=='pending'?decisions[a.state]:problem?'待复核':a.risk==='normal'?'可正常报销':a.risk==='waiting'?'':'待人工复核';
       const summary=a.manual?'人工调整 · '+time(a.at):a.risk==='normal'&&a.tips.length?'税务提示 · '+esc(a.tips[0]):
         esc(a.reasons[0])+(a.reasons.length>1?' <b>另 '+(a.reasons.length-1)+' 项</b>':'');
-      return '<div class="ivAuditRow">'+badge(a.risk)+'<span class="ivVerdict '+a.state+'">'+status+'</span>'+
-        '<span class="ivReason">'+summary+'</span>'+button('调整分类','audit-'+r.id,null,'outline',a.risk==='waiting')+'</div>';
+      return '<div class="ivAuditRow">'+check+badge(a.risk)+'<span class="ivVerdict '+a.state+'">'+status+'</span>'+
+        '<span class="ivReason">'+summary+'</span>'+button('调整分类','audit-'+r.id,null,'outline',a.risk==='waiting')+'</div>'+
+        (problem?'<small class="ivCheckReason">'+esc(v.note)+'</small>':'');
     }
     function auditChoices(audit){
       const selected=audit.manual?(audit.state==='pending'?audit.risk:audit.state):'';
@@ -136,8 +177,9 @@ const invoicePage=(()=>{
     }
     function auditWarnings(r){
       if(!r.warnings?.length)return '';
-      return '<div class="ivAuditWarn"><details'+(r.attention?' open':'')+'><summary>税务审核提醒 · '+r.warnings.length+' 份</summary>'+
-        '<div class="ivList">'+r.warnings.map(w=>'<p><b>#'+w.id+' · '+risks[w.risk]+' · '+(w.state==='pending'?'待复核':decisions[w.state])+'</b> '+
+      return '<div class="ivAuditWarn"><details'+(r.attention?' open':'')+'><summary>税务审核提醒 · '+r.warnings.length+' 项</summary>'+
+        '<div class="ivList">'+r.warnings.map(w=>'<p><b>#'+w.id+' · '+(w.verification?verdicts[w.verification]:
+          risks[w.risk]+' · '+(w.state==='pending'?'待复核':decisions[w.state]))+'</b> '+
           esc(w.filename)+'<br>'+esc(w.reason)+'</p>').join('')+'</div></details>'+
         (r.attention?'<label class="ivOpt"><input required type="checkbox" name="riskAck">我已核对以上风险，仍需转发原票</label>':'')+'</div>';
     }
@@ -196,7 +238,7 @@ const invoicePage=(()=>{
           '<button type="button" data-invoice="state-'+k+'" aria-pressed="'+(state===k)+'">'+label+
           ' <b>'+(k==='all'?d.counts.other:d.states[k]||0)+'</b></button>').join('')+'</div>'+
         button('自动取票','preferences','Settings','outline')+'</div>':'';
-      const hint=kind==='invoice'?'可直接调整报销合规分类，人工分类优先。未见异常的因公支出可正常报销。已发送仅指发件服务器已接收。':
+      const hint=kind==='invoice'?'可直接调整报销合规分类，人工分类优先。'+(d.verification?'点查验状态可查看时间和复查记录。':'')+'已发送仅指发件服务器已接收。':
         kind==='other'?(d.processing?'正在识别和处理取票入口…':'二维码在本地识别。可在「自动取票」核对抬头、授权网站。删除来源不会删除已归档的发票。'):
         '全选可打包下载两类文件及链接文本。批量发送只支持电子发票。';
       const history=d.deliveries.map(log=>'<div class="ivLog"><div><b>'+esc(log.recipient)+'</b><small>'+time(log.at)+'</small></div>'+
@@ -209,7 +251,7 @@ const invoicePage=(()=>{
       root.innerHTML=title('发票归档','收件或上传时间 · 北京时间',tools)+
         '<section class="card">'+info+(messages.length?'<div class="ivWarning" role="alert">'+messages.map(esc).join('<br>')+'</div>':'')+'</section>'+
         '<section class="card ivFiles'+(kind==='other'?' ivOtherFiles':'')+'"><div class="ivTabs" role="group" aria-label="文件分类">'+tabs+'</div>'+
-        (kind==='invoice'?'<div class="ivAuditTools">'+deliveryTabs+auditBar(d)+'</div>':sourceTabs)+'<p class="ivNote">'+hint+'</p><div class="ivFilters"><select id="ivMonth" aria-label="按收件或上传月份筛选"><option value="">全部月份</option>'+
+        (kind==='invoice'?'<div class="ivAuditTools">'+deliveryTabs+auditBar(d)+checkBar(d.verification)+'</div>':sourceTabs)+'<p class="ivNote">'+hint+'</p><div class="ivFilters"><select id="ivMonth" aria-label="按收件或上传月份筛选"><option value="">全部月份</option>'+
         d.months.map(m=>'<option value="'+esc(m.month)+'"'+(month===m.month?' selected':'')+'>'+esc(m.month)+' · '+m.count+' 份</option>').join('')+
         '</select><label class="ivSearch">'+ic('Search')+'<input type="search" maxlength="100" id="ivQuery" placeholder="搜索文件名、来源或邮件主题" aria-label="搜索发票" value="'+esc(q)+'"></label>'+
         '<span>'+count+'</span></div>'+
@@ -229,7 +271,7 @@ const invoicePage=(()=>{
       const focus=root.querySelector('#ivQuery')===document.activeElement;
       const start=focus?document.activeElement.selectionStart:null;
       try{
-        const result=await request('invoices?'+new URLSearchParams({kind,delivery,risk,decision,state:kind==='other'?state:'all',month,q,page:num}));
+        const result=await request('invoices?'+new URLSearchParams({kind,delivery,risk,decision,verification,state:kind==='other'?state:'all',month,q,page:num}));
         if(!current()||!result||id!==serial)return;
         if(num>1&&(num-1)*50>=result.count){num=Math.max(1,Math.ceil(result.count/50));return reload()}
         if(month&&!result.months.some(m=>m.month===month)){month='';num=1;chosen.clear();return reload()}
@@ -243,7 +285,7 @@ const invoicePage=(()=>{
         }
         data=result;draw();
         if(focus){const f=root.querySelector('#ivQuery');f.focus({preventScroll:true});f.setSelectionRange(start,start)}
-        timer=setTimeout(()=>{if(current())poll()},data.collecting||data.sending||data.processing||data.auditing?2500:60000);
+        timer=setTimeout(()=>{if(current())poll()},data.collecting||data.sending||data.processing||data.auditing||data.verification?.running?2500:60000);
       }catch(e){
         if(!current()||id!==serial)return;
         if(e.status===403){close();root.textContent='无发票归档权限';return}
@@ -406,7 +448,7 @@ const invoicePage=(()=>{
       box.querySelector('[data-invoice=retry]')?.addEventListener('click',()=>upload(results.filter(r=>!r.row).map(r=>r.source)));
       box.querySelector('[data-invoice=choose]')?.addEventListener('click',()=>{
         if(!current())return;
-        kind='invoice';month=q='';delivery=risk=decision='all';num=1;chosen=bills;close();reload();
+        kind='invoice';month=q='';delivery=risk=decision=verification='all';num=1;chosen=bills;close();reload();
       });
       box.querySelectorAll('[data-review]').forEach(b=>{
         b.onclick=()=>edit(results[+b.dataset.review].row,true);
@@ -443,7 +485,7 @@ const invoicePage=(()=>{
           const ok=results.filter(r=>r.row);
           if(ok.length){
             kind=ok.every(r=>r.row.kind==='other')?'other':ok.every(r=>r.row.kind==='invoice')?'invoice':'all';
-            month=q='';delivery=state=risk=decision='all';num=1;chosen.clear();
+            month=q='';delivery=state=risk=decision=verification='all';num=1;chosen.clear();
             await reload();
           }
           if(current()&&form.isConnected)uploadResults(results);
@@ -660,8 +702,17 @@ const invoicePage=(()=>{
         '<option value="raw">逐份附上 PDF 原件</option></select></label><p>从 '+esc(data.email)+' 发送 '+ids.length+
         ' 份发票。按原件合计 12 MB 自动分封，直接附 PDF 时每封最多 30 份。</p>',
         '核对邮件',async f=>{
-          const r=await post('prepare',{ids,onlyUnsent:delivery==='unsent',packed:f.elements.method.value==='zip',to:f.elements.recipient.value.trim()});
-          if(!r||!current())return;
+          const fields={ids,onlyUnsent:delivery==='unsent',packed:f.elements.method.value==='zip',to:f.elements.recipient.value.trim()};
+          let r=await post('prepare',fields),lastCount,progress=Date.now();
+          while(r?.rechecking&&current()&&f.isConnected&&dialog.open){
+            if(r.rechecking!==lastCount){lastCount=r.rechecking;progress=Date.now()}
+            if(Date.now()-progress>90000)throw Error('查验尚未完成，请稍后重试。尚未发送邮件。');
+            f.querySelector('[type=submit]').textContent='发送前查验中 · 剩余 '+r.rechecking+' 份';
+            await new Promise(resolve=>setTimeout(resolve,3000));
+            if(!current()||!f.isConnected||!dialog.open)return;
+            r=await post('prepare',fields);
+          }
+          if(!r||!current()||!f.isConnected||!dialog.open)return;
           const names=r.parts.map((files,i)=>'<details '+(!i?'open':'')+'><summary>第 '+(i+1)+' 封 · '+files.length+' 份</summary>'+
             files.map(name=>'<small>'+esc(name)+'</small>').join('')+'</details>').join('');
           modal('确认发送发票','<div class="ivHint">收件人<strong>'+esc(r.to)+'</strong>发件人　'+esc(r.from)+'</div>'+
@@ -679,8 +730,8 @@ const invoicePage=(()=>{
     }
     root.addEventListener('change',e=>{
       const el=e.target;
-      if(el.id==='ivRisk'||el.id==='ivDecision'){
-        if(el.id==='ivRisk')risk=el.value;else decision=el.value;
+      if(el.id==='ivRisk'||el.id==='ivDecision'||el.id==='ivVerification'){
+        if(el.id==='ivVerification')verification=el.value;else if(el.id==='ivRisk')risk=el.value;else decision=el.value;
         chosen.clear();totals();num=1;reload();return;
       }
       if(el.id==='ivMonth'){month=el.value;chosen.clear();totals();num=1;reload();return}
@@ -706,10 +757,14 @@ const invoicePage=(()=>{
         delivery=id.slice(9);num=1;chosen.clear();totals();return reload();
       }
       if(id.startsWith('tab-')){
-        kind=id.slice(4);delivery=state=risk=decision='all';num=1;chosen.clear();totals();return reload();
+        kind=id.slice(4);delivery=state=risk=decision=verification='all';num=1;chosen.clear();totals();return reload();
       }
       if(id.startsWith('state-')){
         state=id.slice(6);num=1;chosen.clear();totals();return reload();
+      }
+      if(id.startsWith('check-')){
+        const r=data.rows.find(x=>x.id===+id.slice(6));
+        if(r?.verification)return checkDialog(r);
       }
       if(id.startsWith('audit-')){
         const r=data.rows.find(x=>x.id===+id.slice(6));

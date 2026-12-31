@@ -6,6 +6,7 @@ import {pipeline} from 'node:stream/promises';
 import {join} from 'node:path';
 import {check,InputError,requireThat} from './checks.mjs';
 import {stamp,token} from './db.mjs';
+import {openVerification} from './invoice-verify.mjs';
 import {openReview,invoiceName} from './invoice-review.mjs';
 
 const limit=1000,partMax=12*1024**2,interval=600000;
@@ -117,7 +118,7 @@ export function splitMail(items,packed=false){
   return parts;
 }
 
-export function openInvoices(dir,{live,can,initial='',run=worker,advise}){
+export function openInvoices(dir,{live,can,initial='',run=worker,advise,verification}){
   const root=join(dir,'invoices'),pdf=join(root,'pdf'),box=vault(join(dir,'invoice.key'));
   mkdirSync(pdf,{recursive:true,mode:0o700});
   const objects=join(root,'objects');
@@ -190,6 +191,12 @@ export function openInvoices(dir,{live,can,initial='',run=worker,advise}){
     const account=accountFor(config());
     return {account,buyer:openBuyer(preference(account),account)};
   }});
+  const checks=openVerification(db,{...verification,live,config(){
+    let sealed;
+    try{sealed=readFileSync(join(root,'verification.sealed'))}
+    catch(e){if(e.code==='ENOENT')return null;throw e}
+    return JSON.parse(box.open({email:'invoice-verify:v1',sealed}));
+  }});
   let processing=false,sourceError='';
   function sitesFor(account){
     const available=query("SELECT site,count(*) n FROM invoice_work w JOIN entries e ON item=e.id WHERE e.kind='other' "+
@@ -211,7 +218,7 @@ export function openInvoices(dir,{live,can,initial='',run=worker,advise}){
         if(!batch.more||!allowed()||!config().enabled||c.revision!==config().revision)break;
       }
     }catch(e){sourceError='来源处理未完成。'+safeError(e)}
-    finally{processing=false;await review.refresh()}
+    finally{processing=false;await review.refresh();checks.kick()}
   }
   const backgroundSources=(c,ids,local)=>processSources(c,ids,local).catch(()=>{sourceError='归档暂时无法读取，请稍后再试。'});
   let collecting=false,updating=false,sending=false,next=0,timer;
@@ -239,15 +246,15 @@ export function openInvoices(dir,{live,can,initial='',run=worker,advise}){
       query('UPDATE inbox SET checked=?,failure=? WHERE id=1').run(stamp(),safeError(e));
     }finally{
       if(allowed())await backgroundSources(c,[],!c.enabled||!config().enabled||config().revision!==c.revision);
-      await review.refresh();
+      await review.refresh();checks.kick();
       collecting=false;next=Date.now()+interval;
     }
   }
   const kick=()=>collect().catch(()=>{next=Date.now()+interval;console.error('Invoice sync unavailable')});
   function start(){
     if(timer)return;
-    timer=setInterval(()=>{if(Date.now()>=next)kick()},30000);
-    timer.unref();review.refresh();kick();
+    timer=setInterval(()=>{checks.kick();if(Date.now()>=next)kick()},30000);
+    timer.unref();review.refresh();checks.kick();kick();
   }
   const publicFields="id,received,sender,name,filename,bytes,kind,type,rule,subject,category,issued,amount,number,rev";
   // A short-lived receipt lets the owner recover the result if the proxy or
@@ -305,7 +312,7 @@ export function openInvoices(dir,{live,can,initial='',run=worker,advise}){
     try{
       verify();
       const {id,duplicate,match}=await run(root,{action:'upload',name:file.name,bytes:file.size,received:stamp()},null,file);
-      await review.refresh();verify();
+      await review.refresh();checks.kick();verify();
       return {row:entry(id),duplicate,match};
     }finally{importing--}
   }
@@ -333,8 +340,8 @@ export function openInvoices(dir,{live,can,initial='',run=worker,advise}){
     const deliveryCounts={all:counts.invoice,sent,unsent:counts.invoice-sent};
     const states=kind==='other'?Object.fromEntries(query("SELECT coalesce(w.state,'new') stage,count(*) n"+base+
       " AND kind='other' GROUP BY stage").all(...args).map(x=>[x.stage,x.n])):{};
-    const audit=review.filters(params,kind);
-    const matched=kind==='invoice'?audit.scope(query('SELECT id'+base+" AND kind='invoice'"+statusFilter).all(...args)):null;
+    const audit=review.filters(params,kind),results=checks.filters(params,kind);
+    const matched=kind==='invoice'?audit.scope(query('SELECT id'+base+" AND kind='invoice'"+statusFilter).all(...args),results.include):null;
     args.push(kind,kind);
     if(matched){where+=' AND id IN (SELECT value FROM json_each(?))';args.push(matched)}
     if(state!=='all')args.push(state);
@@ -359,7 +366,7 @@ export function openInvoices(dir,{live,can,initial='',run=worker,advise}){
         return log;
       });
     const skipped=query('SELECT coalesce(sum(skipped),0) n FROM mail_scans WHERE substr(box,1,instr(box,\'/\')-1)=lower(?)').get(c.email).n;
-    return {...audit.attach(rows),rows,selection,months,kind,counts,delivery,deliveryCounts,...totals,limit,skipped,deliveries,collecting,sending,configured:!!c.sealed,
+    return {...audit.attach(rows),...results.attach(rows),rows,selection,months,kind,counts,delivery,deliveryCounts,...totals,limit,skipped,deliveries,collecting,sending,configured:!!c.sealed,
       states,state,processing,sourceError,sites:kind==='other'?sourceOptions(c).sites:[],
       enabled:!!c.enabled,email:c.email||initial,smtp:!!c.smtp,checked:c.checked,note:c.note,failure:c.failure,revision:c.revision};
   }
@@ -568,7 +575,7 @@ export function openInvoices(dir,{live,can,initial='',run=worker,advise}){
       verify();
       if(result.refused)throw new InputError(result.refused,409);
       return result;
-    }finally{processing=false;if(p.action==='issue')await review.refresh()}
+    }finally{processing=false;if(p.action==='issue')await review.refresh();checks.kick()}
   }
   let loading=false;
   async function change(p,sid,verify){
@@ -577,9 +584,10 @@ export function openInvoices(dir,{live,can,initial='',run=worker,advise}){
     if(p.action==='buyerCopy'||p.action==='preferences'||p.action==='storePreferences'||p.action==='processSources'||p.action==='form'||
        p.action==='issue'||p.action==='associate')return sourceAction(p,c,sid,verify);
     if(processing&&['edit','save','remove','image','pause','resume'].includes(p.action))throw new InputError('正在处理取票来源，请稍后再试。',409);
+    if(p.action==='checkNow'||p.action==='checkHistory'){verify();return checks.change(p)}
     if(p.action==='deleteOther')return deleteOther(p);
     if(['auditDecision','auditHistory','auditAdvice','retryAudit'].includes(p.action))return review.change(p,verify);
-    if(p.action==='edit'){const result=edit(p);review.refresh();return result}
+    if(p.action==='edit'){const result=edit(p);review.refresh();checks.kick();return result}
     if(p.action==='image'){
       check(Number.isSafeInteger(p.id),'请选择一张图片');
       requireThat(!loading,'正在保存另一张图片，请稍候。',409);
@@ -601,7 +609,10 @@ export function openInvoices(dir,{live,can,initial='',run=worker,advise}){
       for(const [key,data] of pending)if(data.expires<Date.now()||data.sid===sid)pending.delete(key);
       requireThat(pending.size<20,'请稍后重试。',429);
       const ticket=token();
-      const {warnings,attention,digest}=review.selection(items.map(i=>i.id));
+      const ids=items.map(i=>i.id),audit=review.selection(ids),result=checks.selection(ids,true);
+      if(result.rechecking)return {rechecking:result.rechecking};
+      const warnings=[...audit.warnings,...result.warnings],attention=audit.attention||result.warnings.length>0;
+      const digest=audit.digest+result.digest;
       const files=new Map(items.map(i=>[i.id,i.file]));
       for(const w of warnings)w.filename=files.get(w.id);
       pending.set(ticket,{sid,revision:c.revision,to,parts,packed,onlyUnsent,digest,attention,expires:Date.now()+300000});
@@ -615,7 +626,7 @@ export function openInvoices(dir,{live,can,initial='',run=worker,advise}){
       requireThat(!ready.attention||p.risksConfirmed===true,'请核对报销风险后再发送。',409);
       pending.delete(p.ticket);
       const {parts,to}=ready,ids=parts.flat().map(r=>r.id);
-      requireThat(ready.digest===review.selection(ids).digest,'报销审核结果已变化，请重新核对后发送。',409);
+      requireThat(ready.digest===review.selection(ids).digest+checks.selection(ids,false).digest,'报销审核结果已变化或发票查验已更新，请重新核对后发送。',409);
       if(ready.onlyUnsent)priorDelivery(ids,true);
       const credentials=auth(c);
       verify();
@@ -664,7 +675,7 @@ export function openInvoices(dir,{live,can,initial='',run=worker,advise}){
     if(p.action==='save'||p.action==='resume')kick();
     return {ok:true,smtp:!!config().smtp};
   }
-  return {start,can,list,download,upload,uploadStatus,receive,change,collect,audit:review.refresh,close(){clearInterval(timer);review.close();db.close()}};
+  return {start,can,list,download,upload,uploadStatus,receive,change,collect,audit:review.refresh,close(){clearInterval(timer);checks.close();review.close();db.close()}};
 }
 
 export function stationInvoices(dir,s,wx,advise){

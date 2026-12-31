@@ -5,7 +5,8 @@ import {DatabaseSync} from 'node:sqlite';
 import {execFileSync} from 'node:child_process';
 import {setTimeout as wait} from 'node:timers/promises';
 import {join} from 'node:path';
-import {createHash} from 'node:crypto';
+import {openVerification,interpretCheck,checkSignature} from '../invoice-verify.mjs';
+import {createHash,randomBytes,createCipheriv} from 'node:crypto';
 import {readFileSync,writeFileSync,existsSync,readdirSync} from 'node:fs';
 import {site} from '../wecom/suite.mjs';
 import {createServer,request} from 'node:http';
@@ -109,7 +110,7 @@ assert invoice_mail.fetch(Client(),"4")[0].get_content()=="body"
     const view=(await http('/api/state',null,admin)).data;
     assert(!view.invoiceAccess&&view.canSync);
     for(const path of ['','/download?ids=1','/download?ids=1,2&zip=1'])assert.equal((await call(null,path,admin)).code,403);
-    for(const action of ['save','send','prepare','collect','pause','remove','rescan','deleteOther','edit','image','auditAdvice','auditDecision','auditHistory','retryAudit'])assert.equal((await call({action},'',admin)).code,403);
+    for(const action of ['save','send','prepare','collect','pause','remove','rescan','deleteOther','edit','image','auditAdvice','auditDecision','auditHistory','retryAudit','checkHistory','checkNow'])assert.equal((await call({action},'',admin)).code,403);
     assert.equal((await call({action:'save',asUser:4})).code,409);
     s.run("UPDATE wx_binding SET version='new' WHERE person=1");
     assert([401,403].includes((await call()).code));
@@ -810,6 +811,172 @@ assert case('*软件*开发',suffix='已作废')['level']==3
     archive.close();db.close();
   });
 
+  function verifyBox(t,n=3){
+    const db=new DatabaseSync(':memory:');
+    t.after(()=>db.close());
+    db.exec("CREATE TABLE entries(id INTEGER PRIMARY KEY,sha TEXT,number TEXT,issued TEXT,amount TEXT,kind TEXT,type TEXT,rev INTEGER)");
+    const add=(id,kind='invoice')=>db.prepare("INSERT INTO entries VALUES(?,?,?,'2026-11-01','68.50',?,'pdf',0)")
+      .run(id,'test'+id,String(id).padStart(20,'7'),kind);
+    for(let i=1;i<=n;i++)add(i);
+    add(n+1,'other');
+    const state={live:true,at:Date.parse('2026-12-30T08:00:00Z'),key:'mock-verification-only',calls:[],limit:100};
+    const open=()=>openVerification(db,{live:()=>state.live,config:()=>({monthly:state.limit,key:state.key,through:'2027-12-31'}),
+      delay:0,now:()=>state.at,request:async (url,opts)=>{
+        const data=JSON.parse(opts.body);
+        state.calls.push({url,opts,data});
+        if(state.reply)return await state.reply(data);
+        return Response.json({code:0,data:{fpztDm:'01',fppmxx:data}});
+      }});
+    const records=()=>db.prepare('SELECT * FROM invoice_checks ORDER BY seq').all();
+    return {state,db,open,add,records};
+  }
+  test('发票归档 · 柠檬云仅发送查验要素，逐项比对回执和红冲作废，不回显敏感信息',async t=>{
+    const {open,state,records,db}=verifyBox(t,5),engine=open();
+    db.exec("UPDATE entries SET number='123' WHERE id=4; UPDATE entries SET issued='2026-02-30' WHERE id=5");
+    state.reply=d=>Response.json({code:0,data:{fpztDm:['01','02','03'][state.calls.length-1],fppmxx:{...d,jshj:68.5,bz:'secret-note'}}});
+    state.live=false;await engine.kick();assert.equal(state.calls.length,0);
+    state.live=true;await engine.kick();assert.equal(state.calls.length,3);
+    const {url,opts,data}=state.calls[0];
+    assert.equal(url,'https://openapi.nmy.cn/api/v1/skill/national-invoice-check');
+    assert.equal(opts.method,'POST');assert.equal(opts.redirect,'error');
+    assert.equal(opts.headers.Authorization,'apikey='+state.key+'; capabilityCode=invoice_check');
+    assert.deepEqual(data,{fpdm:'',fphm:'1'.padStart(20,'7'),kprq:'2026-11-01',jym:'',jshj:'68.50',bhsje:'',bswjlx:[]});
+    assert.deepEqual(records().map(r=>r.state),['normal','void','red']);
+    assert(!JSON.stringify(records()).includes('secret-note'));
+    const row={number:data.fphm,issued:data.kprq,amount:data.jshj};
+    for(const [patch,expected] of [[{jshj:68.51},'mismatch'],[{kprq:'2026-01-01'},'mismatch'],[{fphm:'bad'},'mismatch'],
+      [{fphm:null},'failed'],[{jshj:''},'failed'],[{kprq:''},'failed']])
+      assert.equal(interpretCheck(200,{code:0,data:{fpztDm:'01',fppmxx:{...data,...patch}}},row).state,expected);
+    for(const [status,body,expected] of [[200,{code:0,data:{fpztDm:'99',fppmxx:data}},'failed'],[200,{code:0,data:{fpztDm:'01'}},'failed'],
+      [200,{code:0,data:{fpztDm:'01',fppmxx:data,cyjgMsg:'不一致'}},'mismatch'],[200,{code:-1,message:'查无此票'},'absent'],
+      [200,{code:-2,message:'不一致'},'mismatch'],[500,{code:0,data:{fpztDm:'01',fppmxx:data}},'failed']])
+      assert.equal(interpretCheck(status,body,row).state,expected);
+    const f=engine.filters(new URLSearchParams(),'invoice'),rows=[1,2,3,4,5].map(id=>({id}));
+    for(const {id} of rows)f.include(id,true);
+    assert.deepEqual(f.attach(rows).verification.counts,{all:5,normal:1,void:1,red:1,incomplete:2});
+    assert.deepEqual(engine.selection([1,2,3],true).warnings.map(x=>x.id),[2,3]);
+  });
+  test('发票归档 · 柠檬云免费用量先记账，跨进程限额、崩溃、超时和跨月自动恢复',async t=>{
+    const {state,open,records,db}=verifyBox(t);
+    state.limit=2;
+    let unblock;
+    state.reply=()=>new Promise(resolve=>{unblock=resolve});
+    const a=open(),b=open(),task=a.kick();
+    await b.kick();assert.equal(state.calls.length,1);
+    assert.equal(records()[0].state,'running');
+    a.close();unblock(Response.json({code:0}));await task;
+    state.at+=61000;
+    state.reply=()=>{throw Error('must never expose '+state.key)};
+    await b.kick();assert.equal(state.calls.length,2);
+    assert.equal(records()[1].state,'failed');
+    assert(!JSON.stringify(records()).includes(state.key));
+    db.exec('DELETE FROM entries WHERE id=1');
+    const fresh=open();
+    await fresh.kick();
+    assert.equal(state.calls.length,2);
+    assert.throws(()=>fresh.change({action:'checkNow',id:2,version:0,rev:0}),/免费额度/);
+    state.at=Date.parse('2026-12-31T15:59:35Z');
+    await fresh.kick();assert.equal(state.calls.length,2);
+    state.at+=26000;state.reply=null;await fresh.kick();
+    assert.deepEqual(records().map(r=>r.month),['2026-12','2026-12','2027-01','2027-01']);
+    assert.deepEqual(records().slice(-2).map(r=>r.item).sort(),[2,3]);
+    state.at=Date.parse('2027-12-31T00:00Z');await fresh.kick();assert.equal(state.calls.length,4);
+  });
+  test('发票归档 · 柠檬云平台拒绝时停止，未开通、限流、超限和未核定额度不继续扣次',async t=>{
+    for(const [status,message,halt] of [[403,'拒绝','auth'],[429,'频繁','rate'],[200,'每月免费额度不足','quota'],[402,'payment','quota']]){
+      const {state,open,records}=verifyBox(t);
+      state.reply=()=>Response.json({code:-1,message:message+state.key},{status});
+      const engine=open();
+      await engine.kick();await open().kick();assert.equal(state.calls.length,1);
+      assert.equal(records()[0].halt,halt);
+      assert(!JSON.stringify(records()).includes(state.key));
+      state.at+=610000;state.reply=null;
+      await engine.kick();assert.equal(state.calls.length,halt==='rate'?4:1);
+    }
+    for(const limit of [0,20001,-1,1.5,null]){
+      const {state,open}=verifyBox(t);state.limit=limit;
+      await open().kick();assert.equal(state.calls.length,0);
+    }
+  });
+  test('发票归档 · 柠檬云增量、修改要素、转发前复查及查验历史互不覆盖',async t=>{
+    const {state,open,records,db,add}=verifyBox(t,1),a=open();
+    await a.kick();await a.kick();
+    db.exec("UPDATE entries SET rev=1 WHERE id=1");await a.kick();assert.equal(records().length,1);
+    add(3);await a.kick();assert.equal(records().length,2);
+    db.exec("UPDATE entries SET amount='55.00' WHERE id=1");await a.kick();assert.equal(records().length,3);
+    assert.equal(a.change({action:'checkHistory',id:1}).history.filter(r=>r.current).length,1);
+    const initial=a.selection([1],false);
+    state.at+=86400001;
+    state.reply=d=>Response.json({code:0,data:{fpztDm:'03',fppmxx:d}});
+    assert.equal(a.selection([1],true).rechecking,1);
+    await a.kick();const red=a.selection([1],true);
+    assert.equal(red.rechecking,0);assert.notEqual(red.digest,initial.digest);assert.equal(red.warnings[0].verification,'red');
+    assert.throws(()=>a.change({action:'checkNow',id:1,rev:1,version:3}),/变化/);
+    state.at+=61000;state.reply=null;
+    a.change({action:'checkNow',id:1,rev:1,version:4});await a.kick();
+    assert.equal(a.selection([1],false).warnings.length,0);
+    state.at+=30*86400000;await a.kick();
+    assert.equal(records().length,7);
+    state.at+=60*86400000;await a.kick();assert.equal(records().length,9);
+    state.at+=100*86400000;await a.kick();assert.equal(records().length,9);
+  });
+  test('发票归档 · 柠檬云加密配置、上传自动查验、人工优先和发送确认绑定同一回执',async t=>{
+    const {s}=await armed(t);
+    const key='local-only-fake-value',cKey=randomBytes(32),iv=randomBytes(12);
+    writeFileSync(join(s.dir,'invoice.key'),cKey);
+    let current='03',at=Date.parse('2026-12-31T09:00:00Z'),sent=0,calls=0;
+    const archive=openInvoices(s.dir,{live:()=>true,can:()=>true,verification:{delay:0,now:()=>at,request:async (url,opts)=>{
+      calls++;return Response.json({code:0,data:{fpztDm:current,fppmxx:JSON.parse(opts.body)}});
+    }},run:async (root,job,stream,file)=>{
+      if(job.action==='verify')return {smtp:true};
+      if(job.action==='upload'){
+        const bytes=Buffer.from(await file.arrayBuffer()),sha=createHash('sha256').update(bytes).digest('hex');
+        writeFileSync(join(root,'pdf',sha+'.pdf'),bytes);
+        const {lastInsertRowid:id}=db.prepare("INSERT INTO entries(received,sha,source,name,filename,amount,issued,number,bytes,type,kind,category,rule) VALUES(?,?,?,?,?,'68.50','2026-11-01',?,?,'pdf','invoice','餐饮','票面文字')")
+          .run(job.received,sha,sha,job.name,job.name,String(12).padStart(20,'7'),bytes.length);
+        return {id};
+      }
+      if(job.action==='audit')return {results:job.items.map(()=>({category:'餐饮',level:0,reasons:['模拟'],tips:[]}))};
+      if(job.action==='send'){sent++;return {}}
+      return {};
+    }});
+    const path=join(s.dir,'invoices'),db=new DatabaseSync(join(path,'archive.sqlite'));
+    const cipher=createCipheriv('aes-256-gcm',cKey,iv);
+    cipher.setAAD(Buffer.from('invoice-verify:v1'));
+    const body=Buffer.concat([cipher.update(JSON.stringify({key,monthly:100,through:'2027-12-31'})),cipher.final()]);
+    writeFileSync(join(path,'verification.sealed'),Buffer.concat([iv,cipher.getAuthTag(),body]));
+    const call=p=>archive.change({asUser:1,revision:1,...p},'owner',()=>{});
+    await call({action:'save',email,secret,revision:0});
+    for(let i=0;i<50&&archive.list(new URLSearchParams()).collecting;i++)await wait(10);
+    const bytes=doc(11,'*餐饮服务*餐费'),sha=createHash('sha256').update(bytes).digest('hex');
+    writeFileSync(join(path,'pdf',sha+'.pdf'),bytes);
+    db.prepare("INSERT INTO entries(received,sha,source,name,filename,amount,issued,number,bytes,type,kind,category,rule) VALUES('2026-12-01',?,?,'a.pdf','a.pdf','68.50','2026-11-01',?,?,'pdf','other','','手动上传')")
+      .run(sha,'test',String(11).padStart(20,'7'),bytes.length);
+    const list=v=>archive.list(new URLSearchParams(v));
+    await call({action:'edit',id:1,kind:'invoice',category:'餐饮',rev:0,issued:'2026-11-01',number:String(11).padStart(20,'7'),amount:'68.50'});
+    for(let i=0;i<50&&(list().verification.running||list().auditing);i++)await wait(10);
+    assert.equal(calls,1);
+    const item=list('verification=red').rows[0];
+    assert.equal(item.verification.state,'red');
+    await call({action:'auditDecision',confirmed:true,id:1,decision:'approved',auditRevision:item.audit.revision});
+    assert.equal(list('decision=approved&verification=red').count,1);
+    assert.equal(list('verification=normal').count,0);
+    assert(!JSON.stringify(list()).includes(key));
+    const prep=()=>call({action:'prepare',ids:[1],to});
+    const a=await prep();assert(a.attention);assert.equal(a.warnings[0].verification,'red');
+    const send=risksConfirmed=>call({action:'send',ticket:a.ticket,confirmed:true,to,risksConfirmed});
+    await assert.rejects(send(false),/核对报销/);
+    current='01';at+=61000;
+    await call({action:'checkNow',id:1,rev:item.rev,version:item.verification.version});
+    for(let i=0;i<50&&list().verification.running;i++)await wait(10);
+    await assert.rejects(send(true),/已变化/);assert.equal(sent,0);
+    assert.equal((await prep()).attention,false);assert.equal(list('decision=manual&verification=normal').count,1);
+    await archive.upload(new File([doc(12,'餐饮')],'b.pdf'),()=>{});
+    for(let i=0;i<50&&list().verification.running;i++)await wait(10);
+    assert.equal(calls,3);assert.equal(list('verification=normal').count,2);
+    archive.close();db.close();
+  });
+
   async function browserInbox(t){
     const box=await inbox(t);
     const {port,owner}=box;
@@ -948,6 +1115,50 @@ assert case('*软件*开发',suffix='已作废')['level']==3
         await p.waitForFunction(()=>document.querySelector('[data-invoice=state-done] b')?.textContent==='2');
         assert.equal(readFileSync(join(directory,'portal.log'),'utf8').split('POST').length,2);
       }
+      await p.close();
+    }
+  });
+  if(process.env.STATION_TEST_PLAYWRIGHT)test('发票归档 · 柠檬云电脑手机状态筛选、跨页全选和历史详情',async t=>{
+    const {browser,origin,directory,list}=await browserInbox(t);
+    const db=new DatabaseSync(join(directory,'archive.sqlite'));
+    const insert=db.prepare("INSERT INTO entries(received,sender,name,filename,number,issued,amount,bytes,sha,source,type,kind,rule) VALUES('2026-12-12','模拟上传','测试.pdf',?,?,'2026-11-01','10.00',25,?,?,'pdf','invoice','人工核对')");
+    const save=db.prepare("INSERT INTO invoice_checks(item,basis,month,started,finished,state,note) VALUES(?,?,'2026-12',?,?,?,?)");
+    const at=Date.parse('2026-12-22T11:20:00Z');
+    for(let i=1;i<=54;i++){
+      const number=String(i).padStart(20,'7'),sha=createHash('sha256').update(number).digest('hex');
+      insert.run('交通出行_2026-11-01_10.00元_'+number+'.pdf',number,sha,sha);
+      const state=['red','void','mismatch'][54-i]||'normal';
+      save.run(i,checkSignature({number,sha,issued:'2026-11-01',amount:'10.00'}),at,at,state,
+        state==='red'?'原票已红冲，请核对红字发票和剩余可用金额。':'测试回执');
+    }
+    db.close();
+    assert.equal((await list('?verification=normal')).selection.length,51);
+    for(const width of [1366,390,320]){
+      const p=await browser.newPage({viewport:{width,height:860},isMobile:width<640,hasTouch:width<640,serviceWorkers:'block'});
+      const errors=[];p.on('pageerror',e=>errors.push(e.message));p.setDefaultTimeout(8500);
+      await p.route('**/*',route=>new URL(route.request().url()).origin===origin?route.continue():route.abort());
+      await p.goto(origin+'/?entry=invoices');
+      const select=p.locator('#ivVerification');
+      await select.waitFor();
+      if(process.env.STATION_PREVIEW_DIR)await p.screenshot({path:join(process.env.STATION_PREVIEW_DIR,'invoice-verify-'+width+'.png')});
+      const overflow=()=>p.evaluate(()=>[document.documentElement,...document.querySelectorAll('.ivVerifyBar,.ivAuditRow,.ivRow,dialog[open],.ivForm')]
+        .filter(e=>e.clientWidth&&e.scrollWidth>e.clientWidth+1).map(e=>e.className).slice(0,3));
+      assert.deepEqual(await overflow(),[]);
+      await select.selectOption('normal');
+      await p.getByText('1 / 2',{exact:true}).waitFor();
+      await p.waitForFunction(()=>!document.querySelector('.ivCheckReason'));
+      await p.locator('#ivAll').check();
+      assert.equal(await p.locator('#ivCount .ivAmount').innerText(),'合计 ¥510.00');
+      await select.selectOption('red');
+      await p.waitForFunction(()=>document.querySelectorAll('.ivCheckResult').length===1);
+      assert.equal(await p.locator('#ivCount').innerText(),'未选择');
+      const details=p.getByRole('button',{name:'查看查验详情 · 已红冲'});
+      await details.scrollIntoViewIfNeeded();
+      if(process.env.STATION_PREVIEW_DIR)await p.screenshot({path:join(process.env.STATION_PREVIEW_DIR,'invoice-results-'+width+'.png')});
+      await details.click();
+      await p.locator('dialog .ivTrail summary').click();
+      assert.match(await p.locator('.ivTrail').innerText(),/已红冲/);
+      assert.deepEqual(await overflow(),[]);assert.deepEqual(errors,[]);
       await p.close();
     }
   });

@@ -275,3 +275,18 @@
  .ivAuditTools{display:flex;align-items:center;flex-wrap:wrap;padding:14px 22px 0;gap:10px 16px;justify-content:space-between}
  .ivAuditTools .ivDelivery,.ivAuditBar{padding:0}
 }
+
+.ivVerifyBar{flex:1 1 100%;font-size:13px}
+.ivVerifyBar small{font-variant-numeric:tabular-nums}
+.ivCheckResult{display:inline-flex;align-items:center;gap:4px;color:var(--muted);cursor:pointer;padding:2px 4px 2px 0;border:0;background:none;font:inherit}
+.ivCheckResult:hover .ivRisk,.ivCheckResult:focus-visible .ivRisk{text-decoration:underline}
+.ivCheckReason{grid-column:1/-1;color:#9e3b27;font-size:13px;padding-left:28px;overflow-wrap:anywhere}
+@media(max-width:630px){
+ .ivVerifyBar{grid-template-columns:auto minmax(0,1fr);align-items:center}
+ .ivVerifyBar b{grid-column:1}
+ .ivVerifyBar small,.ivVerifyBar .ivProblem,.ivVerifyBar [role=status]{grid-column:1/-1}
+ .ivAuditRow:has(.ivCheckResult){grid-template-columns:auto auto minmax(0,1fr) auto;gap:6px}
+ .ivAuditRow:has(.ivCheckResult) .btn{grid-column:4}
+ .ivAuditRow:has(.ivCheckResult) .ivVerdict{white-space:normal;line-height:1.35}
+ .ivCheckReason{padding:0}
+}

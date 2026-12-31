@@ -145,7 +145,7 @@ export function openReview(db,{profile,inspect,live,advise}){
     const reviews=kind==='other'?new Map():snapshot();
     const counts={},statuses={},ids=[];
     return {
-      scope(rows){
+      scope(rows,include=()=>true){
         for(const {id} of rows){
           const a=reviews.get(id);
           if(!a)continue;
@@ -154,11 +154,12 @@ export function openReview(db,{profile,inspect,live,advise}){
           if(eligible(a))keys.push('eligible');
           else if(a.state==='pending'&&a.risk!=='waiting')keys.push('attention');
           const r=risk==='all'||risk===a.risk,s=keys.includes(decision);
+          if(!include(id,r&&s))continue;
           if(s)for(const k of ['all',a.risk])counts[k]=(counts[k]||0)+1;
           if(r)for(const k of keys)statuses[k]=(statuses[k]||0)+1;
           if(r&&s)ids.push(id);
         }
-        return risk==='all'&&decision==='all'?null:JSON.stringify(ids);
+        return risk==='all'&&decision==='all'&&ids.length===rows.length?null:JSON.stringify(ids);
       },
       attach(rows){
         for(const row of rows)if(reviews.has(row.id)){
