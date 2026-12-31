@@ -9,6 +9,23 @@ const invoicePage=(()=>{
   const link=(ids,zip)=>'<a class="btn outline" href="'+a(ids,zip)+'" download aria-label="'+(zip?'打包下载':'下载原件')+'">'+ic('Download')+
     (zip?'打包下载':'<span>下载</span>')+'</a>';
   const field='<label>收件邮箱<input type="email" name="recipient" inputmode="email" autocomplete="off" required maxlength="254" placeholder="填写一个收件地址"></label>';
+  function amountSummary(rows){
+    const bills=rows.filter(r=>r.kind==='invoice');
+    if(!bills.length)return '';
+    // Accumulate integer fen. A batch of valid invoices can exceed Number.MAX_SAFE_INTEGER.
+    let fen=0n,missing=0;
+    for(const bill of bills){
+      const match=/^(-?)(\d{1,12})(?:\.(\d{1,2}))?$/.exec(bill.amount);
+      if(!match){missing++;continue}
+      const cents=BigInt(match[2]+(match[3]||'').padEnd(2,'0'));
+      fen+=match[1]?-cents:cents;
+    }
+    const absolute=fen<0n?-fen:fen;
+    const money=(fen<0n?'-¥':'¥')+(absolute/100n).toLocaleString('zh-CN')+'.'+String(absolute%100n).padStart(2,'0');
+    return (bills.length<rows.length?'<span>其中 '+bills.length+' 份发票</span>':'')+
+      (missing<bills.length?'<strong class="ivAmount">'+(missing?'已知小计':'合计')+' '+money+'</strong>':'')+
+      (missing?'<span class="ivMissing">'+missing+' 份金额待核对</span>':'');
+  }
   function mount(){
     const root=$('#invoiceDesk'),who=me.id;
     const current=()=>root.isConnected&&S?.invoiceAccess&&me?.id===who;
@@ -16,7 +33,7 @@ const invoicePage=(()=>{
     const post=(action,values={})=>request('invoices',{asUser:who,revision:data.revision,action,...values});
     const mark=(row,on)=>on?chosen.set(row.id,row):chosen.delete(row.id);
     function totals(){
-      const ids=[...chosen.keys()];
+      const ids=[...chosen.keys()],rows=[...chosen.values()];
       root.querySelectorAll('[data-pdf]').forEach(box=>{box.checked=chosen.has(+box.dataset.pdf)});
       const pick=root.querySelector('#ivAll');
       if(!pick)return;
@@ -24,10 +41,11 @@ const invoicePage=(()=>{
       const n=set.filter(i=>chosen.has(i.id)).length;
       pick.checked=!!set.length&&n===set.length;
       pick.indeterminate=n>0&&n<set.length;
-      root.querySelector('#ivCount').textContent=ids.length?'已选 '+ids.length+' 份 · '+size([...chosen.values()].reduce((s,i)=>s+i.bytes,0)):'未选择';
+      root.querySelector('#ivCount').innerHTML=ids.length?
+        '<span>已选 '+ids.length+' 份 · '+size(rows.reduce((s,i)=>s+i.bytes,0))+'</span>'+amountSummary(rows):'未选择';
       root.querySelector('#ivActions').innerHTML=(ids.length?link(ids,true):button('打包下载','zip','Download','outline',true))+
         (kind==='other'?button('删除所选','delete-selected',null,'outline ivDelete',!ids.length):button(data.sending?'发送中…':'批量发送','mail','Send','primary',
-          !ids.length||!data.configured||data.sending||[...chosen.values()].some(r=>r.kind!=='invoice')));
+          !ids.length||!data.configured||data.sending||rows.some(r=>r.kind!=='invoice')));
     }
     function external(r){
       try{
@@ -93,7 +111,7 @@ const invoicePage=(()=>{
         '</select><label class="ivSearch">'+ic('Search')+'<input type="search" maxlength="100" id="ivQuery" placeholder="搜索文件名、来源或邮件主题" aria-label="搜索发票" value="'+esc(q)+'"></label>'+
         '<span>'+count+'</span></div>'+
         (rows?'<div class="ivToolbar"><div class="ivLine"><label><input type="checkbox" id="ivAll">'+(d.selection?'全选结果':'全选本页')+'</label>'+
-          '<span id="ivCount" role="status"></span></div><div class="ivLine" id="ivActions"></div></div>'+
+          '<span id="ivCount" role="status" aria-atomic="true"></span></div><div class="ivLine" id="ivActions"></div></div>'+
           '<div class="ivRow ivColumns"><span>文件 / 来源</span><span>收件或上传时间</span><span>大小</span><span>操作</span></div>'+rows+
           (d.count>50?'<div class="ivPager">'+button('上一页','prev',null,'outline',num===1)+'<span>'+num+' / '+Math.ceil(d.count/50)+'</span>'+
             button('下一页','next',null,'outline',num*50>=d.count)+'</div>':''):
@@ -113,9 +131,12 @@ const invoicePage=(()=>{
         if(num>1&&(num-1)*50>=result.count){num=Math.max(1,Math.ceil(result.count/50));return reload()}
         if(month&&!result.months.some(m=>m.month===month)){month='';num=1;chosen.clear();return reload()}
         if(data&&(data.revision!==result.revision||data.delivery!==result.delivery))chosen.clear();
-        if(result.selection)for(const key of chosen.keys()){
-          const row=result.selection.find(i=>i.id===key);
-          if(row)chosen.set(key,row);else chosen.delete(key);
+        if(chosen.size){
+          const available=new Map((result.selection||result.rows).map(r=>[r.id,r]));
+          for(const key of chosen.keys()){
+            if(available.has(key))chosen.set(key,available.get(key));
+            else if(result.selection)chosen.delete(key);
+          }
         }
         data=result;draw();
         if(focus){const f=root.querySelector('#ivQuery');f.focus({preventScroll:true});f.setSelectionRange(start,start)}
@@ -163,7 +184,9 @@ const invoicePage=(()=>{
       const r=await post(action,fields);
       if(!r||!current())return;
       if(nextKind){kind=nextKind;delivery='all'}
-      close();chosen.clear();await reload();notify(message);
+      // Keep the selection when correcting amounts if reload can refresh every selected row.
+      if(action!=='edit'||nextKind||fields.kind!=='invoice'||!data.selection)chosen.clear();
+      close();await reload();notify(message);
     }
     const hex=bytes=>Array.from(new Uint8Array(bytes),v=>v.toString(16).padStart(2,'0')).join('');
     function fileError(e){
@@ -431,7 +454,7 @@ const invoicePage=(()=>{
     }
     root.addEventListener('change',e=>{
       const el=e.target;
-      if(el.id==='ivMonth'){month=el.value;chosen.clear();num=1;reload();return}
+      if(el.id==='ivMonth'){month=el.value;chosen.clear();totals();num=1;reload();return}
       if(el.id==='ivAll'){
         if(!el.checked)chosen.clear();
         else for(const row of data.selection||data.rows)mark(row,true);

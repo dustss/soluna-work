@@ -328,6 +328,7 @@ assert seen==[2,4,5] and searches==['UID 1:*','UID 3:*','UID 5:*','UID 6:*'],(se
       assert(!existsSync(join(directory,'pdf',sha+'.pdf'))&&!existsSync(join(directory,'objects',sha)));
     }
     assert.deepEqual(data.counts,{all:15,invoice:5,other:10});
+    assert.deepEqual(data.selection.map(r=>r.amount),Array(5).fill('68.50'));
     assert(data.rows.every(i=>/^交通出行_2026-11-01_68\.50元_1234567\d\.pdf$/.test(i.filename)));
     const other=await list('?kind=other');
     assert.deepEqual(other.rows.filter(i=>i.type==='link').map(i=>i.href).sort(),
@@ -461,9 +462,11 @@ assert seen==[2,4,5] and searches==['UID 1:*','UID 3:*','UID 5:*','UID 6:*'],(se
     assert.equal((await call({...change,rev:1,kind:'invoice'})).code,200);
     const corrected=await list('?delivery=sent&q=12345678');
     assert.equal(corrected.rows[0].sentAt,'2026-12-02T10:31:00');
+    assert.equal(corrected.selection[0].amount,'80.00');
   });
-  if(process.env.STATION_TEST_PLAYWRIGHT)test('发票归档 · 电脑与手机验证配置、全选、ZIP 字节一致与发送确认',async t=>{
-    const {port,owner,sent,s}=await inbox(t);
+  async function browserInbox(t){
+    const box=await inbox(t);
+    const {port,owner}=box;
     const {chromium}=createRequire(import.meta.url)(process.env.STATION_TEST_PLAYWRIGHT);
     const browser=await chromium.launch({headless:true,executablePath:process.env.STATION_TEST_BROWSER});
     t.after(()=>browser.close());
@@ -478,6 +481,70 @@ assert seen==[2,4,5] and searches==['UID 1:*','UID 3:*','UID 5:*','UID 6:*'],(se
     }).listen(0,'127.0.0.1');
     await once(local,'listening');t.after(()=>local.close());
     const origin='http://127.0.0.1:'+local.address().port;
+    return {...box,browser,origin};
+  }
+  if(process.env.STATION_TEST_PLAYWRIGHT)test('发票归档 · 勾选合计精确到分，跨页、负数、缺金额和补填后实时更新',async t=>{
+    const {directory,browser,origin}=await browserInbox(t);
+    const db=new DatabaseSync(join(directory,'archive.sqlite'));
+    const add=db.prepare("INSERT INTO entries(received,sender,name,filename,bytes,sha,source,type,kind,rule,amount) VALUES('2026-12-10','测试',?,?,12,?,?,'pdf','invoice','人工核对',?)");
+    db.exec('BEGIN');
+    const prices=['0.10','0.20',...Array(49).fill('0.00'),'-0.09','','12.345',...Array(1000).fill('999999999999.99')];
+    for(const [i,price] of prices.entries()){
+      const name=(i<52?'零散':i<54?'待填':'大额')+i+'.pdf';
+      const sha=createHash('sha256').update(name).digest('hex');
+      add.run(name,name,sha,sha,price);
+    }
+    db.exec('COMMIT');db.close();
+    const p=await browser.newPage({viewport:{width:320,height:740},isMobile:true,hasTouch:true,serviceWorkers:'block'});
+    p.setDefaultTimeout(7000);
+    await p.route('**/*',route=>new URL(route.request().url()).origin===origin?route.continue():route.abort());
+    await p.goto(origin+'/?entry=invoices');
+    const all=p.locator('#ivAll'),boxes=p.locator('[data-pdf]'),money=p.locator('#ivCount .ivAmount');
+    const search=async (q,n)=>{
+      await p.locator('#ivQuery').fill(q);
+      await p.waitForFunction(n=>document.querySelector('[data-invoice=tab-invoice] span')?.textContent===String(n),n);
+      assert.equal(await p.locator('#ivCount').innerText(),'未选择');
+    };
+    await all.check();
+    assert.equal(await money.innerText(),'合计 ¥49,999,999,999,999.50');
+    await p.locator('[data-invoice=next]').click();
+    await p.getByText('2 / 22',{exact:true}).waitFor();
+    await boxes.first().check();
+    assert.equal(await money.innerText(),'合计 ¥50,999,999,999,999.49');
+    await search('大额',1000);await all.check();
+    assert.equal(await money.innerText(),'合计 ¥999,999,999,999,990.00');
+    assert(await p.locator('.ivToolbar').evaluate(e=>e.scrollWidth<=e.clientWidth));
+    await search('零散',52);await boxes.first().check();
+    assert.equal(await money.innerText(),'合计 -¥0.09');
+    await boxes.last().check();
+    assert(await money.evaluate(e=>e.getBoundingClientRect().top>=document.querySelector('header').getBoundingClientRect().bottom&&e.getBoundingClientRect().bottom<innerHeight));
+    if(process.env.STATION_PREVIEW_DIR)await p.screenshot({path:join(process.env.STATION_PREVIEW_DIR,'invoice-scroll-320.png')});
+    await all.check();
+    assert.equal(await money.innerText(),'合计 ¥0.21');
+    await p.locator('[data-invoice=next]').click();
+    await p.waitForFunction(()=>document.querySelectorAll('[data-pdf]:checked').length===2);
+    assert.equal(await money.innerText(),'合计 ¥0.21');
+    await boxes.last().uncheck();
+    assert.equal(await money.innerText(),'合计 ¥0.11');
+    await search('待填',2);await all.check();
+    assert.equal(await money.count(),0);
+    assert.equal(await p.locator('.ivMissing').innerText(),'2 份金额待核对');
+    const correct=async (index,value,expected)=>{
+      await p.locator('[data-invoice^=edit-]').nth(index).click();
+      await p.locator('.ivForm [name=amount]').fill(value);
+      await p.locator('.ivForm [type=submit]').click();
+      await p.getByText(expected,{exact:true}).waitFor();
+      assert.equal(await p.locator('[data-pdf]:checked').count(),2);
+    };
+    await correct(0,'0','已知小计 ¥0.00');
+    assert.equal(await p.locator('.ivMissing').innerText(),'1 份金额待核对');
+    if(process.env.STATION_PREVIEW_DIR)await p.screenshot({path:join(process.env.STATION_PREVIEW_DIR,'invoice-missing-320.png')});
+    await correct(1,'1234.5','合计 ¥1,234.50');
+    assert.equal(await p.locator('.ivMissing').count(),0);
+    await p.close();
+  });
+  if(process.env.STATION_TEST_PLAYWRIGHT)test('发票归档 · 电脑与手机验证配置、全选、ZIP 字节一致与发送确认',async t=>{
+    const {browser,origin,sent,s}=await browserInbox(t);
     const errors=[];
     for(const width of [1366,390,320]){
       const p=await browser.newPage({viewport:{width,height:850},isMobile:width<640,hasTouch:width<640,serviceWorkers:'block'});
@@ -502,7 +569,14 @@ assert seen==[2,4,5] and searches==['UID 1:*','UID 3:*','UID 5:*','UID 6:*'],(se
       await p.waitForFunction(()=>document.querySelectorAll('[data-pdf]').length===2);
       await loc('#ivAll').check();
       assert.equal(await loc('[data-invoice^=delete-]').count(),0);
+      const money=loc('#ivCount .ivAmount');
+      assert.equal(await money.innerText(),'合计 ¥137.00');
       await shot('files');
+      await loc('[data-pdf]').first().uncheck();
+      assert.equal(await money.innerText(),'合计 ¥68.50');
+      await loc('[data-pdf]').last().uncheck();
+      assert.equal(await loc('#ivCount').innerText(),'未选择');
+      await loc('#ivAll').check();
       if(width===1366){
         const read=sel=>loc(sel).first().evaluate(async a=>{
           const r=await fetch(a.href);
@@ -534,12 +608,14 @@ assert seen==[2,4,5] and searches==['UID 1:*','UID 3:*','UID 5:*','UID 6:*'],(se
         assert.equal(await loc('.ivDeliveryMark.sent').count(),2);
         assert.equal(await loc('[data-invoice=delivery-unsent] b').innerText(),'3');
         await loc('#ivAll').check();await shot('sent');
+        assert.equal(await money.innerText(),'合计 ¥137.00');
         await click('[data-invoice=delivery-unsent]');
         await p.waitForFunction(()=>document.querySelectorAll('[data-pdf]').length===3);
         assert.equal(await loc('[data-pdf]:checked').count(),0);
         assert.equal(await loc('.ivDeliveryMark.sent').count(),0);
         await loc('#ivAll').check();
         assert.match(await loc('#ivCount').innerText(),/已选 3 份/);
+        assert.equal(await money.innerText(),'合计 ¥205.50');
         await shot('unsent');await click('[data-invoice=delivery-all]');
         await p.waitForFunction(()=>document.querySelectorAll('[data-pdf]').length===5);
       }
@@ -556,6 +632,7 @@ assert seen==[2,4,5] and searches==['UID 1:*','UID 3:*','UID 5:*','UID 6:*'],(se
       assert.match(await loc('.ivForm').innerText(),/即将删除 1 项资料/);
       await click('dialog [data-a=close]');
       await loc('#ivAll').check();
+      assert.equal(await money.count(),0);
       await click('[data-invoice=delete-selected]');
       assert.equal(await loc('.ivForm .ivQueue>div').count(),10);
       if(process.env.STATION_PREVIEW_DIR)await wait(260);
@@ -568,6 +645,8 @@ assert seen==[2,4,5] and searches==['UID 1:*','UID 3:*','UID 5:*','UID 6:*'],(se
       await p.waitForFunction(()=>document.querySelectorAll('[data-pdf]').length===15);
       await loc('#ivAll').check();
       assert(await loc('[data-invoice=mail]').isDisabled());
+      assert.match(await loc('#ivCount').innerText(),/其中 5 份发票/);
+      assert.equal(await money.innerText(),'合计 ¥342.50');
       assert.equal(await loc('[data-invoice^=delete-]').count(),0);
       if(width===1366){
         const path=join(s.dir,'all.zip'),download=p.waitForEvent('download');
@@ -641,6 +720,7 @@ assert seen==[2,4,5] and searches==['UID 1:*','UID 3:*','UID 5:*','UID 6:*'],(se
         await loc('#ivActions a').click();
         const path=join(s.dir,'uploads-'+width+'.zip');await (await download).saveAs(path);
         execFileSync('python3',['-c',"import sys,zipfile; z=zipfile.ZipFile(sys.argv[1]); assert len(z.namelist())==2 and all('交通出行_' in n for n in z.namelist()); assert z.testzip() is None",path]);
+        assert.equal(await loc('#ivCount .ivAmount').innerText(),'合计 ¥137.00');
         await shot('selected');
       }
       if(width===390){

@@ -21,10 +21,19 @@
 .ivSearch:focus-within{outline:2px solid #70bfa4}
 .ivSearch input{min-width:0;flex:1;outline:none!important;border:0;padding:0;box-shadow:none;height:auto;background:transparent}
 .ivFilters>span{margin-left:auto;color:var(--muted);font-size:13px}
-.ivToolbar{background:#f2f7f2;min-height:66px;padding-block:11px}
+#invoiceDesk .ivFiles{overflow:clip}
+.ivToolbar{position:sticky;top:72px;z-index:1;background:#f2f7f2;min-height:66px;padding-block:11px}
+.ivToolbar>.ivLine:first-child{min-width:0}
+/* Match the station header at each width so the totals stay visible on long lists. */
+@media(max-width:880px){.ivToolbar{top:58px}}
+@media(max-width:540px){.ivToolbar{top:56px}}
+@media(max-height:460px){.ivToolbar{position:static}}
+.ivRow :is(input,button,a){scroll-margin-top:220px}
 .ivToolbar label,.ivRow label{display:flex;align-items:center;gap:11px;margin:0;min-width:0;cursor:pointer;font-size:14px;color:var(--text)}
 #invoiceDesk input[type=checkbox]{appearance:auto;width:17px;height:17px;flex:none;accent-color:var(--green);margin:0;cursor:pointer}
-#ivCount{color:var(--green);font-size:13px}
+#ivCount{display:flex;align-items:center;flex-wrap:wrap;gap:2px 14px;color:var(--green);font-size:13px;overflow-wrap:anywhere}
+.ivAmount{font-size:16px;font-variant-numeric:tabular-nums}
+.ivMissing{color:#8a5015;font-weight:600}
 .ivRow{display:grid;grid-template-columns:minmax(0,1fr) 146px 68px 158px;align-items:center;gap:16px;padding:15px 22px;border-top:1px solid var(--line)}
 .ivRow:hover{background:#fafbf8}
 .ivColumns{padding-block:10px;color:var(--muted);font-size:12px}
@@ -82,6 +91,8 @@
  .ivFilters .ivSearch{max-width:100%;flex:1 0 100%;order:3}
  .ivFilters select{max-width:60%}
  .ivFilters>span{font-size:12px}
+ .ivToolbar>.ivLine:first-child{width:100%;display:grid;grid-template-columns:auto minmax(0,1fr)}
+ #ivCount{justify-content:flex-end;text-align:right}
  .ivToolbar #ivActions{display:grid;grid-template-columns:1fr 1fr;width:100%}
  .ivToolbar .btn,.ivFoot .btn{font-size:13px;padding:9px;min-height:40px}
  .ivRow:not(.ivColumns){grid-template-columns:minmax(0,1fr) auto;gap:8px;padding:14px 12px}

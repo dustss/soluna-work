@@ -278,7 +278,7 @@ export function openInvoices(dir,{live,can,initial='',run=worker}){
       "CASE WHEN kind='invoice' AND sentAt IS NULL THEN needsCheck END needsCheck,"+
       "CASE WHEN kind='invoice' AND sentAt IS NULL THEN inFlight END inFlight,"+
       "CASE WHEN type IN ('link','remote') THEN href ELSE '' END href"+where+order+' LIMIT 50 OFFSET ?').all(...args,(page-1)*50);
-    const selectedFields=kind==='other'?'id,bytes,kind,rev,filename':'id,bytes,kind';
+    const selectedFields=kind==='other'?'id,bytes,kind,rev,filename':'id,bytes,kind,amount';
     const selection=totals.count<=limit?query('SELECT '+selectedFields+where+order).all(...args):null;
     const months=query('SELECT substr(received,1,7) month,count(*) count FROM entries GROUP BY month ORDER BY month DESC').all();
     const c=config();
