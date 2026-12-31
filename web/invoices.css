@@ -240,6 +240,19 @@
 .ivAuditLink{text-underline-offset:3px}
 .ivAuditEvidence,.ivAuditWarn{border-radius:12px;background:#f3f7f4;padding:14px;line-height:1.65;font-size:14px}
 .ivAuditEvidence small{margin-left:8px}
+.ivChoices{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin:0;padding:0;border:0;min-width:0}
+.ivChoices label span{word-break:keep-all}
+.ivChoices legend{padding:0;margin-bottom:9px;font-weight:600;font-size:14px}
+.ivForm .ivChoices label{display:flex;align-items:center;gap:7px;cursor:pointer;padding:9px 10px;margin:0;min-height:42px;border-radius:10px;border:1px solid var(--line);font-size:14px;font-weight:500;line-height:1.35}
+.ivChoices label:has(:checked){border-color:var(--green);background:#eff8f3;color:var(--green)}
+.ivChoices label:has(:focus-visible){outline:2px solid var(--green);outline-offset:2px}
+.ivForm .ivChoices input{appearance:auto;margin:0;flex:none;width:16px;height:16px;min-width:16px;padding:0;accent-color:var(--green)}
+.ivChoices label:last-child:nth-of-type(odd){grid-column:1/-1}
+.ivForm:has(.ivChoices) .ivFoot{position:sticky;bottom:0;padding:8px 0;background:var(--paper,#fff);border-top:1px solid var(--line);z-index:1}
+.ivForm .ivChoices+p{margin:-6px 0 0;font-size:12px}
+@media(max-width:480px){
+ .ivForm .ivChoices label{font-size:13px;padding:8px;gap:6px}
+}
 .ivAuditEvidence ul{margin:10px 0;padding-left:20px}
 .ivAuditEvidence li+li,.ivAdvice .ivLine,.ivAuditWarn label.ivOpt{margin-top:8px}
 .ivAuditWarn{background:#fff4e3}

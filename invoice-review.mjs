@@ -6,8 +6,18 @@ const hash=x=>createHash('sha256').update(JSON.stringify(x)).digest('hex');
 const version=1;
 const levels=['normal','explain','high','block'];
 const decisions=['pending','approved','hold','excluded'];
+// A decision records the operator's choice. The risk/reasons columns are the
+// automatic findings at that time, including for choices made before this UI.
+const choices=new Map([
+  ['approved',['normal','approved','人工确认可报销']],
+  ['explain',['explain','pending','人工标为待核实']],
+  ['high',['high','pending','人工标为高风险']],
+  ['block',['block','pending','人工标为建议拦截']],
+  ['hold',['explain','hold','人工标为待补材料']],
+  ['excluded',['block','excluded','人工确认不予报销']]
+]);
 function eligible(a){
-  return a.state==='approved'||(a.state==='pending'&&a.risk==='normal'&&!a.stale);
+  return a.state==='approved'||(a.state==='pending'&&a.risk==='normal');
 }
 const fallback='PDF 解析进程超时或中断，请核对原件并重新审核。';
 const sceneOptions=['日常办公','差旅出行','员工用餐','客户接待','员工福利','活动物资','其他用途'];
@@ -87,7 +97,7 @@ export function openReview(db,{profile,inspect,live,advise}){
   function snapshot(){
     const {key}=context();
     const rows=q("SELECT e.id,e.rev,e.issued,e.amount,e.number,a.record,a.facts,a.checked,"+
-      "d.seq,d.at,d.actor,d.decision,d.note,d.basis FROM entries e LEFT JOIN invoice_evidence a "+
+      "d.seq,d.at,d.actor,d.decision,d.note FROM entries e LEFT JOIN invoice_evidence a "+
       "ON a.item=e.id AND a.revision=e.rev AND a.profile=? LEFT JOIN invoice_decisions d "+
       "ON d.seq=(SELECT max(seq) FROM invoice_decisions WHERE item=e.id) WHERE e.kind='invoice' ORDER BY e.id").all(key);
     const numbers=new Map(),orders=new Map(),bodies=new Map(),out=new Map();
@@ -115,19 +125,23 @@ export function openReview(db,{profile,inspect,live,advise}){
       }
       if(matches.length>1)warn(row.number.length===20?3:1,'发现相同票号，请核对原票、发票代码和报销台账。');
       const peers=[...new Set([...matches,...similar])].filter(id=>id!==row.id);
-      const risk=facts?levels[severity]:'waiting';
-      const basis=hash([row.record,row.id,row.rev,risk,peers]);
-      const valid=!!facts&&row.basis===basis;
-      out.set(row.id,{risk,reasons,peers:peers.slice(0,20),tags:facts?.tags||[],tips:facts?.tips||[],checked:row.checked,
-        state:valid?row.decision:'pending',note:valid?row.note:'',at:valid?row.at:null,actor:valid?row.actor:null,
-        stale:!!row.seq&&!valid,revision:hash([basis,row.seq]),basis});
+      const autoRisk=facts?levels[severity]:'waiting';
+      const basis=hash([row.record,row.id,row.rev,autoRisk,peers]);
+      // Bind manual priority to the archived item (immutable, non-reused id).
+      // A fresh scan changes the revision guard, never the user's decision.
+      const manual=choices.get(row.decision);
+      const [risk,state,reason]=manual||[autoRisk,'pending'];
+      out.set(row.id,{risk,state,manual:!!manual,autoRisk,autoReasons:reasons,reasons:manual?[reason]:reasons,
+        peers:peers.slice(0,20),tags:facts?.tags||[],tips:facts?.tips||[],checked:row.checked,
+        note:manual?row.note:'',at:manual?row.at:null,actor:manual?row.actor:null,
+        revision:hash([basis,row.seq]),basis});
     }
     return out;
   }
   function filters(params,kind){
     const risk=params.get('risk')||'all',decision=params.get('decision')||'all';
     check(risk==='all'||kind==='invoice'&&[...levels,'waiting'].includes(risk),'风险等级无效');
-    check(decision==='all'||kind==='invoice'&&[...decisions,'eligible','attention'].includes(decision),'确认状态无效');
+    check(decision==='all'||kind==='invoice'&&[...decisions,'eligible','attention','manual'].includes(decision),'确认状态无效');
     const reviews=kind==='other'?new Map():snapshot();
     const counts={},statuses={},ids=[];
     return {
@@ -136,6 +150,7 @@ export function openReview(db,{profile,inspect,live,advise}){
           const a=reviews.get(id);
           if(!a)continue;
           const keys=['all',a.state];
+          if(a.manual)keys.push('manual');
           if(eligible(a))keys.push('eligible');
           else if(a.state==='pending'&&a.risk!=='waiting')keys.push('attention');
           const r=risk==='all'||risk===a.risk,s=keys.includes(decision);
@@ -197,16 +212,16 @@ export function openReview(db,{profile,inspect,live,advise}){
       requireThat(typeof response?.advice==='string'&&response.advice.trim(),'未获得有效建议，请自行核对。',502);
       return {advice:response.advice.slice(0,400)};
     }
-    check(p.action==='auditDecision'&&p.confirmed===true&&decisions.includes(p.decision)&&Number.isSafeInteger(p.asUser),'请确认本次审核结论。');
+    check(p.action==='auditDecision'&&p.confirmed===true&&(p.decision==='pending'||choices.has(p.decision))&&
+      Number.isSafeInteger(p.asUser),'请选择有效的报销合规分类。');
     const note=typeof p.note==='string'?p.note.trim():'';
     check(note.length<=500,'审核说明须在 500 字内。');
-    check(note||p.decision==='approved'&&record.risk==='normal','请填写实际用途或本次审核依据。');
     verify();
     db.exec('BEGIN IMMEDIATE');
     try{
       current();
       q('INSERT INTO invoice_decisions(item,basis,actor,at,decision,note,risk,reasons) VALUES(?,?,?,?,?,?,?,?)')
-        .run(p.id,record.basis,p.asUser,stamp(),p.decision,note,record.risk,JSON.stringify(record.reasons));
+        .run(p.id,record.basis,p.asUser,stamp(),p.decision,note,record.autoRisk,JSON.stringify(record.autoReasons));
       db.exec('COMMIT');
     }catch(e){db.exec('ROLLBACK');throw e}
     return {ok:true};

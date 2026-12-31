@@ -57,7 +57,8 @@ const invoicePage=(()=>{
     }
     const risks={all:'全部税务风险',block:'建议拦截',high:'高风险',explain:'待核实',normal:'未见异常',waiting:'审核中'};
     const decisions={all:'全部确认状态',pending:'未确认',approved:'确认可报销',hold:'待补材料',excluded:'不予报销'};
-    const statusFilters={all:'全部审核状态',eligible:'可报销',attention:'待人工复核',approved:'已确认可报销',hold:'待补材料',excluded:'不予报销'};
+    const statusFilters={all:'全部审核状态',eligible:'可报销',attention:'待人工复核',manual:'已人工调整',approved:'已确认可报销',hold:'待补材料',excluded:'不予报销'};
+    const classifications={approved:'未见异常 · 可报销',explain:'待核实',high:'高风险',block:'建议拦截',hold:'待补材料',excluded:'不予报销'};
     const badge=r=>'<span class="ivRisk '+r+'">'+risks[r]+'</span>';
     function auditBar(d){
       if(kind!=='invoice')return '';
@@ -72,10 +73,20 @@ const invoicePage=(()=>{
     function auditRow(r){
       const a=r.audit;
       if(!a)return '';
-      const status=a.stale?'需重新确认':a.state==='pending'&&a.risk==='normal'?'可正常报销':decisions[a.state];
+      const status=a.state!=='pending'?decisions[a.state]:a.risk==='normal'?'可正常报销':a.risk==='waiting'?'':'待人工复核';
+      const summary=a.manual?'人工调整 · '+time(a.at):a.risk==='normal'&&a.tips.length?'税务提示 · '+esc(a.tips[0]):
+        esc(a.reasons[0])+(a.reasons.length>1?' <b>另 '+(a.reasons.length-1)+' 项</b>':'');
       return '<div class="ivAuditRow">'+badge(a.risk)+'<span class="ivVerdict '+a.state+'">'+status+'</span>'+
-        '<span class="ivReason">'+(a.risk==='normal'&&a.tips.length?'税务提示 · '+esc(a.tips[0]):esc(a.reasons[0]))+(a.reasons.length>1?' <b>另 '+(a.reasons.length-1)+' 项</b>':'')+'</span>'+
-        button(a.state==='pending'&&a.risk!=='normal'?'审核':'查看审核','audit-'+r.id,null,'outline',a.risk==='waiting')+'</div>';
+        '<span class="ivReason">'+summary+'</span>'+button('调整分类','audit-'+r.id,null,'outline',a.risk==='waiting')+'</div>';
+    }
+    function auditChoices(audit){
+      const selected=audit.manual?(audit.state==='pending'?audit.risk:audit.state):'';
+      const options={...classifications};
+      if(audit.manual)options.pending='恢复自动判断 · '+risks[audit.autoRisk];
+      return '<fieldset class="ivChoices"><legend>报销合规分类</legend>'+
+        Object.entries(options).map(([key,label])=>'<label><input type="radio" name="decision" value="'+key+'" required'+
+          (key===selected?' checked':'')+'><span>'+label+'</span></label>').join('')+'</fieldset>'+
+        '<p>以人工分类为准，自动重审不会覆盖。保存后不会发送邮件或入账。</p>';
     }
     async function auditDialog(r){
       const audit=r.audit,base={id:r.id,auditRevision:audit.revision};
@@ -85,33 +96,33 @@ const invoicePage=(()=>{
         if(!current()||!h)return;
         const file=(id,label)=>'<a class="ivAuditLink" download href="'+a([id],false)+'">'+esc(label)+'</a>';
         const history=h.rows.length?'<details class="ivTrail"><summary>人工记录 · 最近 '+h.rows.length+' 次</summary>'+
-          h.rows.map(x=>'<div><b>'+decisions[x.decision]+' · '+risks[x.risk]+'</b><small>'+time(x.at)+' · '+
-            esc(x.actor===who?(me.name||'本人'):'审核人 #'+x.actor)+'</small><p>'+esc(x.note||'未附说明')+'</p>'+
-            '<small>'+esc(x.reasons.join(' '))+'</small></div>').join('')+'</details>':'';
+          h.rows.map(x=>'<div><b>'+(x.decision==='pending'?'恢复自动判断':classifications[x.decision])+'</b><small>'+
+            time(x.at)+' · '+esc(x.actor===who?(me.name||'本人'):'审核人 #'+x.actor)+'</small>'+
+            (x.note?'<p>'+esc(x.note)+'</p>':'')+'<small>当时自动判断 · '+risks[x.risk]+'　'+
+            esc(x.reasons.join(' '))+'</small></div>').join('')+'</details>':'';
         const helper=h.scenes.length?'<details class="ivAdvice"><summary>AI 辅助核对税务材料</summary>'+
           '<p>仅向 DeepSeek 发送所选场景、费用类型标签、风险等级及有无相近票据。建议供参考，不改变审核记录。</p>'+
           '<div class="ivLine"><select name="scene" aria-label="实际用途场景">'+h.scenes.map(s=>'<option>'+esc(s)+'</option>').join('')+
           '</select>'+button('获取建议','askAudit',null,'outline')+'</div><p role="status"></p></details>':'';
+        const automatic=badge(audit.autoRisk)+'<small>自动判断 · '+time(audit.checked)+'</small>';
         const form=modal('税务风险审核','<div class="ivAuditHead">'+file(r.id,r.filename)+'<p>档案 #'+r.id+
           ' · 开票日 '+esc(r.issued||'待核对')+' · '+(r.amount?'¥'+esc(r.amount):'金额待核对')+'</p></div>'+
-          '<div class="ivAuditEvidence">'+badge(audit.risk)+'<small>自动审核 · '+time(audit.checked)+'</small>'+
-          '<ul>'+audit.reasons.map(v=>'<li>'+esc(v)+'</li>').join('')+'</ul>'+
+          auditChoices(audit)+
+          '<details class="ivAuditEvidence"'+(audit.manual?'':' open')+'><summary>'+
+          (audit.manual?'查看自动判断 · 仅供参考</summary>'+automatic:automatic+'</summary>')+
+          '<ul>'+audit.autoReasons.map(v=>'<li>'+esc(v)+'</li>').join('')+'</ul>'+
           (audit.tips.length?'<div class="ivTaxTips"><b>税务与留档提示</b><p>'+audit.tips.map(esc).join('</p><p>')+'</p></div>':'')+
           (audit.peers.length?'<p>相近原票　'+audit.peers.map(i=>file(i,'下载 #'+i)).join('　')+'</p>':'')+
           (h.trip?.length?'<details><summary>相近开票日的差旅票据</summary><p>请按实际行程核对，开票日期可能晚于出行。</p>'+
            h.trip.map(t=>'<div>'+file(t.id,t.issued+' · '+t.category+' · ¥'+t.amount)+'</div>').join('')+'</details>':'')+
-          '<p>仅核对票面和归档数据。未联网验真，无法确认实际付款、红冲状态或账外报销。</p></div>'+
-          (audit.stale?'<p class="ivProblem">审核依据已变化，原结论仅供追溯，请重新确认。</p>':'')+
-          history+helper+'<label>人工结论<select name="decision" required><option value="">请选择</option>'+
-          Object.entries(decisions).filter(([k])=>k!=='all'&&(k!=='pending'||audit.state!=='pending')).map(([k,v])=>
-            '<option value="'+k+'">'+(k==='pending'?'撤回确认':v)+'</option>').join('')+'</select></label>'+
-          '<label>审核说明<textarea rows="3" maxlength="500" name="note" placeholder="填写业务用途、凭证依据或暂缓原因"></textarea></label>'+
-          '<p>保存后仍保留原风险等级。确认可报销仅记录审核意见，不触发付款、发信或入账。</p>',
-          '保存人工结论',async f=>{
-            const decision=f.elements.decision.value,note=f.elements.note.value.trim();
-            if(!note&&(decision!=='approved'||audit.risk!=='normal'))throw Error('请填写实际用途或本次审核依据。');
-            await changed('auditDecision',{...base,decision,note,confirmed:true},'已保存人工审核记录');
+          '<p>仅核对票面和归档数据。未联网验真，无法确认实际付款、红冲状态或账外报销。</p></details>'+
+          history+helper,'保存分类',async f=>{
+            const decision=f.elements.decision.value;
+            await changed('auditDecision',{...base,decision,confirmed:true},decision==='pending'?'已恢复自动判断':'已保存人工分类');
           });
+        const submit=form.querySelector('[type=submit]');
+        submit.disabled=true;
+        form.querySelector('.ivChoices').onchange=()=>{submit.disabled=saving};
         const ask=form.querySelector('[data-invoice=askAudit]');
         if(ask)ask.onclick=async()=>{
           const msg=form.querySelector('.ivAdvice [role=status]');
@@ -126,7 +137,7 @@ const invoicePage=(()=>{
     function auditWarnings(r){
       if(!r.warnings?.length)return '';
       return '<div class="ivAuditWarn"><details'+(r.attention?' open':'')+'><summary>税务审核提醒 · '+r.warnings.length+' 份</summary>'+
-        '<div class="ivList">'+r.warnings.map(w=>'<p><b>#'+w.id+' · '+risks[w.risk]+' · '+decisions[w.state]+'</b> '+
+        '<div class="ivList">'+r.warnings.map(w=>'<p><b>#'+w.id+' · '+risks[w.risk]+' · '+(w.state==='pending'?'待复核':decisions[w.state])+'</b> '+
           esc(w.filename)+'<br>'+esc(w.reason)+'</p>').join('')+'</div></details>'+
         (r.attention?'<label class="ivOpt"><input required type="checkbox" name="riskAck">我已核对以上风险，仍需转发原票</label>':'')+'</div>';
     }
@@ -185,7 +196,7 @@ const invoicePage=(()=>{
           '<button type="button" data-invoice="state-'+k+'" aria-pressed="'+(state===k)+'">'+label+
           ' <b>'+(k==='all'?d.counts.other:d.states[k]||0)+'</b></button>').join('')+'</div>'+
         button('自动取票','preferences','Settings','outline')+'</div>':'';
-      const hint=kind==='invoice'?'按票面与归档记录初筛税务风险。未见异常的因公支出可正常报销，无需逐张确认。已发送仅指发件服务器已接收。':
+      const hint=kind==='invoice'?'可直接调整报销合规分类，人工分类优先。未见异常的因公支出可正常报销。已发送仅指发件服务器已接收。':
         kind==='other'?(d.processing?'正在识别和处理取票入口…':'二维码在本地识别。可在「自动取票」核对抬头、授权网站。删除来源不会删除已归档的发票。'):
         '全选可打包下载两类文件及链接文本。批量发送只支持电子发票。';
       const history=d.deliveries.map(log=>'<div class="ivLog"><div><b>'+esc(log.recipient)+'</b><small>'+time(log.at)+'</small></div>'+
@@ -277,8 +288,8 @@ const invoicePage=(()=>{
       const r=await post(action,fields);
       if(!r||!current())return;
       if(nextKind){kind=nextKind;delivery=state=risk=decision='all'}
-      // Keep the selection when correcting amounts if reload can refresh every selected row.
-      if(action!=='edit'||nextKind||fields.kind!=='invoice'||!data.selection)chosen.clear();
+      // Refresh the selection against the full filtered result after edits or risk changes.
+      if(!data.selection||nextKind||!(action==='auditDecision'||action==='edit'&&fields.kind==='invoice'))chosen.clear();
       close();await reload();notify(message);
     }
     const hex=bytes=>Array.from(new Uint8Array(bytes),v=>v.toString(16).padStart(2,'0')).join('');
