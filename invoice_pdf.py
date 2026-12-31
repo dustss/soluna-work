@@ -80,7 +80,7 @@ def fields(text, filename):
     hint = re.search(r"电子发票|增值税.*发票|电子普通发票|电子专用发票", head)
     named = re.search(r"发票|(?:^|[_-])(?:dzfp|invoice|dzinvoice)|^fp[_-]", base)
     if not strong and not (hint and date_label and "价税合计" in t):
-        return {"kind":"other","rule":"PDF 待核对" if named or not t else "其他 PDF"}
+        return {"kind":"other","rule":"PDF 待核对" if named or not t else "其他 PDF","noText":not t}
     raw = re.sub(r"[ \t]", "", norm)
     dates = re.findall(r"(20\d\d)(?:年|[./-])(\d{1,2})(?:月|[./-])(\d{1,2})日?", t)
     explicit = re.search(r"开票日期[:：]?(20\d\d)(?:年|[./-])(\d{1,2})(?:月|[./-])(\d{1,2})日?", t)

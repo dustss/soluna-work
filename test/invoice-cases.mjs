@@ -472,11 +472,36 @@ sys.path.insert(0,str(Path.cwd()))
 from unittest.mock import patch
 from invoice_content import Body
 from invoice_sources import classify, host_of, route, request, Stop, Page, fetch, STORE
-from invoice_decode import buyer
+from invoice_decode import buyer, buyer_details
+from invoice_sources import suggest, save_pdf
+from invoice_pdf import fields
+from unittest.mock import Mock
 tax='T'*18
 sample='购买方信息 名称：测试购方有限公司 统一社会信用代码/纳税人识别号：'+tax+' 销售方信息 名称：销售公司'
 assert buyer(sample)==('测试购方有限公司',tax)
 assert buyer(sample.replace('购买方','销售方')) is None
+# Only older records carry a clear buyer, after a damaged document.
+def read_doc(n):
+    if n==23: raise ValueError()
+    return sample if n>=34 else '电子发票'
+expected=dict(title='测试购方有限公司',tax=tax,evidence=6)
+assert buyer_details(list(range(40)),read_doc)==expected
+assert not buyer_details([34,34],read_doc)
+assert not buyer_details([0,1,2],lambda n:sample.replace(tax,'X'*18) if n==2 else sample)
+db=Mock()
+db.execute.return_value=[{'sha':format(i,'064x')} for i in range(40)]
+with patch('invoice_sources.inspect_file',return_value=expected) as inspect:
+    assert suggest(db)==expected
+    assert inspect.call_count==1 and len(inspect.call_args.kwargs['paths'])==40
+with patch('invoice_sources.inspect_file',return_value={'error':'timeout'}):
+    assert suggest(db)['incomplete'] and not suggest(db)['tax']
+assert fields('','test.pdf')['noText']
+assert not fields('交易记录','test.pdf')['noText']
+for outcome,reason in [('ignored','此前已删除'),('noText','未能读取 PDF 文字'),('notInvoice','未找到足够的发票字段')]:
+    with patch('invoice_content.pdf_result',return_value={'kind':'other','ignored':outcome=='ignored','noText':outcome=='noText'}):
+        try: save_pdf(db,{},b'%PDF-1.4 ... %%EOF')
+        except Stop as e: assert reason in str(e)
+        else: raise AssertionError('unexpected filing')
 site='merchant.example.test'
 url='https://'+site+'/invoice/view'
 for bad in ['http://merchant.example.test/','https://a:b@example.test/', 'https://127.0.0.1/',

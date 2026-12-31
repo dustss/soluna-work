@@ -290,7 +290,9 @@ def upload_pdf(db, data, job, origin=None):
     name=safe_name(job["name"])
     result=pdf_result(db,data,name,from_mail=origin is not None)
     if origin is not None and result.get("kind")!="invoice":
-        return {"error":"notInvoice"}
+        if result.get("ignored"):
+            return {"error":"ignored"}
+        return {"error":"noText" if result.get("noText") else "notInvoice"}
     with db:
         db.execute("BEGIN IMMEDIATE")
         # A platform may issue two distinct PDF exports of one invoice. Never
@@ -322,7 +324,7 @@ def pdf_result(db, data, name, from_mail=False):
         # over all of the other attachments in this message.
         return dict(current)
     if from_mail and ignored(db,digest):
-        return {"kind":"other"}
+        return {"kind":"other","ignored":True}
     with tempfile.NamedTemporaryFile(dir='pdf') as tmp:
         tmp.write(data)
         tmp.flush()

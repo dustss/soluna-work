@@ -21,6 +21,25 @@ def buyer(text):
     return match.groups() if match else None
 
 
+def buyer_details(paths, read_text):
+    # Load the PDF reader once in the resource-limited process. An interrupted
+    # batch must never turn partial evidence into an apparently unique buyer.
+    pairs = set()
+    count = 0
+    for path in dict.fromkeys(paths[:40]):
+        try:
+            candidate = buyer(read_text(path))
+        except Exception:
+            continue
+        if candidate:
+            pairs.add(candidate)
+            count += 1
+    if len(pairs) == 1 and count >= 2:
+        title, tax = pairs.pop()
+        return {"title": title, "tax": tax, "evidence": count}
+    return {}
+
+
 def decode(path):
     sys.path.insert(0, str(ROOT / ".local/invoice-qr"))
     import zxingcpp
@@ -46,7 +65,7 @@ if __name__ == "__main__":
         if task["action"] == "buyer":
             sys.path.insert(0, str(ROOT))
             from invoice_pdf import read_text
-            result = {"buyer": buyer(read_text(task["path"]))}
+            result = buyer_details(task["paths"], read_text)
         else:
             result = decode(task["path"])
     except ImportError:

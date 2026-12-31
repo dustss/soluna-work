@@ -55,6 +55,10 @@ const invoicePage=(()=>{
         return '<a class="btn outline ivExternal" href="'+esc(url.href)+'" target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer">'+label+'</a>';
       }catch{return ''}
     }
+    function sourceDetail(r){
+      if(r.detail==='取票网站返回 HTTP 511。')return '取票网站要求网络认证（HTTP 511），请打开原站核对。';
+      return r.detail||'正在等待本地识别。';
+    }
     function row(r){
       const label=({pdf:'PDF',image:'图片',link:'链接',remote:'外图'})[r.type]||
         (r.name.includes('.')?r.name.split('.').pop().toUpperCase().slice(0,4):'文件');
@@ -69,7 +73,7 @@ const invoicePage=(()=>{
       const detail=mark+(r.sentAt?time(r.sentAt)+' · ':'')+(tag?'<em class="'+(warn?'ivCheck':'')+'">'+esc(tag)+'</em>':'')+esc(r.sender)+(r.subject?' · '+esc(r.subject):'');
       const stage=r.stage||'new';
       const source=!isBill&&kind==='other'?'<div class="ivSource"><span class="ivFlag '+(stage==='review'?'':'on')+'">'+stages[stage]+'</span>'+
-        '<small>'+esc(r.detail||'正在等待本地识别。')+(r.site?' · '+esc(r.site):'')+'</small>'+
+        '<small>'+esc(sourceDetail(r))+(r.site?' · '+esc(r.site):'')+'</small>'+
         (r.type==='image'&&r.sourceUrl&&stage!=='done'?external({href:r.sourceUrl},'扫码链接'):'')+
         (r.resultId?'<a class="btn outline" download href="'+a([r.resultId],false)+'">发票原件</a>':
           stage!=='misc'&&stage!=='new'?button('办理','source-'+r.id,null,'outline'):'')+'</div>':'';
@@ -386,7 +390,8 @@ const invoicePage=(()=>{
         const fields=[['title','企业抬头',90],['tax','纳税人识别号',20]].map(([key,label,n])=>
           '<label>'+label+'<input name="'+key+'" maxlength="'+n+'" value="'+esc(p.buyer[key]||'')+'"></label>').join('');
         const hint=p.saved?'已保存的资料仅供本账号办理开票。':p.buyer.evidence?
-          '根据 '+p.buyer.evidence+' 张购买方信息一致的发票建议，请核对后保存。':'未找到唯一、可靠的购方组合，可手动填写。';
+          '根据 '+p.buyer.evidence+' 张购买方信息一致的发票建议，请核对后保存。':
+          p.buyer.incomplete?'本次未能完整读取近期发票，可稍后重试或手动填写。':'未找到唯一、可靠的购方组合，可手动填写。';
         const services=[...available].map(([site,n])=>'<label class="ivOpt"><input type="checkbox" name="site" value="'+esc(site)+'"'+
           (p.sites.includes(site)?' checked':'')+'><span>'+esc(site)+(n?' · '+n+' 项':'')+'</span></label>').join('');
         const form=modal('自动取票','<div class="ivHint">二维码在本地识别。授权网站后，自动读取现有和新邮件的取票链接，下载、核对并归档发票 PDF。访问会将链接参数发给对应网站。不会自动申请开票。</div>'+
@@ -406,7 +411,7 @@ const invoicePage=(()=>{
     }
     function sourceDialog(r){
       const authorized=r.currentAccount&&data.sites.includes(r.site);
-      const info='<div class="ivHint"><b>'+esc(r.filename)+'</b><br>'+esc(r.subject||r.sender)+'<br>'+esc(r.detail||'')+'</div>';
+      const info='<div class="ivHint"><b>'+esc(r.filename)+'</b><br>'+esc(r.subject||r.sender)+'<br>'+esc(sourceDetail(r))+'</div>';
       const item={id:r.id,rev:r.rev};
       const addr=r.sourceUrl?'<p>目标网站　'+esc(new URL(r.sourceUrl).host)+'</p>'+external({href:r.sourceUrl},'打开原站'):'';
       const actions=authorized?button('重新取票','fetch',null,'outline',data.processing||data.collecting)+

@@ -1,5 +1,4 @@
 """Classify archived sources locally. Network work requires an owner-approved site."""
-import collections
 import hashlib
 import http.client
 import ipaddress
@@ -29,10 +28,15 @@ WECHAT = {"weixin.qq.com", "mp.weixin.qq.com", "work.weixin.qq.com"}
 ARCHIVE = "SELECT e.*,w.mail_key,w.intent,w.state,w.link,w.site,w.checked,w.result_id FROM entries e JOIN invoice_work w ON w.item=e.id WHERE e.kind='other' "
 
 
-def inspect_file(action, path):
+def inspect_file(action, path=None, *, paths=()):
+    task = {"action": action}
+    if action == "buyer":
+        task["paths"] = [str(p) for p in paths]
+    else:
+        task["path"] = str(path)
     try:
         child = subprocess.run([sys.executable, "-I", "-B", str(Path(__file__).with_name("invoice_decode.py"))],
-                               input=json.dumps({"action": action, "path": str(path)}).encode(),
+                               input=json.dumps(task).encode(),
                                timeout=9, check=True, capture_output=True)
         return json.loads(child.stdout)
     except (OSError, ValueError, subprocess.SubprocessError):
@@ -40,19 +44,12 @@ def inspect_file(action, path):
 
 
 def suggest(db):
-    pairs = collections.Counter()
-    deadline = time.monotonic() + 15
-    for row in db.execute("SELECT DISTINCT sha FROM entries WHERE kind='invoice' AND type='pdf' ORDER BY id DESC LIMIT 40"):
-        candidate = inspect_file("buyer", file_path("pdf", row["sha"])).get("buyer")
-        if candidate:
-            pairs[tuple(candidate)] += 1
-        if time.monotonic() >= deadline:
-            break
-    if len(pairs) == 1:
-        (title, tax), n = pairs.most_common(1)[0]
-        if n >= 2:
-            return {"title": title, "tax": tax, "evidence": n}
-    return {"title": "", "tax": "", "evidence": 0}
+    rows = db.execute("SELECT DISTINCT sha FROM entries WHERE kind='invoice' AND type='pdf' ORDER BY id DESC LIMIT 40")
+    paths = [file_path("pdf", row["sha"]) for row in rows]
+    result = inspect_file("buyer", paths=paths) if len(paths) >= 2 else {}
+    if result.get("evidence"):
+        return result
+    return {"title": "", "tax": "", "evidence": 0, "incomplete": bool(result.get("error"))}
 
 
 def host_of(link):
@@ -290,7 +287,8 @@ def save_pdf(db, source, data):
         raise Stop("下载内容不是完整的 PDF。")
     result = upload_pdf(db, data, {"name": "在线领取.pdf", "bytes": len(data)}, origin=source)
     if "error" in result:
-        raise Stop({"notInvoice": "PDF 未识别为电子发票，或该文件已被删除。",
+        raise Stop({"notInvoice": "PDF 文字中未找到足够的发票字段，请打开原站核对。",
+                    "noText": "未能读取 PDF 文字，无法核对发票字段。请打开原站查看原件。",
                     "ignored": "此前已删除的文件，未重新归档。",
                     "invoiceConflict": "同票号的日期或金额不一致，请核对原件。"
                    }.get(result["error"], "无法归档这份 PDF。"))
