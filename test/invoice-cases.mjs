@@ -9,6 +9,7 @@ import {openVerification,interpretCheck,checkSignature} from '../invoice-verify.
 import {createHash,randomBytes,createCipheriv} from 'node:crypto';
 import {readFileSync,writeFileSync,existsSync,readdirSync} from 'node:fs';
 import {site} from '../wecom/suite.mjs';
+import {today} from '../db.mjs';
 import {createServer,request} from 'node:http';
 import {once} from 'node:events';
 import {splitMail,openInvoices} from '../invoices.mjs';
@@ -615,14 +616,16 @@ for changed in [form.replace('/invoice/issue','https://x.test/invoice/issue'), f
     assert.equal((await list('?kind=other&state=pending')).count,0);
   });
   const buyer={title:'测试企业有限公司',tax:'91'+'0'.repeat(15)+'A'};
-  function doc(index,line,amount='68.50',name=buyer.title){
+  function doc(index,line,amount='68.50',name=buyer.title,issued='2026年11月1日'){
     return Buffer.from(['%PDF-1.7','audit','电子发票（普通发票）','发票号码：'+String(index).padStart(20,'7'),
-      '开票日期：2026年11月1日','购买方信息 名称：'+name+' 统一社会信用代码/纳税人识别号：'+(name===buyer.title?buyer.tax:''),
+      '开票日期：'+issued,'购买方信息 名称：'+name+' 统一社会信用代码/纳税人识别号：'+(name===buyer.title?buyer.tax:''),
       '销售方信息 名称：虚构商户有限公司 统一社会信用代码/纳税人识别号：91'+'0'.repeat(15)+'B',
       line,'价税合计（小写）￥'+amount,'%%EOF'].join('\n'));
   }
-  const auditUpload=async(box,index,...args)=>{
-    const v=await box.upload('审核样例'+index+'.pdf',doc(index,...args));
+  const auditUpload=async(box,index,line,amount,name)=>{
+    // Uploads receive today's Beijing timestamp. Keep ordinary cases in that same year.
+    const issued=today().slice(0,4)+'年1月1日';
+    const v=await box.upload('审核样例'+index+'.pdf',doc(index,line,amount,name,issued));
     assert.equal(v.code,200);return v.data.row;
   };
   const buyerSet=async(box,revision=0)=>{
@@ -636,11 +639,11 @@ sys.path.insert(0,str(Path.cwd()))
 from invoice_review import evidence
 from invoice_pdf import fields
 buyer=dict(title='测试企业有限公司',tax='91'+'0'*15+'A')
-def case(item,kind=None,head='测试企业有限公司',tax=buyer['tax'],suffix=''):
+def case(item,kind=None,head='测试企业有限公司',tax=buyer['tax'],suffix='',received='2026-12-25'):
     text='电子发票 发票号码：12345678 开票日期：2026年12月20日\n购买方信息 名称：'+head+' 纳税人识别号：'+tax+'\n销售方信息 名称：商家有限公司 纳税人识别号：91'+'0'*15+'B\n'+item+'\n价税合计（小写）￥72.20\n'+suffix
     f=fields(text,'餐饮.pdf')
     if kind:assert f['category']==kind,f
-    return evidence(text,dict(f,received='2026-12-25'),buyer)
+    return evidence(text,dict(f,received=received),buyer)
 assert case('*交通运输服务*客运服\n务费\n快递','交通出行')['level']==0
 assert case('*物流服务*快递','物流快递')['level']==0
 assert case('*纸制品*纸袋\n*美容护肤品*防晒','美容护肤')['level']==2
@@ -649,6 +652,7 @@ assert case('*生产生活服务*配送服务','配送服务')['level']==0
 assert case('*生产生活服务*住宿费','住宿')['level']==0
 food=case('*生产生活服务*餐饮','餐饮')
 assert food['level']==0 and any('不得抵扣' in tip for tip in food['tips'])
+assert case('*生产生活服务*餐饮',received='2027-01-01')['level']==1
 assert case('*电信服务*话费',suffix='账期 202512-202609')['level']==1
 assert case('*服装*羽绒服')['level']==2
 assert case('*水果*水果\n*肉及肉制品*肉类')['level']==2
