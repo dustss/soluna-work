@@ -457,7 +457,8 @@ test('企微保持登录只接受扫码前的同源选择，普通登录、链�
   const row=s.get('SELECT * FROM wx_remembered JOIN sessions USING(digest)');
   assert.equal(row.digest,saved.sid);
   assert.equal(row.absoluteUntil-row.expires,30*day-12*hour);
-  assert.equal(row.idleUntil-row.expires,7*day-12*hour);
+  assert.equal(row.idleUntil,row.absoluteUntil);
+  assert.equal((await http('/api/state',null,ordinary.cookie,false,{'X-Soluna-Active':'1'})).cookies.length,0);
   const past=Date.now()-hour;
   s.run('UPDATE sessions SET expires=? WHERE person=?',past,row.person);
   assert.equal((await http('/api/state',null,ordinary.cookie)).code,401);
@@ -474,29 +475,85 @@ test('企微保持登录只接受扫码前的同源选择，普通登录、链�
   assert.equal(count(s,'wx_remembered'),0);
   assert.equal((await http('/api/state',null,saved.cookie)).code,401);
 });
-test('企微保持登录仅在使用时延长闲置期限，7 天未用或满 30 天后失效',async t=>{
+test('企微保持登录仅在前台请求成功后同步续期 30 天，保留短期授权复核',async t=>{
   const {s}=await armed(t),{http}=await serve(t,s);
   const {cookie,sid}=await browserLogin(http);
   const now=Date.now(),limit=now+4*day;
-  const use=()=>http('/api/state',null,cookie,false,{'X-Soluna-Active':'1'});
+  const active={'X-Soluna-Active':'1'};
+  const use=()=>http('/api/state',null,cookie,false,active);
   const row=()=>s.get('SELECT * FROM wx_remembered JOIN sessions USING(digest) WHERE digest=?',sid);
-  s.run('UPDATE wx_remembered SET idleUntil=?,absoluteUntil=? WHERE digest=?',now+day,limit,sid);
-  assert.equal((await http('/api/state?v=poll',null,cookie)).code,200);
-  assert.equal(row().idleUntil,now+day);
-  assert.equal((await use()).code,200);
-  assert.equal(row().idleUntil,limit);
+  const checkRefresh=async()=>{
+    const before=Date.now();
+    const r=await use();
+    assert.equal(r.code,200);
+    assert.equal(r.cookies.length,1);
+    assert(r.cookies[0]===cookie+'; HttpOnly; SameSite=Strict; Path=/; Secure; Max-Age=2592000');
+    const saved=row();
+    assert.equal(saved.idleUntil,saved.absoluteUntil);
+    assert(saved.idleUntil>=before+30*day&&saved.idleUntil<=Date.now()+30*day);
+  };
+  const short=row().expires;
+  s.run('UPDATE wx_remembered SET idleUntil=?,absoluteUntil=? WHERE digest=?',limit,limit,sid);
+  for(const [path,headers,code] of [
+    ['/api/state?v=poll',{},200],['/api/state',{...active,'X-Soluna':'0'},200],['/api/unknown',active,404]
+  ]){
+    const r=await http(path,null,cookie,false,headers);
+    assert.equal(r.code,code);
+    assert.equal(r.cookies.length,0);
+    assert.equal(row().idleUntil,limit);
+  }
+  await checkRefresh();
+  assert.equal(row().expires,short);
   s.run('UPDATE sessions SET expires=? WHERE digest=?',now-hour,sid);
   s.run('UPDATE wx_remembered SET idleUntil=?,absoluteUntil=? WHERE digest=?',now+hour,now+hour,sid);
-  assert.equal((await use()).code,200);
+  await checkRefresh();
   assert.equal(row().expires,now+hour);
   for(const cap of [now,now+day]){
     s.run('UPDATE sessions SET expires=? WHERE digest=?',now-hour,sid);
     s.run('UPDATE wx_remembered SET idleUntil=?,absoluteUntil=? WHERE digest=?',now,cap,sid);
-    assert.equal((await use()).code,401);
+    const r=await use();
+    assert.equal(r.code,401);
+    assert.equal(r.cookies.length,0);
   }
   rememberedLogins(s).purge(Date.now());
   assert(!row());
   assert(!s.get('PRAGMA foreign_key_check'));
+});
+test('企微保持登录兼容旧版有效记录，持续使用可跨月续期，连续 30 天未用才失效',async t=>{
+  const {s,go,session}=await setup(t),w=await go();
+  const start=Date.now();
+  t.mock.timers.enable({apis:['Date'],now:start});
+  const saved=rememberedLogins(s,w);
+  const row=sid=>s.get('SELECT * FROM wx_remembered WHERE digest=?',sid);
+  for(const sid of ['using','expired','revoked','rebound']){
+    session(w,1,sid,'owner');
+    saved.save(sid,start);
+    s.run('UPDATE wx_remembered SET idleUntil=? WHERE digest=?',sid==='expired'?start:start+7*day,sid);
+  }
+  s.run("UPDATE sessions SET expires=0 WHERE digest='revoked'");
+  s.run("UPDATE wx_remembered SET bindingVersion='old' WHERE digest='rebound'");
+  let checks=0;
+  const live=rememberedLogins(s,{...w,recheck:async id=>{assert.equal(id,1);checks++}});
+  assert.equal(row('using').idleUntil,start+30*day);
+  assert.equal(row('expired').idleUntil,start);
+  for(const sid of ['revoked','rebound']){
+    assert.equal(row(sid).idleUntil,start+7*day);
+    assert(!live.touch(sid,start+1));
+  }
+  for(const d of [8,29,35,60,89,118]){
+    t.mock.timers.setTime(start+d*day);
+    live.purge(Date.now());
+    await live.renew('using');
+    assert(live.touch('using',Date.now()));
+    assert.equal(row('using').idleUntil,Date.now()+30*day);
+    assert.equal(row('using').absoluteUntil,row('using').idleUntil);
+  }
+  t.mock.timers.setTime(start+148*day);
+  await live.renew('using');
+  assert.equal(checks,6);
+  assert(!live.touch('using',Date.now()));
+  live.purge(Date.now());
+  assert(!row('using'));
 });
 test('企微保持登录复核成员和范围，禁用、撤权、修改角色或复核中退出都不能恢复',async t=>{
   const {s,build}=await armed(t),{http}=await serve(t,s);
@@ -608,18 +665,17 @@ if(process.env.STATION_TEST_PLAYWRIGHT)test('企微保持登录在 Chrome 关窗
       const keep=page.getByRole('checkbox',{name:'在此设备保持登录'});
       if(step==='logout'){
         await keep.waitFor();
-        assert(!await keep.isChecked());
+        assert(await keep.isChecked());
         assert.equal((await ctx.cookies(site)).filter(c=>c.name==='__Host-sid').length,0);
         continue;
       }
       if(step==='login'){
-        assert(!await keep.isChecked());
+        assert(await keep.isChecked());
         for(const width of [320,390,1366]){
           await page.setViewportSize({width,height:800});
           assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
           assert((await keep.boundingBox()).width>=16);
         }
-        await keep.check();
         await page.locator('[data-a=wecomLogin]').click();
       }
       const profile=page.locator('[data-a=profile]:visible').first();
@@ -630,9 +686,14 @@ if(process.env.STATION_TEST_PLAYWRIGHT)test('企微保持登录在 Chrome 关窗
       assert(sid?.secure&&sid.httpOnly&&sid.sameSite==='Strict'&&sid.expires*1000>Date.now()+29*day);
       assert(!await page.evaluate(()=>document.cookie.includes('__Host-sid')));
       if(step==='login'){
-        // Advance the authorization window only. The saved browser has not hit its idle limit.
+        // Reopen with one hour left on both sides. Chrome must receive a fresh 30-day cookie.
+        const until=Date.now()+hour;
+        await ctx.addCookies([{...sid,expires:Math.floor(until/1000)}]);
+        assert((await ctx.cookies(site)).find(c=>c.name===sid.name).expires*1000<=until);
+        s.run('UPDATE wx_remembered SET idleUntil=?,absoluteUntil=? WHERE digest=?',until,until,hash(sid.value));
         s.run('UPDATE sessions SET expires=? WHERE digest=?',Date.now()-hour,hash(sid.value));
       }else{
+        assert(s.get('SELECT idleUntil FROM wx_remembered WHERE digest=?',hash(sid.value)).idleUntil>Date.now()+29*day);
         await profile.click();
         await page.getByText(/已开启保持登录/).waitFor();
         await page.locator('[data-a=logout]').click();
@@ -686,7 +747,10 @@ if(process.env.STATION_TEST_PLAYWRIGHT)test('Offline Chrome: PC owner sync and m
         return route.fulfill({contentType:'text/html',body:'<script>location.replace('+JSON.stringify(back.href)+')</script>'});
       });
       await page.goto(site+'/?entry='+(mobile?'new':'sent'),{waitUntil:'commit'});
-      if(!mobile)await page.locator('[data-a=wecomLogin]').click();
+      if(!mobile){
+        await page.locator('#keepLogin').uncheck();
+        await page.locator('[data-a=wecomLogin]').click();
+      }
       await page.locator('[data-a=profile]:visible').first().waitFor();
       assert.equal(await page.locator('#wecomPair,input[type=password],[data-a=member]').count(),0);
       if(mobile){

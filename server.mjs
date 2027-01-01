@@ -131,6 +131,7 @@ const types={'/workbench.html':'text/html','/workbench.css':'text/css','/workben
 const digest=v=>createHash('sha256').update(v).digest('hex');
 const sessionName=secure?'__Host-sid':demo?'station-demo'+(port===8732?'':'-'+port):'sid';
 const opts='; HttpOnly; SameSite=Strict; Path=/'+(secure?'; Secure':'');
+const sessionCookieFor=(key,seconds)=>sessionName+'='+key+opts+'; Max-Age='+seconds;
 const clients=new Map();
 function limit(key,max,window=600000){
   const now=Date.now();
@@ -192,7 +193,12 @@ async function decode(req,jsonCap=req.url==='/api/workflows'?524288:65536,formCa
   throw new InputError('无法识别请求内容');
 }
 const server=createServer(async(req,res)=>{
+  let extendLogin;
   const send=(data,status=200)=>{
+    if(extendLogin&&status>=200&&status<300&&!res.hasHeader('Set-Cookie')){
+      // A failed refresh must not turn a completed business action into a retry.
+      try{extendLogin()}catch{console.error('未能延长本次登录')}
+    }
     res.writeHead(status,{'content-type':'application/json; charset=utf-8'});
     res.end(JSON.stringify(data));
   };
@@ -244,7 +250,7 @@ const server=createServer(async(req,res)=>{
         if(member)wx.mark(next,member);
         if(keep)remembered.save(next,now);
       });
-      return sessionName+'='+key+opts+'; Max-Age='+(keep?rememberSeconds:sessionSeconds);
+      return sessionCookieFor(key,keep?rememberSeconds:sessionSeconds);
     };
     const ip=secure?(req.headers['x-real-ip']||req.socket.remoteAddress):req.socket.remoteAddress;
     if(!post&&(path==='/auth/workbench'||path==='/auth/workbench/callback'))
@@ -287,7 +293,7 @@ const server=createServer(async(req,res)=>{
       requireThat(p&&typeof p==='object'&&!Array.isArray(p),'无效的账号请求。',400);
       return p;
     };
-    // Only an explicit same-origin choice can opt in. Links and OAuth
+    // Only the same-origin login form can opt in. Links and OAuth
     // callback parameters never select a persistent session.
     if(post&&path==='/api/wecom/start'){
       requireThat(remembered&&wx.ready(),'企业微信登录暂不可用。',403);
@@ -343,7 +349,7 @@ const server=createServer(async(req,res)=>{
     if(path==='/api/logout'&&post&&(me||remembered?.enabled(sid))){
       staff.discard(sid);
       s.run('DELETE FROM sessions WHERE digest=?',sid);
-      const expired=sessionName+'='+opts+'; Max-Age=0';
+      const expired=sessionCookieFor('',0);
       res.setHeader('Set-Cookie',wx?.panel?[expired,clearFlow,wx.panel.forget(req.headers.cookie||'')]:
         adminId?[expired,clearFlow,clearLink]:expired);
       return send({ok:true});
@@ -359,7 +365,14 @@ const server=createServer(async(req,res)=>{
     if(!me)return send({error:'请登录后继续',demo,accepting:!demo&&!wx?.only&&accepting(s),
       ...(wx?.only?{wecomOnly:true,wecom:wx.ready(),direct}:{}),
       ...(adminId?{adminLogin:true,wecomPair:wx.links.read(req.headers.cookie||'')}:{})},401);
-    if(remembered&&req.headers['x-soluna-active']==='1')remembered.touch(sid,Date.now());
+    if(remembered&&req.method!=='HEAD'&&req.headers['x-soluna']==='1'&&req.headers['x-soluna-active']==='1'
+        &&/^[a-f0-9]{64}$/.test(raw)){
+      // Recheck on response: a slow request may have overlapped a logout.
+      extendLogin=()=>{
+        if(current()?.id===me.id&&remembered.touch(sid,Date.now()))
+          res.setHeader('Set-Cookie',sessionCookieFor(raw,rememberSeconds));
+      };
+    }
     if(path==='/api/invoices'||path==='/api/invoices/download'||path==='/api/invoices/upload'||path==='/api/invoices/upload/status'){
       const verify=()=>requireThat(invoices?.can(current(),sid),'无发票归档权限');
       verify();
@@ -632,7 +645,7 @@ const server=createServer(async(req,res)=>{
         requireThat(!wx?.only||person.localAdmin,'请使用主管理员的密码登录后修改。');
         limit('pw:'+person.id,10);
         const result=await credentialWork(()=>changePassword(s,person,p,current));
-        res.setHeader('Set-Cookie',sessionName+'='+opts+'; Max-Age=0');
+        res.setHeader('Set-Cookie',sessionCookieFor('',0));
         revision++;return send(result);
       }
       if(adminId&&['bindWx','unbindWx','wxManager'].includes(p.action)){

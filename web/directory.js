@@ -27,7 +27,7 @@ const wecomBook=(()=>{
       <small>站内编号 #${id} · ${role(p,acct(id))}</small></div></div>
       <dl class="wxFacts">${fields}</dl>
       <p class="wxOrigin">${ic('RefreshCw')}资料来自企业微信，更新后由平台同步。</p>
-      ${own&&S.remembered?'<p class="wxOrigin">此浏览器已开启保持登录。退出登录后需重新扫码。</p>':''}
+      ${own&&S.remembered?'<p class="wxOrigin">此浏览器已开启保持登录，每次使用自动续期 30 天。退出登录后需重新扫码。</p>':''}
       <div class="wrap wxActions">${profileTasksButton(id)}
       ${own?btn('退出登录','logout','','ghost','LogOut'):''}</div>`);
   }

@@ -1,6 +1,6 @@
 export const sessionSeconds=12*60*60;
 export const rememberSeconds=30*24*60*60;
-const idleMs=7*24*60*60*1000;
+const rememberMs=rememberSeconds*1000;
 
 // sessions.expires is still the short authorization window used throughout
 // the app. Zero is an explicit revocation, never an invitation to renew.
@@ -13,9 +13,16 @@ export function rememberedLogins(s,wx){
     JOIN wx_cutover c ON c.slot=1 AND c.phase='live'
     JOIN wx_binding b ON b.realm=c.realm AND b.person=a.person AND b.member=w.member
     JOIN wx_grant g ON g.scope=w.scope`;
+  // Keep both columns for compatibility. An unexpired legacy browser already
+  // has a 30-day cookie. Honor it, without reviving expired or revoked logins.
+  const matches=`a.digest=r.digest AND b.version=r.bindingVersion AND g.at=r.grantAt`;
+  s.run(`UPDATE wx_remembered AS r SET idleUntil=absoluteUntil
+    WHERE idleUntil>? AND idleUntil<absoluteUntil
+    AND EXISTS(SELECT 1 ${binding} WHERE ${matches} AND a.expires>0)`,Date.now());
   function save(sid,now){
+    const until=now+rememberMs;
     const result=s.run(`INSERT INTO wx_remembered(digest,bindingVersion,grantAt,idleUntil,absoluteUntil)
-      SELECT a.digest,b.version,g.at,?,? ${binding} WHERE a.digest=?`,now+idleMs,now+rememberSeconds*1000,sid);
+      SELECT a.digest,b.version,g.at,?,? ${binding} WHERE a.digest=?`,until,until,sid);
     if(result.changes!==1)throw Error('WeCom binding unavailable');
   }
   function purge(now){
@@ -23,15 +30,18 @@ export function rememberedLogins(s,wx){
       (SELECT 1 FROM wx_remembered r WHERE r.digest=sessions.digest AND r.idleUntil>?))`,now,now);
   }
   function touch(sid,now){
-    // A background poll alone must not keep an unattended browser signed in.
-    s.run(`UPDATE wx_remembered SET idleUntil=min(absoluteUntil,?)
-      WHERE digest=? AND idleUntil>? AND idleUntil<absoluteUntil AND idleUntil<?`,
-      now+idleMs,sid,now,now+idleMs);
+    // Slide the browser and server deadlines together. This cannot lengthen
+    // the separate 12-hour WeCom authorization or skip its next recheck.
+    const until=now+rememberMs;
+    return s.run(`UPDATE wx_remembered AS r SET idleUntil=?,absoluteUntil=?
+      WHERE digest=? AND idleUntil>? AND idleUntil<?
+      AND EXISTS(SELECT 1 ${binding} WHERE ${matches} AND a.expires>?)`,
+      until,until,sid,now,until,now).changes===1;
   }
   function candidate(sid){
     const now=Date.now();
     const row=s.get(`SELECT a.person,a.expires,w.scope,w.member,r.idleUntil ${binding}
-      JOIN wx_remembered r ON r.digest=a.digest AND b.version=r.bindingVersion AND g.at=r.grantAt
+      JOIN wx_remembered r ON ${matches}
       WHERE a.digest=? AND a.expires>0 AND a.expires<=? AND r.idleUntil>?`,sid,now,now);
     if(row&&wx.permits(row,row.person))return row;
   }
