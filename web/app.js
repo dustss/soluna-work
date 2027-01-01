@@ -60,9 +60,19 @@ function show(html,drawer=false){
   document.querySelector('.activeTask')?.classList.remove('activeTask');
   if(dock)app.querySelector(`tr[data-task="${cur}"]`)?.classList.add('activeTask');
 }
+// Keep the 30-second automatic refresh separate from real use of the page.
+let usedSinceRefresh=true;
+for(const event of ['pointerdown','keydown','visibilitychange'])document.addEventListener(event,e=>{
+  if(e.isTrusted&&!document.hidden)usedSinceRefresh=true;
+});
 async function request(path,body,signal){
   if(body instanceof FormData&&uploadLimits.exceeded(body.getAll('files')))throw Error('每批'+uploadLimits.summary+'。');
-  const res=await fetch('/api/'+path,{signal,method:body?'POST':'GET',headers:{'X-Soluna':'1',...(body instanceof FormData?{}:{'Content-Type':'application/json'})},body:body instanceof FormData?body:body?JSON.stringify(body):undefined});
+  const headers={'X-Soluna':'1',...(body instanceof FormData?{}:{'Content-Type':'application/json'})};
+  if(usedSinceRefresh&&!document.hidden){
+    headers['X-Soluna-Active']='1';
+    usedSinceRefresh=false;
+  }
+  const res=await fetch('/api/'+path,{signal,method:body?'POST':'GET',headers,body:body instanceof FormData?body:body?JSON.stringify(body):undefined});
   const obj=await res.json();
   if(res.status===401){login(obj.demo,obj.accepting,'',{direct:obj.direct,wecom:obj.wecom,wecomOnly:obj.wecomOnly,wecomPair:obj.wecomPair,adminLogin:obj.adminLogin});return null}
   if(!res.ok)throw Object.assign(Error(obj.error||'请求未完成'),{status:res.status});return obj;
@@ -75,9 +85,9 @@ const entryViews={
   dayDone:{range:'assigned',stage:'done',focus:{label:'我今天完成的',matches:t=>t.owner===me.id&&t.finished.startsWith(date())}}
 };
 const currentEntry=()=>location.pathname==='/'?stationEntry(new URLSearchParams(location.search)):'';
-function wecomStart(){
+function wecomEntryQuery(){
   const entry=currentEntry();
-  return '/auth/wecom'+(entry?'?entry='+encodeURIComponent(entry):'');
+  return entry?'?entry='+encodeURIComponent(entry):'';
 }
 async function refresh(quiet=false,followLink=false){
   const n=++seq;
@@ -323,7 +333,16 @@ async function act(a,id){
       f.returnToList=!cur;
       return;
     }
-    case 'wecomLogin':return location.assign(wecomStart());
+    case 'wecomLogin':{
+      if(!$('#keepLogin')?.checked)return location.assign('/auth/wecom'+wecomEntryQuery());
+      const button=$('[data-a=wecomLogin]');
+      button.disabled=true;
+      try{
+        const flow=await request('wecom/start'+wecomEntryQuery(),{remember:true});
+        if(flow?.url)location.assign(flow.url);
+      }finally{button.disabled=false}
+      return;
+    }
     case 'wecomCheck':{
       if(!S?.canCheckWecom)return;
       const flow=await request('wecom/check',{});
@@ -609,5 +628,5 @@ refresh().then(()=>{
   }
   if(!loginMethods.wecom||!/wxwork/i.test(navigator.userAgent))return;
   try{if(Number(sessionStorage.getItem(wecomPause))>Date.now())return}catch{return}
-  if(pauseAutoLogin())location.replace(wecomStart());
+  if(pauseAutoLogin())location.replace('/auth/wecom'+wecomEntryQuery());
 }).catch(()=>{app.innerHTML='<main class="signin"><div class="signBox">服务暂时不可用，请稍后刷新。<a class="btn outline" href="">刷新</a></div></main>'});

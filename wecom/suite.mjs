@@ -2,6 +2,7 @@ import {createHash,createCipheriv,createDecipheriv,hkdfSync,randomBytes} from 'n
 import {readFileSync} from 'node:fs';
 import {isAbsolute} from 'node:path';
 import {provider,validId} from './provider.mjs';
+import {verifiedProfile} from './directory.mjs';
 import {createLogin} from './login.mjs';
 import {callbackHost} from './protocol.mjs';
 
@@ -281,6 +282,19 @@ export function createSuite(s,config,{fetcher=fetch,background=true,appKeys,chec
     return {token:appKeys.token,encodingAESKey:appKeys.encodingAESKey,receiver:active.tenant,agent:active.agent};
   }
   const login=createLogin(s,{scope,mode,corpId,site,grant,identify,members:config.members,checkMembers,firstLink,stage,primary,directory,crypt});
+  // Recheck only the already bound person. This path cannot enroll a member
+  // or assign a role, even if the directory changes during the network calls.
+  async function recheck(id){
+    const g=grant(),uid=login.identity?.recipient(id,g);
+    check(uid);
+    const match=()=>{
+      const cur=grant();
+      check(cur?.at===g.at&&cur.tenant===g.tenant&&cur.agent===g.agent&&login.identity.recipient(id,cur)===uid);
+    };
+    const read=(path,query,body)=>client.request(stored(),match,path,query,body);
+    await verifiedProfile(read,g,uid);
+    match();
+  }
   function channel(){
     check(login.identity?.direct&&login.ready());
     const g=grant(),agentid=Number(g.agent);
@@ -314,5 +328,5 @@ export function createSuite(s,config,{fetcher=fetch,background=true,appKeys,chec
     }
     return {agentid,at:g.at,eligible:id=>!!recipient(id),call};
   }
-  return {config,record,drain,application:appKeys?application:undefined,channel,...login};
+  return {config,record,drain,application:appKeys?application:undefined,channel,recheck,...login};
 }

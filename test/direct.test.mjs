@@ -13,6 +13,7 @@ import {openStore,stamp,today} from '../db.mjs';
 import {act,state} from '../work.mjs';
 import {createSuite,site} from '../wecom/suite.mjs';
 import {directInUse,revertIdentity} from '../wecom/direct.mjs';
+import {rememberedLogins} from '../wecom/remember.mjs';
 import {directory} from './direct-fixture.mjs';
 
 const config={suiteId:'mock-suite',agentId:42,corpId:'example-org',suiteSecret:'offline',
@@ -407,10 +408,10 @@ async function serve(t,s,opts=two(),path=process.env.PATH){
     '--','server.mjs'],{env,cwd:join(import.meta.dirname,'..')});
   t.after(async()=>{if(child.exitCode===null){child.kill();await once(child,'exit')}});
   await Promise.race([once(child.stdout,'data'),once(child,'exit').then(()=>{throw Error('startup failed')})]);
-  function http(path,body,cookie='',mobile=false){
+  function http(path,body,cookie='',mobile=false,extraHeaders={}){
     return new Promise((resolve,reject)=>{
       const headers={Host:new URL(site).host,Origin:site,'X-Soluna':'1','Content-Type':'application/json',Cookie:cookie,
-        'User-Agent':mobile?'wxwork':'Chrome'};
+        'User-Agent':mobile?'wxwork':'Chrome',...extraHeaders};
       const req=request({host:'127.0.0.1',port,path,headers,method:body?'POST':'GET'},r=>{
         let data='';r.on('data',c=>data+=c);r.on('end',()=>resolve({code:r.statusCode,
           data:r.headers['content-type']?.startsWith('application/json')?JSON.parse(data):null,
@@ -428,6 +429,114 @@ async function serve(t,s,opts=two(),path=process.env.PATH){
   }
   return {port,http,login};
 }
+const hour=3600000,day=24*hour;
+async function browserLogin(http,remember=true,uid='new'){
+  const first=remember?await http('/api/wecom/start?entry=sent',{remember:true}):
+    await http('/auth/wecom?entry=sent&remember=1');
+  const url=new URL(remember?first.data.url:first.url);
+  assert.equal(url.hostname,'login.work.weixin.qq.com');
+  assert.equal(url.searchParams.get('redirect_uri'),site+'/auth/callback');
+  const back='/auth/callback?state='+url.searchParams.get('state')+'&code='+uid+'&remember=1';
+  const proof=first.cookies[0].split(';')[0];
+  const response=await http(back,null,proof);
+  assert.equal(response.url,'/?entry=sent');
+  assert.equal((await http(back,null,proof)).url,'/?wecom=failed');
+  const header=response.cookies.find(c=>c.startsWith('__Host-sid='));
+  assert.match(header,/; HttpOnly; SameSite=Strict; Path=\/; Secure; Max-Age=/);
+  assert.ok(header.endsWith('Max-Age='+(remember?2592000:43200)));
+  const cookie=header.split(';')[0],sid=hash(cookie.split('=')[1]);
+  return {cookie,sid};
+}
+test('企微保持登录只接受扫码前的同源选择，普通登录、链接和工作台不能续期',async t=>{
+  const {s}=await armed(t),{http}=await serve(t,s);
+  assert.equal((await http('/api/wecom/start',{remember:true},'',false,{Origin:'https://example.test'})).code,403);
+  assert.equal((await http('/api/wecom/start',{remember:true},'',false,{'X-Soluna':'0'})).code,403);
+  assert.equal((await http('/api/wecom/start',{remember:'true'})).code,400);
+  const ordinary=await browserLogin(http,false),saved=await browserLogin(http);
+  assert.equal(count(s,'wx_remembered'),1);
+  const row=s.get('SELECT * FROM wx_remembered JOIN sessions USING(digest)');
+  assert.equal(row.digest,saved.sid);
+  assert.equal(row.absoluteUntil-row.expires,30*day-12*hour);
+  assert.equal(row.idleUntil-row.expires,7*day-12*hour);
+  const past=Date.now()-hour;
+  s.run('UPDATE sessions SET expires=? WHERE person=?',past,row.person);
+  assert.equal((await http('/api/state',null,ordinary.cookie)).code,401);
+  assert.equal((await http('/api/workbench',null,saved.cookie)).code,401);
+  assert.equal((await http('/api/state',null,saved.cookie,false,{'X-Soluna':'0'})).code,401);
+  assert.equal(s.get('SELECT expires FROM sessions WHERE digest=?',saved.sid).expires,past);
+  rememberedLogins(s).purge(Date.now());
+  assert(!s.get('SELECT 1 FROM sessions WHERE digest=?',ordinary.sid));
+  const reloads=await Promise.all([1,2,3].map(()=>http('/api/state',null,saved.cookie)));
+  assert(reloads.every(r=>r.data.me===row.person&&r.data.remembered&&!r.cookies.length));
+  assert(s.get('SELECT expires FROM sessions WHERE digest=?',saved.sid).expires>Date.now()+11*hour);
+  assert.equal(count(s,'wx_remembered'),1);
+  assert.equal((await http('/api/logout',{},saved.cookie)).code,200);
+  assert.equal(count(s,'wx_remembered'),0);
+  assert.equal((await http('/api/state',null,saved.cookie)).code,401);
+});
+test('企微保持登录仅在使用时延长闲置期限，7 天未用或满 30 天后失效',async t=>{
+  const {s}=await armed(t),{http}=await serve(t,s);
+  const {cookie,sid}=await browserLogin(http);
+  const now=Date.now(),limit=now+4*day;
+  const use=()=>http('/api/state',null,cookie,false,{'X-Soluna-Active':'1'});
+  const row=()=>s.get('SELECT * FROM wx_remembered JOIN sessions USING(digest) WHERE digest=?',sid);
+  s.run('UPDATE wx_remembered SET idleUntil=?,absoluteUntil=? WHERE digest=?',now+day,limit,sid);
+  assert.equal((await http('/api/state?v=poll',null,cookie)).code,200);
+  assert.equal(row().idleUntil,now+day);
+  assert.equal((await use()).code,200);
+  assert.equal(row().idleUntil,limit);
+  s.run('UPDATE sessions SET expires=? WHERE digest=?',now-hour,sid);
+  s.run('UPDATE wx_remembered SET idleUntil=?,absoluteUntil=? WHERE digest=?',now+hour,now+hour,sid);
+  assert.equal((await use()).code,200);
+  assert.equal(row().expires,now+hour);
+  for(const cap of [now,now+day]){
+    s.run('UPDATE sessions SET expires=? WHERE digest=?',now-hour,sid);
+    s.run('UPDATE wx_remembered SET idleUntil=?,absoluteUntil=? WHERE digest=?',now,cap,sid);
+    assert.equal((await use()).code,401);
+  }
+  rememberedLogins(s).purge(Date.now());
+  assert(!row());
+  assert(!s.get('PRAGMA foreign_key_check'));
+});
+test('企微保持登录复核成员和范围，禁用、撤权、修改角色或复核中退出都不能恢复',async t=>{
+  const {s,build}=await armed(t),{http}=await serve(t,s);
+  const due=async()=>{
+    const saved=await browserLogin(http);
+    s.run('UPDATE sessions SET expires=1 WHERE digest=?',saved.sid);
+    return saved;
+  };
+  for(const opts of [{...two(),byId:{new:{status:2}}},{agent:scopeFor('owner')},{...two(),byId:{new:{userid:'someone'}}}]){
+    const {sid,cookie}=await due();
+    await rememberedLogins(s,build('direct',opts)).renew(sid);
+    assert(!s.get('SELECT 1 FROM sessions WHERE digest=?',sid));
+    assert.equal((await http('/api/state',null,cookie)).code,401);
+  }
+  const w=build('direct',two());
+  for(const revoke of ['DELETE FROM sessions WHERE digest=?','UPDATE sessions SET expires=0 WHERE digest=?']){
+    const {sid,cookie}=await due();
+    let reads=0;
+    const saved=rememberedLogins(s,{...w,recheck:async id=>{
+      reads++;
+      await w.recheck(id);
+      s.run(revoke,sid);
+    }});
+    await Promise.all([saved.renew(sid),saved.renew(sid)]);
+    assert.equal(reads,1);
+    assert.equal((await http('/api/state',null,cookie)).code,401);
+    saved.purge(Date.now());
+    assert(!s.get('SELECT 1 FROM wx_remembered WHERE digest=?',sid));
+  }
+  const stopped=await due();
+  assert.equal((await http('/api/logout',{},stopped.cookie)).code,200);
+  assert(!s.get('SELECT 1 FROM sessions WHERE digest=?',stopped.sid));
+  const role=await due(),owner=await browserLogin(http,false,'owner');
+  assert.equal((await http('/api/account',{action:'directRole',manager:true,person:4,confirmed:true,revision:0},owner.cookie)).code,200);
+  assert.equal((await http('/api/state',null,role.cookie)).code,401);
+  const revoked=await due();
+  w.record({kind:'cancel_auth',time:at+1,payload:config.corpId});
+  assert.equal((await http('/api/state',null,revoked.cookie)).code,401);
+  assert.equal(count(s,'wx_remembered'),0);
+});
 test('Production-style startup and HTTP policy block legacy, ordinary, password and employee-view paths',async t=>{
   const {s}=await armed(t),{login,http}=await serve(t,s);
   const owner=await login('owner'),peer=await login('new',true);
@@ -472,6 +581,68 @@ import {createRequire} from 'node:module';
 import {localResponse} from './wecom-browser.mjs';
 import {invoiceCases} from './invoice-cases.mjs';
 invoiceCases(armed,serve);
+if(process.env.STATION_TEST_PLAYWRIGHT)test('企微保持登录在 Chrome 关窗重开后免扫码，主动退出后不再恢复',async t=>{
+  const {s}=await armed(t),{port}=await serve(t,s);
+  const {chromium}=createRequire(import.meta.url)(process.env.STATION_TEST_PLAYWRIGHT);
+  const errors=[];
+  let scans=0;
+  for(const step of ['login','restart','logout']){
+    const ctx=await chromium.launchPersistentContext(join(s.dir,'browser'),{
+      headless:true,executablePath:process.env.STATION_TEST_BROWSER,offline:true,serviceWorkers:'block'});
+    try{
+      const page=ctx.pages()[0];
+      page.setDefaultTimeout(7000);
+      page.on('pageerror',e=>errors.push(e.name));
+      await ctx.route('**/*',async route=>{
+        const req=route.request(),url=new URL(req.url());
+        if(url.origin===site)return route.fulfill(await localResponse(port,req,url));
+        if(url.origin!=='https://login.work.weixin.qq.com'||step!=='login'||++scans>1){
+          errors.push('unexpected request');return route.abort();
+        }
+        const back=new URL('/auth/callback',site);
+        back.searchParams.set('state',url.searchParams.get('state'));
+        back.searchParams.set('code','owner');
+        return route.fulfill({contentType:'text/html',body:'<script>location.replace('+JSON.stringify(back.href)+')</script>'});
+      });
+      await page.goto(site+'/?entry=sent&remember=1');
+      const keep=page.getByRole('checkbox',{name:'在此设备保持登录'});
+      if(step==='logout'){
+        await keep.waitFor();
+        assert(!await keep.isChecked());
+        assert.equal((await ctx.cookies(site)).filter(c=>c.name==='__Host-sid').length,0);
+        continue;
+      }
+      if(step==='login'){
+        assert(!await keep.isChecked());
+        for(const width of [320,390,1366]){
+          await page.setViewportSize({width,height:800});
+          assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+          assert((await keep.boundingBox()).width>=16);
+        }
+        await keep.check();
+        await page.locator('[data-a=wecomLogin]').click();
+      }
+      const profile=page.locator('[data-a=profile]:visible').first();
+      await profile.waitFor();
+      assert.equal(await page.locator('#taskScope').inputValue(),'sent');
+      assert.equal(scans,1);
+      const sid=(await ctx.cookies(site)).find(c=>c.name==='__Host-sid');
+      assert(sid?.secure&&sid.httpOnly&&sid.sameSite==='Strict'&&sid.expires*1000>Date.now()+29*day);
+      assert(!await page.evaluate(()=>document.cookie.includes('__Host-sid')));
+      if(step==='login'){
+        // Advance the authorization window only. The saved browser has not hit its idle limit.
+        s.run('UPDATE sessions SET expires=? WHERE digest=?',Date.now()-hour,hash(sid.value));
+      }else{
+        await profile.click();
+        await page.getByText(/已开启保持登录/).waitFor();
+        await page.locator('[data-a=logout]').click();
+        await keep.waitFor();
+        assert.equal(count(s,'wx_remembered'),0);
+      }
+    }finally{await ctx.close()}
+  }
+  assert.deepEqual(errors,[]);
+});
 test('直达入口只保留登录前选定的站内视图，回调参数不能决定去向',async t=>{
   const {s}=await armed(t),{http}=await serve(t,s);
   for(const [search,expected] of [
@@ -519,6 +690,8 @@ if(process.env.STATION_TEST_PLAYWRIGHT)test('Offline Chrome: PC owner sync and m
       await page.locator('[data-a=profile]:visible').first().waitFor();
       assert.equal(await page.locator('#wecomPair,input[type=password],[data-a=member]').count(),0);
       if(mobile){
+        assert.equal(await page.locator('#keepLogin').count(),0);
+        assert.equal(count(s,'wx_remembered'),0);
         await page.locator('form[data-action=create]').waitFor();
         assert.equal(await page.locator('dialog [name=owner]').inputValue(),'4');
         assert.equal(await page.locator('dialog [name=owner] option').count(),2);

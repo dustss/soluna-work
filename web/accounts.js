@@ -23,7 +23,10 @@ function login(demo=false,accepting=false,loginValue='',methods=loginMethods){
       btn('重新登录','wecomLogin','','primary wide')+admin);
     const entry=methods.wecom?btn('企业微信登录','wecomLogin','','primary wide'):'';
     const hint=methods.direct?'使用企业微信登录，首次进入会自动建立成员账号。':methods.adminLogin?'请使用企业微信登录。首次使用需要由主管理员关联员工账号。':'请使用已绑定的企业微信账号。';
-    return signPage('wecom','<h1>登录工作区</h1><p>'+(entry?hint:'企业微信登录暂不可用，请联系管理员。')+'</p>','',entry+admin);
+    const remember=entry&&methods.direct&&!/wxwork/i.test(navigator.userAgent)?
+      `<label class="keepLogin"><input id="keepLogin" type="checkbox" autocomplete="off" aria-describedby="keepHint">
+        <span>在此设备保持登录<small id="keepHint">仅限个人设备。7 天未用或满 30 天需重新扫码。</small></span></label>`:'';
+    return signPage('wecom','<h1>登录工作区</h1><p>'+(entry?hint:'企业微信登录暂不可用，请联系管理员。')+'</p>'+remember,'',entry+admin);
   }
   signPage('login',`<h1>${primary?'管理员登录':'登录工作区'}</h1><p>${primary?'仅限指定的主管理员使用原手机号和密码。':'使用已开通的手机号和密码'}</p>
     <label>手机号<input name="login" type="tel" autocomplete="username" autocapitalize="off" spellcheck="false" inputmode="numeric" pattern="1[3-9][0-9]{9}" title="仅填 11 位大陆手机号，无需区号" placeholder="11 位手机号" value="${esc(loginValue)}" required></label>

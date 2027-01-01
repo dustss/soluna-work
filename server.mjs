@@ -9,6 +9,7 @@ import {configuredSuite,site} from './wecom/suite.mjs';
 import {startDelivery} from './wecom/delivery.mjs';
 import {panelRedirect,panelData} from './wecom/panel.mjs';
 import {clearFlow} from './wecom/login.mjs';
+import {rememberedLogins,rememberSeconds,sessionSeconds} from './wecom/remember.mjs';
 import stationEntry from './web/entries.js';
 import uploadLimits from './web/upload-limits.js';
 import {directInUse,directPhase} from './wecom/direct.mjs';
@@ -115,6 +116,7 @@ const staff=staffImports(s,!!wx?.links);
 if(production&&direct)startDelivery(s,wx);
 setInterval(staff.purge,60000).unref();
 const hasWecomSessions=!!s.get("SELECT 1 FROM sqlite_master WHERE type='table' AND name='wx_session'");
+const remembered=direct?rememberedLogins(s,wx):null;
 const types={'/workbench.html':'text/html','/workbench.css':'text/css','/workbench.js':'text/javascript',
   '/upload-limits.js':'text/javascript','/attachments.js':'text/javascript',
   '/invoices.js':'text/javascript','/invoices.css':'text/css',
@@ -159,7 +161,8 @@ function runSchedules(){
   catch(e){console.error('定时任务检查失败，将重试',e.code||e.name)}
 }
 setInterval(()=>{
-  s.run('DELETE FROM sessions WHERE expires<?',Date.now());
+  if(remembered)remembered.purge(Date.now());
+  else s.run('DELETE FROM sessions WHERE expires<?',Date.now());
   if(!direct&&expireRequests(s))revision++;
   for(const [ip,v] of clients) if(v.until<Date.now())clients.delete(ip);
 },900000).unref();
@@ -230,15 +233,18 @@ const server=createServer(async(req,res)=>{
       res.writeHead(200,{'Content-Type':types[asset]+(types[asset].startsWith('text/')?'; charset=utf-8':''),'Content-Length':content.length});
       return res.end(content);
     }
-    const sid=digest((req.headers.cookie||'').split(/;\s*/).find(x=>x.startsWith(sessionName+'='))?.split('=')[1]||'');
-    const startSession=(id,member)=>{
-      const key=token();
+    const raw=(req.headers.cookie||'').split(/;\s*/).find(x=>x.startsWith(sessionName+'='))?.slice(sessionName.length+1);
+    const sid=digest(raw||'');
+    const startSession=(id,member,remember=false)=>{
+      const key=token(),next=digest(key),now=Date.now();
+      const keep=remembered&&member&&remember;
       s.tx(()=>{
         s.run('DELETE FROM sessions WHERE digest=?',sid);
-        s.run('INSERT INTO sessions VALUES(?,?,?)',digest(key),id,Date.now()+43200000);
-        if(member)wx.mark(digest(key),member);
+        s.run('INSERT INTO sessions VALUES(?,?,?)',next,id,now+sessionSeconds*1000);
+        if(member)wx.mark(next,member);
+        if(keep)remembered.save(next,now);
       });
-      return sessionName+'='+key+opts+'; Max-Age=43200';
+      return sessionName+'='+key+opts+'; Max-Age='+(keep?rememberSeconds:sessionSeconds);
     };
     const ip=secure?(req.headers['x-real-ip']||req.socket.remoteAddress):req.socket.remoteAddress;
     if(!post&&(path==='/auth/workbench'||path==='/auth/workbench/callback'))
@@ -264,7 +270,7 @@ const server=createServer(async(req,res)=>{
             if(result?.attested){
               res.setHeader('Set-Cookie',clearFlow);location='/#employees';revision++;
             }else if(result?.id){
-              res.setHeader('Set-Cookie',[clearFlow,startSession(result.id,result.member)]);
+              res.setHeader('Set-Cookie',[clearFlow,startSession(result.id,result.member,result.remember)]);
               if(result.entry)location='/?entry='+encodeURIComponent(result.entry);
               if(direct)revision++;
             }
@@ -281,6 +287,17 @@ const server=createServer(async(req,res)=>{
       requireThat(p&&typeof p==='object'&&!Array.isArray(p),'无效的账号请求。',400);
       return p;
     };
+    // Only an explicit same-origin choice can opt in. Links and OAuth
+    // callback parameters never select a persistent session.
+    if(post&&path==='/api/wecom/start'){
+      requireThat(remembered&&wx.ready(),'企业微信登录暂不可用。',403);
+      limit('wecom:'+ip,80);
+      const p=await readForm();
+      requireThat(p.remember===true,'请确认是否在此设备保持登录。',400);
+      const flow=wx.begin(req.headers['user-agent'],stationEntry(url.searchParams),true);
+      res.setHeader('Set-Cookie',flow.cookie);
+      return send({url:flow.url});
+    }
     if(post&&(path==='/api/login'&&!adminId||path==='/api/register'))requireThat(!wx?.only,'请使用企业微信登录。');
     if(path==='/api/register'&&post){
       requireThat(!demo,'演示环境不开放注册。');
@@ -320,14 +337,29 @@ const server=createServer(async(req,res)=>{
       if(direct)row.direct=true;
       return row;
     };
-    const me=current();
+    let me=current();
+    // Logout must work during the gap between two short authorization windows,
+    // even when the directory is unavailable or another tab is renewing.
+    if(path==='/api/logout'&&post&&(me||remembered?.enabled(sid))){
+      staff.discard(sid);
+      s.run('DELETE FROM sessions WHERE digest=?',sid);
+      const expired=sessionName+'='+opts+'; Max-Age=0';
+      res.setHeader('Set-Cookie',wx?.panel?[expired,clearFlow,wx.panel.forget(req.headers.cookie||'')]:
+        adminId?[expired,clearFlow,clearLink]:expired);
+      return send({ok:true});
+    }
     if(!post&&path==='/api/workbench'){
       const result=panelData(s,me,wx?.panel,req.headers.cookie||'',url.searchParams);
       return result?send(result):send({wecom:!!wx?.panel&&wx.ready()},401);
     }
+    if(!me&&remembered&&raw&&req.headers['x-soluna']==='1'&&path.startsWith('/api/')){
+      await remembered.renew(sid);
+      me=current();
+    }
     if(!me)return send({error:'请登录后继续',demo,accepting:!demo&&!wx?.only&&accepting(s),
       ...(wx?.only?{wecomOnly:true,wecom:wx.ready(),direct}:{}),
       ...(adminId?{adminLogin:true,wecomPair:wx.links.read(req.headers.cookie||'')}:{})},401);
+    if(remembered&&req.headers['x-soluna-active']==='1')remembered.touch(sid,Date.now());
     if(path==='/api/invoices'||path==='/api/invoices/download'||path==='/api/invoices/upload'||path==='/api/invoices/upload/status'){
       const verify=()=>requireThat(invoices?.can(current(),sid),'无发票归档权限');
       verify();
@@ -423,14 +455,6 @@ const server=createServer(async(req,res)=>{
       if(proposal.applied)revision++;
       return send(proposal);
     }
-    if(path==='/api/logout'&&post){
-      staff.discard(sid);
-      s.run('DELETE FROM sessions WHERE digest=?',sid);
-      const expired=sessionName+'='+opts+'; Max-Age=0';
-      res.setHeader('Set-Cookie',wx?.panel?[expired,clearFlow,wx.panel.forget(req.headers.cookie||'')]:
-        adminId?[expired,clearFlow,clearLink]:expired);
-      return send({ok:true});
-    }
     if(post&&path==='/api/view')return send({error:'面板已统一，请刷新后在「全部任务」选择范围。'},410);
     if(post&&path==='/api/workflows'){
       requireThat(me.manager,'仅管理员可操作任务编排');
@@ -478,6 +502,7 @@ const server=createServer(async(req,res)=>{
       const ver=[revision,me.id,me.manager,url.searchParams.get('history')==='all'?'all':'recent',+includeIssues].join('-')+'-'+new Date(Date.now()+28800000).toISOString().slice(0,16);
       if(url.searchParams.get('v')===ver)return send({same:true});
       const info={...(stage?{}:accountData(s,me,demo)),...wx?.identity?.view(me,sid)};
+      if(remembered?.enabled(sid))info.remembered=true;
       if(invoices?.can(me,sid))info.invoiceAccess=true;
       if(direct&&me.active&&hrmMenu?.id===me.id&&hrmMenu.team===me.team&&hrmMenu.name===me.name)info.hrmEntry=true;
       if(adminId&&me.manager&&!stage){

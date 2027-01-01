@@ -123,6 +123,9 @@ dialog .inside h1{overflow-wrap:anywhere}
 .signin .logo{justify-content:center;margin-bottom:26px}
 .signin form{width:100%;background:white;padding:32px 34px 26px;border:1px solid var(--line);border-radius:18px;box-shadow:0 5px 24px #20352f08}
 .signin form h1{font-size:25px}
+.keepLogin{display:flex;align-items:flex-start;gap:10px;cursor:pointer;font-size:14px;line-height:1.5;color:var(--pine)}
+.signin form .keepLogin input{flex:none;width:17px;height:17px;margin:2px 0 0;accent-color:var(--green)}
+.keepLogin small{display:block;color:#586a62;font-size:12px;font-weight:400;margin-top:3px;text-wrap:balance}
 .demoRole{gap:15px;width:100%;padding:18px;background:#f6faf5;border:1px solid #dbe9df;border-radius:15px;min-width:0}
 .demoRole[data-id=chen]{background:#fffbf2;border-color:#f0e6ce}
 .demoRole:hover{box-shadow:0 3px 14px #1a3d2c14;border-color:var(--green)}
